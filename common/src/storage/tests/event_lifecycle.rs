@@ -12,6 +12,7 @@ limitations under the License.
 */
 
 use super::*;
+use crate::apis::EventKind;
 use crate::events::EventManager;
 
 fn event(message: &str) -> Event {
@@ -65,15 +66,12 @@ async fn open_session_records_session_and_task_events() {
             .await
             .unwrap();
         for task_id in [0, 99] {
-            let owner = EventOwner {
-                session_id: id.clone(),
-                task_id,
-            };
+            let scope = EventScope::session(id.clone()).with_subject(task_id);
             storage
-                .record_event(owner.clone(), event("opened"))
+                .record_event(scope.clone(), event("opened"))
                 .await
                 .unwrap();
-            assert_eq!(events.find_events(owner).unwrap().len(), 1, "{url}");
+            assert_eq!(events.find_events(scope).unwrap().len(), 1, "{url}");
         }
         let retained = storage.get_session_ptr(id.clone()).unwrap();
         let task = storage.create_task(id.clone(), None, None).await.unwrap();
@@ -111,8 +109,8 @@ async fn open_session_records_session_and_task_events() {
             "{url}"
         );
         assert_eq!(
-            events.find_events(EventOwner::session(id)).unwrap().len(),
-            1
+            events.find_events(EventScope::session(id)).unwrap().len(),
+            5
         );
     }
 }
@@ -156,13 +154,13 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
             .is_some());
 
         storage.close_session(id.clone()).await.unwrap();
-        assert!(!dir.path().join(&id).exists());
+        assert!(!dir.path().join("session").join(&id).exists());
         // The same stale engine result cannot override Closed or setup events.
         assert!(matches!(
             storage.cache_session(snapshot, None),
             Err(FlameError::InvalidState(_))
         ));
-        assert!(!dir.path().join(&id).exists());
+        assert!(!dir.path().join("session").join(&id).exists());
         assert_eq!(
             storage.get_session(id).unwrap().status.state,
             SessionState::Closed
@@ -179,11 +177,13 @@ struct SetupLockCheck {
 
 impl EventManager for SetupLockCheck {
     /// Checks the fresh pointer is published with its mutex already held.
-    fn setup_events(&self, id: SessionID) -> Result<(), FlameError> {
+    fn setup_events(&self, id: EventScope) -> Result<(), FlameError> {
+        assert_eq!(id.kind, EventKind::Session);
+        let session_id = &id.name;
         let ptr = {
             let sessions = self.sessions.try_lock().expect("map held during event IO");
             sessions
-                .get(&id)
+                .get(session_id)
                 .expect("session was not published")
                 .clone()
         };
@@ -193,17 +193,17 @@ impl EventManager for SetupLockCheck {
     }
 
     /// Delegates diagnostic writes to memory.
-    fn record_event(&self, owner: EventOwner, event: Event) -> Result<(), FlameError> {
-        self.inner.record_event(owner, event)
+    fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError> {
+        self.inner.record_event(scope, event)
     }
 
     /// Delegates diagnostic reads to memory.
-    fn find_events(&self, owner: EventOwner) -> Result<Vec<Event>, FlameError> {
-        self.inner.find_events(owner)
+    fn find_events(&self, scope: EventScope) -> Result<Vec<Event>, FlameError> {
+        self.inner.find_events(scope)
     }
 
     /// Delegates cleanup to memory.
-    fn remove_events(&self, id: SessionID) -> Result<(), FlameError> {
+    fn remove_events(&self, id: EventScope) -> Result<(), FlameError> {
         self.inner.remove_events(id)
     }
 
@@ -254,17 +254,14 @@ async fn close_removes_session_and_task_events_and_skips_late_writes() {
             })
             .await
             .unwrap();
-        let owner = EventOwner::session(session.id.clone());
+        let scope = EventScope::session(session.id.clone());
         storage
-            .record_event(owner.clone(), event("session"))
+            .record_event(scope.clone(), event("session"))
             .await
             .unwrap();
         storage
             .record_event(
-                EventOwner {
-                    session_id: session.id.clone(),
-                    task_id: 1,
-                },
+                EventScope::session(session.id.clone()).with_subject(1),
                 event("task"),
             )
             .await
@@ -275,7 +272,7 @@ async fn close_removes_session_and_task_events_and_skips_late_writes() {
                 .unwrap()
                 .events
                 .len(),
-            1
+            2
         );
 
         let closed = storage.close_session(session.id.clone()).await.unwrap();
@@ -286,9 +283,9 @@ async fn close_removes_session_and_task_events_and_skips_late_writes() {
             .unwrap()
             .events
             .is_empty());
-        assert!(!dir.path().join(&session.id).exists());
-        storage.record_event(owner, event("late")).await.unwrap();
-        assert!(!dir.path().join(&session.id).exists());
+        assert!(!dir.path().join("session").join(&session.id).exists());
+        storage.record_event(scope, event("late")).await.unwrap();
+        assert!(!dir.path().join("session").join(&session.id).exists());
     }
 }
 
@@ -311,9 +308,9 @@ async fn failed_close_preserves_open_session_events() {
             })
             .await
             .unwrap();
-        let owner = EventOwner::session(id.clone());
+        let scope = EventScope::session(id.clone());
         storage
-            .record_event(owner.clone(), event("before"))
+            .record_event(scope.clone(), event("before"))
             .await
             .unwrap();
         let task = storage.create_task(id.clone(), None, None).await.unwrap();
@@ -345,9 +342,9 @@ async fn failed_close_preserves_open_session_events() {
                 .len(),
             previous
         );
-        assert!(dir.path().join(&id).exists());
-        storage.record_event(owner, event("after")).await.unwrap();
-        assert_eq!(storage.get_session(id).unwrap().events.len(), 2);
+        assert!(dir.path().join("session").join(&id).exists());
+        storage.record_event(scope, event("after")).await.unwrap();
+        assert_eq!(storage.get_session(id).unwrap().events.len(), previous + 2);
     }
 }
 
@@ -368,7 +365,7 @@ async fn delete_drops_events_from_writers_with_a_retained_cache_pointer() {
             .unwrap();
         let retained = storage.get_session_ptr(id.clone()).unwrap();
         storage
-            .record_event(EventOwner::session(id.clone()), event("before"))
+            .record_event(EventScope::session(id.clone()), event("before"))
             .await
             .unwrap();
         storage.close_session(id.clone()).await.unwrap();
@@ -380,14 +377,12 @@ async fn delete_drops_events_from_writers_with_a_retained_cache_pointer() {
             lock_ptr!(retained).unwrap().status.state,
             SessionState::Closed
         );
-        assert!(matches!(
-            storage
-                .record_event(EventOwner::session(id.clone()), event("late"))
-                .await,
-            Err(FlameError::NotFound(_))
-        ));
+        storage
+            .record_event(EventScope::session(id.clone()), event("late"))
+            .await
+            .unwrap();
         assert!(events
-            .find_events(EventOwner::session(id))
+            .find_events(EventScope::session(id))
             .unwrap()
             .is_empty());
     }
@@ -410,7 +405,7 @@ async fn recovery_cleans_closed_events_and_keeps_open_events() {
                 .await
                 .unwrap();
             storage
-                .record_event(EventOwner::session(id.to_string()), event(id))
+                .record_event(EventScope::session(id.to_string()), event(id))
                 .await
                 .unwrap();
         }
@@ -432,14 +427,14 @@ async fn recovery_cleans_closed_events_and_keeps_open_events() {
             .unwrap()
             .events
             .is_empty());
-        assert!(!dir.path().join("closed").exists());
+        assert!(!dir.path().join("session").join("closed").exists());
         assert_eq!(
             recovered.get_session("open".to_string()).unwrap().events[0]
                 .message
                 .as_deref(),
             Some("open")
         );
-        assert!(dir.path().join("open").exists());
+        assert!(dir.path().join("session").join("open").exists());
     }
 }
 
@@ -496,16 +491,18 @@ async fn recovery_preserves_running_task_history_in_closed_sessions() {
 struct CleanupFailure(MemoryEventManager);
 
 impl EventManager for CleanupFailure {
-    fn setup_events(&self, id: SessionID) -> Result<(), FlameError> {
+    fn setup_events(&self, id: EventScope) -> Result<(), FlameError> {
         self.0.setup_events(id)
     }
-    fn record_event(&self, owner: EventOwner, event: Event) -> Result<(), FlameError> {
-        self.0.record_event(owner, event)
+    fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError> {
+        self.0.record_event(scope, event)
     }
-    fn find_events(&self, owner: EventOwner) -> Result<Vec<Event>, FlameError> {
-        self.0.find_events(owner)
+    fn find_events(&self, scope: EventScope) -> Result<Vec<Event>, FlameError> {
+        self.0.find_events(scope)
     }
-    fn remove_events(&self, _id: SessionID) -> Result<(), FlameError> {
+    fn remove_events(&self, scope: EventScope) -> Result<(), FlameError> {
+        // Cleanup may fail after logical retirement, as with filesystem errors.
+        self.0.remove_events(scope)?;
         Err(FlameError::Storage("cleanup failed".to_string()))
     }
     fn clear(&self) -> Result<(), FlameError> {
@@ -534,7 +531,7 @@ async fn cleanup_failure_keeps_cached_session_closed() {
         SessionState::Closed
     );
     storage
-        .record_event(EventOwner::session("failure".to_string()), event("late"))
+        .record_event(EventScope::session("failure".to_string()), event("late"))
         .await
         .unwrap();
     assert!(storage
@@ -542,4 +539,43 @@ async fn cleanup_failure_keeps_cached_session_closed() {
         .unwrap()
         .events
         .is_empty());
+}
+
+#[tokio::test]
+async fn recording_uses_initialized_scopes_without_cached_resource_checks() {
+    for file_backed in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let events: EventManagerPtr = if file_backed {
+            Arc::new(
+                FsEventManager::new(directory.path().join("events").to_str().unwrap()).unwrap(),
+            )
+        } else {
+            Arc::new(MemoryEventManager::new())
+        };
+        let storage = test_storage("none", events.clone()).await;
+        for kind in [EventKind::Session, EventKind::Volume] {
+            let scope = EventScope {
+                kind,
+                name: "uncached-resource".into(),
+                subject: 7,
+            };
+            storage
+                .record_event(scope.clone(), event("before setup"))
+                .await
+                .unwrap();
+            assert!(events.find_events(scope.root()).unwrap().is_empty());
+            events.setup_events(scope.clone()).unwrap();
+            storage
+                .record_event(scope.clone(), event("initialized"))
+                .await
+                .unwrap();
+            assert_eq!(events.find_events(scope.root()).unwrap().len(), 1);
+            events.remove_events(scope.root()).unwrap();
+            storage
+                .record_event(scope.clone(), event("late"))
+                .await
+                .unwrap();
+            assert!(events.find_events(scope.root()).unwrap().is_empty());
+        }
+    }
 }

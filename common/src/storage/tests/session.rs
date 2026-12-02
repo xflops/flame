@@ -12,7 +12,7 @@ limitations under the License.
 */
 
 use crate::apis::{
-    Event, EventOwner, ResourceRequirement, SessionAttributes, SessionState, TaskState,
+    Event, EventScope, ResourceRequirement, SessionAttributes, SessionState, TaskState,
 };
 use crate::ctx::{FlameCluster, FlameClusterContext};
 use crate::storage;
@@ -142,7 +142,7 @@ mod get_session {
         storage.create_session(attr).await.unwrap();
         storage
             .record_event(
-                EventOwner::session("event-test-ssn".to_string()),
+                EventScope::session("event-test-ssn".to_string()),
                 Event {
                     code: 1001,
                     message: Some("bind failed".to_string()),
@@ -442,7 +442,7 @@ mod list_sessions {
         storage.create_session(attr).await.unwrap();
         storage
             .record_event(
-                EventOwner::session("list-event-ssn".to_string()),
+                EventScope::session("list-event-ssn".to_string()),
                 Event {
                     code: 1002,
                     message: Some("retry limit reached".to_string()),

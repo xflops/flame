@@ -30,7 +30,7 @@ use stdng::{ensure, lock_ptr, trace_fn, MutexPtr};
 
 use crate::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationPtr, ApplicationState, Event,
-    EventOwner, ExecutorID, ExecutorState, Node, NodePtr, NodeState, Session, SessionAttributes,
+    EventScope, ExecutorID, ExecutorState, Node, NodePtr, NodeState, Session, SessionAttributes,
     SessionID, SessionPtr, SessionState, Shim, Task, TaskGID, TaskID, TaskInput, TaskOptions,
     TaskPtr, TaskResult, TaskState,
 };
@@ -166,13 +166,13 @@ impl Storage {
             let mut session = self.engine.get_session(metadata.id.clone()).await?;
             if session.is_closed() {
                 event_result(
-                    self.event_manager.remove_events(session.id.clone()),
+                    self.event_manager.remove_events(EventScope::from(&session)),
                     "remove",
                     &session.id,
                 );
             } else {
                 event_result(
-                    self.event_manager.setup_events(session.id.clone()),
+                    self.event_manager.setup_events(EventScope::from(&session)),
                     "create",
                     &session.id,
                 );
@@ -527,7 +527,7 @@ impl Storage {
         self.admit_open_session()?;
         let session = self.engine.create_session(attr).await?;
         event_result(
-            self.event_manager.setup_events(session.id.clone()),
+            self.event_manager.setup_events(EventScope::from(&session)),
             "create",
             &session.id,
         );
@@ -590,7 +590,8 @@ impl Storage {
         session.tasks_index.clear();
         session.events.clear();
         event_result(
-            self.event_manager.remove_events(id.to_string()),
+            self.event_manager
+                .remove_events(EventScope::session(id.to_string())),
             "remove",
             id,
         );
@@ -669,7 +670,7 @@ impl Storage {
         let mut session = lock_ptr!(shared)?.clone();
         session.events = event_result(
             self.event_manager
-                .find_events(EventOwner::session(id.clone())),
+                .find_events(EventScope::session(id.clone())),
             "load",
             &id,
         );
@@ -754,7 +755,7 @@ impl Storage {
             ssn.validate_spec(attr)?;
         }
         event_result(
-            self.event_manager.setup_events(ssn.id.clone()),
+            self.event_manager.setup_events(EventScope::from(ssn)),
             "create",
             &ssn.id,
         );
@@ -779,7 +780,8 @@ impl Storage {
     pub async fn delete_session(&self, shared: &SessionPtr) -> Result<Session, FlameError> {
         let _admission = self.session_admission.lock().await;
         let previous = self.session_for_removal(shared)?;
-        self.event_manager.remove_events(previous.id.clone())?;
+        self.event_manager
+            .remove_events(EventScope::from(&previous))?;
         let removed = match self.engine.delete_session(previous.id.clone()).await {
             Ok(session) => session,
             Err(FlameError::NotFound(_)) => previous,
@@ -792,7 +794,8 @@ impl Storage {
     pub async fn stale_session(&self, shared: &SessionPtr) -> Result<(), FlameError> {
         let _admission = self.session_admission.lock().await;
         let previous = self.session_for_removal(shared)?;
-        self.event_manager.remove_events(previous.id.clone())?;
+        self.event_manager
+            .remove_events(EventScope::from(&previous))?;
         match self.engine.stale_session(previous.id.clone()).await {
             Ok(()) | Err(FlameError::NotFound(_)) => {}
             Err(error) => return Err(error),
@@ -955,7 +958,7 @@ impl Storage {
         }
 
         self.record_event(
-            EventOwner::from(&task),
+            EventScope::from(&task),
             Event {
                 code: task.state.into(),
                 message: Some(format!("Task was created with state <{:?}>", task.state)),
@@ -970,7 +973,7 @@ impl Storage {
     pub async fn get_task(&self, ssn_id: SessionID, id: TaskID) -> Result<Task, FlameError> {
         let mut task = self.get_task_metadata(ssn_id, id).await?;
         task.events = event_result(
-            self.event_manager.find_events(EventOwner::from(task.gid())),
+            self.event_manager.find_events(EventScope::from(task.gid())),
             "load",
             &task.ssn_id,
         );
@@ -1165,7 +1168,7 @@ impl Storage {
         };
 
         self.record_event(
-            EventOwner::from(updated_task.gid()),
+            EventScope::from(updated_task.gid()),
             Event {
                 code: task_state.into(),
                 message: Some(format!("Task state was updated to <{:?}>", task_state)),
@@ -1222,7 +1225,7 @@ impl Storage {
         };
 
         self.record_event(
-            EventOwner::from(updated_task.gid()),
+            EventScope::from(updated_task.gid()),
             Event {
                 code: updated_task.state.into(),
                 message: Some(event_message),
@@ -1338,29 +1341,22 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn record_event(&self, owner: EventOwner, event: Event) -> Result<(), FlameError> {
+    pub async fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError> {
         trace_fn!("Storage::record_event");
-        let session = self.get_session_ptr(owner.session_id.clone())?;
-        let session = lock_ptr!(session)?;
-        // Serialize event recording with cached Closed publication and cleanup.
-        // Late diagnostic notifications must not block executor cleanup.
-        if session.status.state == SessionState::Closed {
-            return Ok(());
+        let scope_name = scope.name.clone();
+        match self.event_manager.record_event(scope, event) {
+            // A late diagnostic must not recreate a removed scope.
+            Err(FlameError::NotFound(_)) => {}
+            result => event_result(result, "record", &scope_name),
         }
-        let session_id = owner.session_id.clone();
-        event_result(
-            self.event_manager.record_event(owner, event),
-            "record",
-            &session_id,
-        );
         Ok(())
     }
 }
 
 /// Events are diagnostic: a failure is logged and never fails the operation.
-fn event_result<T: Default>(result: Result<T, FlameError>, action: &str, session_id: &str) -> T {
+fn event_result<T: Default>(result: Result<T, FlameError>, action: &str, resource_id: &str) -> T {
     result.unwrap_or_else(|e| {
-        tracing::error!("Failed to {action} events of session <{session_id}>: {e}");
+        tracing::error!("Failed to {action} events of resource <{resource_id}>: {e}");
         T::default()
     })
 }

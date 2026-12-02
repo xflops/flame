@@ -21,7 +21,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use common::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationState, CommonData, Event,
-    EventOwner, ExecutorID, ExecutorState, FlameResult, Node, NodeState, Session,
+    EventScope, ExecutorID, ExecutorState, FlameResult, Node, NodeState, Session,
     SessionAttributes, SessionID, SessionPtr, SessionState, Signal, Task, TaskGID, TaskID,
     TaskInput, TaskOptions, TaskPtr, TaskResult, TaskState,
 };
@@ -1356,9 +1356,9 @@ impl Controller {
         Ok(())
     }
 
-    pub async fn record_event(&self, owner: EventOwner, event: Event) -> Result<(), FlameError> {
+    pub async fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError> {
         trace_fn!("Controller::record_event");
-        self.storage.record_event(owner, event).await
+        self.storage.record_event(scope, event).await
     }
 }
 

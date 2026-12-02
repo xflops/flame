@@ -111,7 +111,7 @@ impl Paging {
 
 pub const DEFAULT_MAX_INSTANCES: u32 = 1_000_000;
 pub const DEFAULT_DELAY_RELEASE: Duration = Duration::seconds(60);
-pub const SESSION_EVENT_TASK_ID: i64 = 0;
+pub const ALL_EVENT_SUBJECTS: i64 = 0;
 pub const SESSION_BIND_FAILED: i32 = 1001;
 pub const SESSION_RETRY_LIMIT_REACHED: i32 = 1002;
 
@@ -129,22 +129,51 @@ pub type TaskInput = Message;
 pub type TaskOutput = Message;
 pub type CommonData = Message;
 
-#[derive(Clone, Debug)]
-pub struct EventOwner {
-    pub task_id: TaskID,
-    pub session_id: SessionID,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum_macros::Display)]
+#[strum(serialize_all = "snake_case")]
+pub enum EventKind {
+    Session,
+    Volume,
 }
 
-impl EventOwner {
-    pub fn session(session_id: SessionID) -> Self {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EventScope {
+    pub kind: EventKind,
+    pub name: String,
+    /// Zero queries all events in this resource; nonzero selects one child.
+    pub subject: i64,
+}
+
+impl EventScope {
+    pub fn session(name: String) -> Self {
         Self {
-            session_id,
-            task_id: SESSION_EVENT_TASK_ID,
+            kind: EventKind::Session,
+            name,
+            subject: ALL_EVENT_SUBJECTS,
         }
+    }
+
+    pub fn volume(name: String) -> Self {
+        Self {
+            kind: EventKind::Volume,
+            name,
+            subject: ALL_EVENT_SUBJECTS,
+        }
+    }
+
+    pub fn root(&self) -> Self {
+        Self {
+            subject: ALL_EVENT_SUBJECTS,
+            ..self.clone()
+        }
+    }
+
+    pub fn with_subject(self, subject: i64) -> Self {
+        Self { subject, ..self }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub code: i32,
     pub message: Option<String>,

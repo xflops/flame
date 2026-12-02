@@ -13,7 +13,7 @@ limitations under the License.
 
 use std::sync::Arc;
 
-use crate::apis::{Event, EventOwner, SessionID};
+use crate::apis::{Event, EventScope};
 use crate::FlameError;
 
 mod fs;
@@ -23,12 +23,15 @@ pub use fs::FsEventManager;
 pub use memory::MemoryEventManager;
 
 pub trait EventManager: Send + Sync {
-    /// Prepare event storage for a new session. Idempotent; the storage then lives
-    /// until `remove_events`.
-    fn setup_events(&self, session_id: SessionID) -> Result<(), FlameError>;
-    fn record_event(&self, owner: EventOwner, event: Event) -> Result<(), FlameError>;
-    fn find_events(&self, owner: EventOwner) -> Result<Vec<Event>, FlameError>;
-    fn remove_events(&self, session_id: SessionID) -> Result<(), FlameError>;
+    /// Prepare the whole resource scope regardless of subject. Idempotent;
+    /// storage lives until `remove_events`.
+    fn setup_events(&self, scope: EventScope) -> Result<(), FlameError>;
+    /// Recording requires setup; missing or retired scopes return NotFound.
+    fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError>;
+    /// Subject zero returns all events in append order; other subjects filter a child.
+    fn find_events(&self, scope: EventScope) -> Result<Vec<Event>, FlameError>;
+    /// Retire the scope even when physical cleanup returns an error.
+    fn remove_events(&self, scope: EventScope) -> Result<(), FlameError>;
     fn clear(&self) -> Result<(), FlameError>;
 }
 
@@ -40,13 +43,12 @@ mod tests {
     use chrono::Utc;
 
     fn test_event_manager_impl(manager: &dyn EventManager) {
-        manager.setup_events(String::from("1")).unwrap();
+        manager
+            .setup_events(EventScope::session(String::from("1")))
+            .unwrap();
         manager
             .record_event(
-                EventOwner {
-                    session_id: String::from("1"),
-                    task_id: 1,
-                },
+                EventScope::session(String::from("1")).with_subject(1),
                 Event {
                     code: 1,
                     message: Some("test".to_string()),
@@ -56,10 +58,7 @@ mod tests {
             .unwrap();
 
         let events = manager
-            .find_events(EventOwner {
-                session_id: String::from("1"),
-                task_id: 1,
-            })
+            .find_events(EventScope::session(String::from("1")).with_subject(1))
             .unwrap();
 
         assert_eq!(events.len(), 1);
@@ -86,17 +85,16 @@ mod tests {
     fn test_fs_event_manager_multiple_events_same_task() {
         let temp_dir = tempfile::tempdir().unwrap();
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
-        manager.setup_events("session-1".to_string()).unwrap();
+        manager
+            .setup_events(EventScope::session("session-1".to_string()))
+            .unwrap();
 
-        let owner = EventOwner {
-            session_id: "session-1".to_string(),
-            task_id: 1,
-        };
+        let scope = EventScope::session("session-1".to_string()).with_subject(1);
 
         for i in 0..3 {
             manager
                 .record_event(
-                    owner.clone(),
+                    scope.clone(),
                     Event {
                         code: i,
                         message: Some(format!("event-{}", i)),
@@ -106,7 +104,7 @@ mod tests {
                 .unwrap();
         }
 
-        let events = manager.find_events(owner).unwrap();
+        let events = manager.find_events(scope).unwrap();
         assert_eq!(events.len(), 3);
         assert_eq!(events[0].code, 0);
         assert_eq!(events[1].code, 1);
@@ -119,15 +117,14 @@ mod tests {
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
 
         let session_id = "session-1".to_string();
-        manager.setup_events(session_id.clone()).unwrap();
+        manager
+            .setup_events(EventScope::session(session_id.clone()))
+            .unwrap();
 
         for task_id in 1..=3 {
             manager
                 .record_event(
-                    EventOwner {
-                        session_id: session_id.clone(),
-                        task_id,
-                    },
+                    EventScope::session(session_id.clone()).with_subject(task_id),
                     Event {
                         code: task_id as i32,
                         message: Some(format!("task-{}", task_id)),
@@ -139,10 +136,7 @@ mod tests {
 
         for task_id in 1..=3 {
             let events = manager
-                .find_events(EventOwner {
-                    session_id: session_id.clone(),
-                    task_id,
-                })
+                .find_events(EventScope::session(session_id.clone()).with_subject(task_id))
                 .unwrap();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].code, task_id as i32);
@@ -154,16 +148,15 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
         for i in 1..=3 {
-            manager.setup_events(format!("session-{}", i)).unwrap();
+            manager
+                .setup_events(EventScope::session(format!("session-{}", i)))
+                .unwrap();
         }
 
         for i in 1..=3 {
             manager
                 .record_event(
-                    EventOwner {
-                        session_id: format!("session-{}", i),
-                        task_id: 1,
-                    },
+                    EventScope::session(format!("session-{}", i)).with_subject(1),
                     Event {
                         code: i,
                         message: Some(format!("session-{}-event", i)),
@@ -175,10 +168,7 @@ mod tests {
 
         for i in 1..=3 {
             let events = manager
-                .find_events(EventOwner {
-                    session_id: format!("session-{}", i),
-                    task_id: 1,
-                })
+                .find_events(EventScope::session(format!("session-{}", i)).with_subject(1))
                 .unwrap();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].code, i);
@@ -191,15 +181,14 @@ mod tests {
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
 
         let session_id = "session-to-remove".to_string();
-        manager.setup_events(session_id.clone()).unwrap();
-        let owner = EventOwner {
-            session_id: session_id.clone(),
-            task_id: 1,
-        };
+        manager
+            .setup_events(EventScope::session(session_id.clone()))
+            .unwrap();
+        let scope = EventScope::session(session_id.clone()).with_subject(1);
 
         manager
             .record_event(
-                owner.clone(),
+                scope.clone(),
                 Event {
                     code: 1,
                     message: Some("test".to_string()),
@@ -208,12 +197,14 @@ mod tests {
             )
             .unwrap();
 
-        let events = manager.find_events(owner.clone()).unwrap();
+        let events = manager.find_events(scope.clone()).unwrap();
         assert_eq!(events.len(), 1);
 
-        manager.remove_events(session_id.clone()).unwrap();
+        manager
+            .remove_events(EventScope::session(session_id.clone()))
+            .unwrap();
 
-        let result = manager.find_events(owner);
+        let result = manager.find_events(scope);
         assert!(result.unwrap().is_empty());
     }
 
@@ -223,10 +214,7 @@ mod tests {
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
 
         let events = manager
-            .find_events(EventOwner {
-                session_id: "missing-session".to_string(),
-                task_id: 0,
-            })
+            .find_events(EventScope::session("missing-session".to_string()).with_subject(0))
             .unwrap();
         assert!(events.is_empty());
     }
@@ -235,14 +223,13 @@ mod tests {
     fn test_fs_event_manager_find_nonexistent_task() {
         let temp_dir = tempfile::tempdir().unwrap();
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
-        manager.setup_events("session-1".to_string()).unwrap();
+        manager
+            .setup_events(EventScope::session("session-1".to_string()))
+            .unwrap();
 
         manager
             .record_event(
-                EventOwner {
-                    session_id: "session-1".to_string(),
-                    task_id: 1,
-                },
+                EventScope::session("session-1".to_string()).with_subject(1),
                 Event {
                     code: 1,
                     message: Some("test".to_string()),
@@ -252,10 +239,7 @@ mod tests {
             .unwrap();
 
         let events = manager
-            .find_events(EventOwner {
-                session_id: "session-1".to_string(),
-                task_id: 999,
-            })
+            .find_events(EventScope::session("session-1".to_string()).with_subject(999))
             .unwrap();
         assert!(events.is_empty());
     }
@@ -265,17 +249,14 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let path = temp_dir.path().to_str().unwrap().to_string();
 
-        let owner = EventOwner {
-            session_id: "persistent-session".to_string(),
-            task_id: 1,
-        };
+        let scope = EventScope::session("persistent-session".to_string()).with_subject(1);
 
         {
             let manager = FsEventManager::new(&path).unwrap();
-            manager.setup_events(owner.session_id.clone()).unwrap();
+            manager.setup_events(scope.clone()).unwrap();
             manager
                 .record_event(
-                    owner.clone(),
+                    scope.clone(),
                     Event {
                         code: 42,
                         message: Some("persistent event".to_string()),
@@ -288,8 +269,8 @@ mod tests {
         {
             // As `Storage::load_data` does for a session it finds.
             let manager = FsEventManager::new(&path).unwrap();
-            manager.setup_events(owner.session_id.clone()).unwrap();
-            let events = manager.find_events(owner).unwrap();
+            manager.setup_events(scope.clone()).unwrap();
+            let events = manager.find_events(scope).unwrap();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].code, 42);
             assert_eq!(events[0].message, Some("persistent event".to_string()));
@@ -305,16 +286,15 @@ mod tests {
 
         let events_path = format!("{}/events", temp_path);
         let manager = FsEventManager::new(&events_path).unwrap();
-        manager.setup_events("test-session".to_string()).unwrap();
+        manager
+            .setup_events(EventScope::session("test-session".to_string()))
+            .unwrap();
 
-        let owner = EventOwner {
-            session_id: "test-session".to_string(),
-            task_id: 1,
-        };
+        let scope = EventScope::session("test-session".to_string()).with_subject(1);
 
         manager
             .record_event(
-                owner.clone(),
+                scope.clone(),
                 Event {
                     code: 1,
                     message: Some("test with FLAME_TEST_DIR".to_string()),
@@ -323,7 +303,7 @@ mod tests {
             )
             .unwrap();
 
-        let events = manager.find_events(owner).unwrap();
+        let events = manager.find_events(scope).unwrap();
         assert_eq!(events.len(), 1);
 
         std::env::remove_var("FLAME_TEST_DIR");
@@ -333,16 +313,15 @@ mod tests {
     fn test_fs_event_manager_empty_message() {
         let temp_dir = tempfile::tempdir().unwrap();
         let manager = FsEventManager::new(temp_dir.path().to_str().unwrap()).unwrap();
-        manager.setup_events("session-1".to_string()).unwrap();
+        manager
+            .setup_events(EventScope::session("session-1".to_string()))
+            .unwrap();
 
-        let owner = EventOwner {
-            session_id: "session-1".to_string(),
-            task_id: 1,
-        };
+        let scope = EventScope::session("session-1".to_string()).with_subject(1);
 
         manager
             .record_event(
-                owner.clone(),
+                scope.clone(),
                 Event {
                     code: 1,
                     message: None,
@@ -351,8 +330,288 @@ mod tests {
             )
             .unwrap();
 
-        let events = manager.find_events(owner).unwrap();
+        let events = manager.find_events(scope).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message, Some("".to_string()));
+    }
+
+    fn check_volume_event_isolation(manager: &dyn EventManager) {
+        let session = EventScope::session("shared-id".into());
+        let volume = EventScope::volume("shared-id".into());
+        manager.setup_events(session.clone()).unwrap();
+        manager.setup_events(volume.clone()).unwrap();
+        for (scope, message) in [(session.clone(), "session"), (volume.clone(), "volume")] {
+            manager
+                .record_event(
+                    scope,
+                    Event {
+                        code: 1,
+                        message: Some(message.into()),
+                        creation_time: Utc::now(),
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            manager.find_events(volume.clone()).unwrap()[0]
+                .message
+                .as_deref(),
+            Some("volume")
+        );
+        manager.remove_events(volume.clone()).unwrap();
+        assert!(manager.find_events(volume.clone()).unwrap().is_empty());
+        assert_eq!(
+            manager.find_events(session).unwrap()[0].message.as_deref(),
+            Some("session")
+        );
+        assert!(matches!(
+            manager.record_event(
+                volume,
+                Event {
+                    code: 1,
+                    message: Some("late".into()),
+                    creation_time: Utc::now(),
+                }
+            ),
+            Err(FlameError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn volume_memory_events_are_isolated_from_sessions() {
+        check_volume_event_isolation(&MemoryEventManager::new());
+    }
+
+    #[test]
+    fn volume_filesystem_events_are_isolated_from_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("events");
+        check_volume_event_isolation(&FsEventManager::new(root.to_str().unwrap()).unwrap());
+        assert!(root.join("session/shared-id/events.dat").exists());
+        assert!(!root.join("volume/shared-id").exists());
+    }
+
+    #[test]
+    fn volume_events_survive_restart_without_session_setup() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("events");
+        let path = root.to_str().unwrap();
+        let scope = EventScope::volume("workspace-id".into());
+        {
+            let manager = FsEventManager::new(path).unwrap();
+            manager.setup_events(scope.clone()).unwrap();
+            for message in ["first failure", "retry failure"] {
+                manager
+                    .record_event(
+                        scope.clone(),
+                        Event {
+                            code: 1,
+                            message: Some(message.into()),
+                            creation_time: Utc::now(),
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        let restarted = FsEventManager::new(path).unwrap();
+        restarted.setup_events(scope.clone()).unwrap();
+        let events = restarted.find_events(scope).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].message.as_deref(), Some("first failure"));
+        assert_eq!(events[1].message.as_deref(), Some("retry failure"));
+        assert!(directory
+            .path()
+            .join("events/volume/workspace-id/events.dat")
+            .exists());
+    }
+
+    fn check_clear_keeps_resource_scopes(manager: &dyn EventManager) {
+        let scopes = [
+            EventScope::session("session-id".into()),
+            EventScope::volume("volume-id".into()),
+        ];
+        for scope in &scopes {
+            manager.setup_events(scope.clone()).unwrap();
+        }
+        for message in ["before", "after"] {
+            manager.clear().unwrap();
+            for scope in &scopes {
+                assert!(manager.find_events(scope.clone()).unwrap().is_empty());
+                manager
+                    .record_event(
+                        scope.clone(),
+                        Event {
+                            code: 1,
+                            message: Some(message.into()),
+                            creation_time: Utc::now(),
+                        },
+                    )
+                    .unwrap();
+                let events = manager.find_events(scope.clone()).unwrap();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].message.as_deref(), Some(message));
+            }
+        }
+    }
+
+    #[test]
+    fn clear_keeps_memory_resource_scopes_open() {
+        check_clear_keeps_resource_scopes(&MemoryEventManager::new());
+    }
+
+    #[test]
+    fn clear_keeps_filesystem_resource_scopes_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("events");
+        {
+            let manager = FsEventManager::new(root.to_str().unwrap()).unwrap();
+            check_clear_keeps_resource_scopes(&manager);
+        }
+        let restarted = FsEventManager::new(root.to_str().unwrap()).unwrap();
+        for scope in [
+            EventScope::session("session-id".into()),
+            EventScope::volume("volume-id".into()),
+        ] {
+            restarted.setup_events(scope.clone()).unwrap();
+            let events = restarted.find_events(scope).unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].message.as_deref(), Some("after"));
+        }
+    }
+
+    fn check_child_scope_queries(manager: &dyn EventManager) {
+        let scope = EventScope::volume("subject-volume".into());
+        // Setup/removal always use the whole resource, even with a child subject.
+        manager.setup_events(scope.clone().with_subject(2)).unwrap();
+        for (subject, message) in [(0, "root"), (2, "two-first"), (1, "one"), (2, "two-last")] {
+            manager
+                .record_event(
+                    scope.clone().with_subject(subject),
+                    Event {
+                        code: 1,
+                        message: Some(message.into()),
+                        creation_time: Utc::now(),
+                    },
+                )
+                .unwrap();
+        }
+        let messages = |events: Vec<Event>| {
+            events
+                .into_iter()
+                .map(|e| e.message.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            messages(manager.find_events(scope.clone()).unwrap()),
+            ["root", "two-first", "one", "two-last"]
+        );
+        assert_eq!(
+            messages(manager.find_events(scope.clone().with_subject(2)).unwrap()),
+            ["two-first", "two-last"]
+        );
+        assert_eq!(
+            messages(manager.find_events(scope.clone().with_subject(1)).unwrap()),
+            ["one"]
+        );
+        assert!(manager
+            .find_events(scope.clone().with_subject(9))
+            .unwrap()
+            .is_empty());
+        manager
+            .remove_events(scope.clone().with_subject(2))
+            .unwrap();
+        assert!(manager.find_events(scope).unwrap().is_empty());
+    }
+
+    #[test]
+    fn memory_event_scopes_support_subject_volume_children_and_all_queries() {
+        check_child_scope_queries(&MemoryEventManager::new());
+    }
+
+    #[test]
+    fn filesystem_event_scopes_support_subject_volume_children_and_all_queries() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("events");
+        check_child_scope_queries(&FsEventManager::new(root.to_str().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn filesystem_all_event_query_preserves_interleaved_order_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("events");
+        let path = root.to_str().unwrap();
+        let scope = EventScope::volume("subject-volume".into());
+        {
+            let manager = FsEventManager::new(path).unwrap();
+            manager.setup_events(scope.clone()).unwrap();
+            for subject in [2, 0, 1, 2] {
+                manager
+                    .record_event(
+                        scope.clone().with_subject(subject),
+                        Event {
+                            code: subject as i32,
+                            message: Some(subject.to_string()),
+                            creation_time: Utc::now(),
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        let manager = FsEventManager::new(path).unwrap();
+        manager.setup_events(scope.clone()).unwrap();
+        assert_eq!(
+            manager
+                .find_events(scope)
+                .unwrap()
+                .iter()
+                .map(|e| e.code)
+                .collect::<Vec<_>>(),
+            [2, 0, 1, 2]
+        );
+    }
+
+    fn check_resource_lifecycle_requires_setup(manager: &dyn EventManager) {
+        for scope in [
+            EventScope::session("lifecycle".into()),
+            EventScope::volume("lifecycle".into()),
+        ] {
+            let event = || Event {
+                code: 1,
+                message: Some("diagnostic".into()),
+                creation_time: Utc::now(),
+            };
+            assert!(manager.find_events(scope.clone()).unwrap().is_empty());
+            assert!(matches!(
+                manager.record_event(scope.clone(), event()),
+                Err(FlameError::NotFound(_))
+            ));
+            manager.setup_events(scope.clone().with_subject(7)).unwrap();
+            manager
+                .record_event(scope.clone().with_subject(7), event())
+                .unwrap();
+            assert_eq!(manager.find_events(scope.clone()).unwrap().len(), 1);
+            manager
+                .remove_events(scope.clone().with_subject(7))
+                .unwrap();
+            assert!(manager.find_events(scope.clone()).unwrap().is_empty());
+            assert!(matches!(
+                manager.record_event(scope.clone(), event()),
+                Err(FlameError::NotFound(_))
+            ));
+            assert!(manager.find_events(scope).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn memory_resource_lifecycle_requires_setup_and_rejects_late_events() {
+        check_resource_lifecycle_requires_setup(&MemoryEventManager::new());
+    }
+
+    #[test]
+    fn filesystem_resource_lifecycle_requires_setup_and_rejects_late_events() {
+        let directory = tempfile::tempdir().unwrap();
+        check_resource_lifecycle_requires_setup(
+            &FsEventManager::new(directory.path().to_str().unwrap()).unwrap(),
+        );
     }
 }

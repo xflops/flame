@@ -29,7 +29,7 @@ pub type ObjectId = u64;
 pub trait Object {
     fn id(&self) -> ObjectId;
     fn set_id(&mut self, id: ObjectId);
-    fn owner(&self) -> ObjectId;
+    fn subject(&self) -> ObjectId;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ struct Metadata {
 }
 
 pub struct Filter {
-    pub owner: ObjectId,
+    pub subject: ObjectId,
 }
 
 pub struct ObjectStorage {
@@ -46,9 +46,9 @@ pub struct ObjectStorage {
     metadata_file: File,
     metadata_file_path: PathBuf,
 
-    owners: HashMap<ObjectId, Vec<ObjectId>>,
-    owners_file: File,
-    owners_file_path: PathBuf,
+    subjects: HashMap<ObjectId, Vec<ObjectId>>,
+    subjects_file: File,
+    subjects_file_path: PathBuf,
 
     data: File,
     data_file_path: PathBuf,
@@ -59,7 +59,7 @@ impl ObjectStorage {
         trace_fn!("ObjectStorage::new");
 
         let metadata_file_path = PathBuf::from(format!("{}/{}.json", path, name));
-        let owners_file_path = PathBuf::from(format!("{}/{}.csv", path, name));
+        let subjects_file_path = PathBuf::from(format!("{}/{}.csv", path, name));
         let data_file_path = PathBuf::from(format!("{}/{}.dat", path, name));
 
         let data = OpenOptions::new()
@@ -69,12 +69,12 @@ impl ObjectStorage {
             .truncate(false)
             .open(&data_file_path)?;
 
-        let owners_file = OpenOptions::new()
+        let subjects_file = OpenOptions::new()
             .read(true)
             .append(true)
             .create(true)
             .truncate(false)
-            .open(&owners_file_path)?;
+            .open(&subjects_file_path)?;
 
         let metadata_file = OpenOptions::new()
             .read(true)
@@ -83,14 +83,14 @@ impl ObjectStorage {
             .truncate(false)
             .open(&metadata_file_path)?;
 
-        let owners = HashMap::new();
+        let subjects = HashMap::new();
         let mut storage = ObjectStorage {
             metadata: Metadata { size: 0 },
             metadata_file,
             metadata_file_path,
-            owners,
-            owners_file,
-            owners_file_path,
+            subjects,
+            subjects_file,
+            subjects_file_path,
             data,
             data_file_path,
         };
@@ -123,7 +123,7 @@ impl ObjectStorage {
 
         self.write_data(obj.id(), &data)?;
 
-        self.update_owners(obj.id(), obj.owner())?;
+        self.update_subjects(obj.id(), obj.subject())?;
 
         Ok(obj)
     }
@@ -165,9 +165,12 @@ impl ObjectStorage {
     ) -> Result<Vec<T>, FlameError> {
         let mut objects = vec![];
         let ids = if let Some(filter) = &filter {
-            self.owners.get(&filter.owner).cloned().unwrap_or(vec![])
+            self.subjects
+                .get(&filter.subject)
+                .cloned()
+                .unwrap_or(vec![])
         } else {
-            self.owners.values().flatten().cloned().collect()
+            self.subjects.values().flatten().cloned().collect()
         };
 
         for id in ids {
@@ -186,10 +189,10 @@ impl ObjectStorage {
                 e
             ))
         })?;
-        fs::remove_file(&self.owners_file_path).map_err(|e| {
+        fs::remove_file(&self.subjects_file_path).map_err(|e| {
             FlameError::Storage(format!(
-                "failed to clear object storage owners at <{}>: {}",
-                self.owners_file_path.to_string_lossy(),
+                "failed to clear object storage subjects at <{}>: {}",
+                self.subjects_file_path.to_string_lossy(),
                 e
             ))
         })?;
@@ -204,29 +207,29 @@ impl ObjectStorage {
         Ok(())
     }
 
-    fn update_owners(&mut self, id: ObjectId, owner: ObjectId) -> Result<(), FlameError> {
-        writeln!(self.owners_file, "{id},{owner}")?;
+    fn update_subjects(&mut self, id: ObjectId, subject: ObjectId) -> Result<(), FlameError> {
+        writeln!(self.subjects_file, "{id},{subject}")?;
 
-        self.owners.entry(owner).or_default().push(id);
+        self.subjects.entry(subject).or_default().push(id);
 
         Ok(())
     }
 
-    fn load_owners(&mut self) -> Result<(), FlameError> {
-        let mut owners = HashMap::new();
-        for line in fs::read_to_string(&self.owners_file_path)?.lines() {
+    fn load_subjects(&mut self) -> Result<(), FlameError> {
+        let mut subjects = HashMap::new();
+        for line in fs::read_to_string(&self.subjects_file_path)?.lines() {
             let pairs = line.split(',').collect::<Vec<&str>>();
 
             let id = pairs[0]
                 .parse::<ObjectId>()
                 .map_err(|e| FlameError::Internal(e.to_string()))?;
-            let owner = pairs[1]
+            let subject = pairs[1]
                 .parse::<ObjectId>()
                 .map_err(|e| FlameError::Internal(e.to_string()))?;
 
-            owners.entry(owner).or_insert(vec![]).push(id);
+            subjects.entry(subject).or_insert(vec![]).push(id);
         }
-        self.owners = owners;
+        self.subjects = subjects;
 
         Ok(())
     }
@@ -256,7 +259,7 @@ impl ObjectStorage {
 
     fn reload(&mut self) -> Result<(), FlameError> {
         self.load_metadata()?;
-        self.load_owners()?;
+        self.load_subjects()?;
 
         Ok(())
     }
@@ -293,7 +296,7 @@ impl ObjectStorage {
 
     pub fn debug(&self) -> Result<(), FlameError> {
         tracing::debug!("metadata: {:?}", self.metadata);
-        tracing::debug!("owners: {:?}", self.owners);
+        tracing::debug!("subjects: {:?}", self.subjects);
 
         let data = fs::read(self.data_file_path.to_string_lossy().as_ref())?;
         tracing::debug!("data: {:?}", data);

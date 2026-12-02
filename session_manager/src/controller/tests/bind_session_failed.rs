@@ -65,7 +65,7 @@ async fn failed_bind_after_session_close_moves_executor_to_unbinding_without_eve
     let executor_id = create_binding_executor(&controller, &ssn_id).await;
     controller
         .record_event(
-            EventOwner::session(ssn_id.clone()),
+            EventScope::session(ssn_id.clone()),
             Event {
                 code: SESSION_BIND_FAILED,
                 message: Some("earlier binding failure".to_string()),
