@@ -31,6 +31,33 @@ struct ControlledEngine {
 }
 #[async_trait::async_trait]
 impl Engine for ControlledEngine {
+    async fn create_volume(
+        &self,
+        volume: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        self.inner.create_volume(volume).await
+    }
+    async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
+        self.inner.get_volume(name).await
+    }
+    async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
+        self.inner.find_volumes().await
+    }
+    async fn update_volume(
+        &self,
+        volume: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        self.inner.update_volume(volume).await
+    }
+    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError> {
+        self.inner.delete_volume(name, id, revision).await?;
+        if self.delete_error {
+            return Err(FlameError::Storage(
+                "injected post-commit volume delete failure".into(),
+            ));
+        }
+        Ok(())
+    }
     async fn register_application(
         &self,
         name: String,
@@ -206,6 +233,19 @@ impl Engine for ControlledEngine {
         self.inner.find_executors(node).await
     }
 }
+/// Inject a failure after metadata deletion without depending on filesystem
+/// permission enforcement (including when the test runner is root).
+pub(super) fn fail_after_volume_delete(inner: EnginePtr) -> EnginePtr {
+    Arc::new(ControlledEngine {
+        inner,
+        close_error: false,
+        delete_error: true,
+        resume_gate: None,
+        detail_gate: None,
+        delete_gate: None,
+    })
+}
+
 async fn storage() -> Storage {
     let context = FlameClusterContext {
         cluster: crate::ctx::FlameCluster {

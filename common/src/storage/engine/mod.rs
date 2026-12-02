@@ -36,6 +36,44 @@ pub trait Engine: Send + Sync + 'static {
     /// Retire a session from the live namespace.
     async fn stale_session(&self, id: SessionID) -> Result<(), FlameError>;
 
+    // Durable volume metadata only; public provisioning/deletion is Phase 2.
+    async fn create_volume(
+        &self,
+        _record: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        Err(FlameError::InvalidConfig(
+            "volumes require durable filesystem storage".into(),
+        ))
+    }
+    async fn get_volume(&self, _name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
+        Err(FlameError::InvalidConfig(
+            "volumes require durable filesystem storage".into(),
+        ))
+    }
+    async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
+        Err(FlameError::InvalidConfig(
+            "volumes require durable filesystem storage".into(),
+        ))
+    }
+    async fn update_volume(
+        &self,
+        _record: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        Err(FlameError::InvalidConfig(
+            "volumes require durable filesystem storage".into(),
+        ))
+    }
+    async fn delete_volume(
+        &self,
+        _name: &str,
+        _id: &str,
+        _revision: u64,
+    ) -> Result<(), FlameError> {
+        Err(FlameError::InvalidConfig(
+            "volumes require durable filesystem storage".into(),
+        ))
+    }
+
     // Application operations
     async fn register_application(
         &self,

@@ -37,6 +37,7 @@ fn test_create_session_stores_tokens() -> Result<(), FlameError> {
 
     let ssn_id = format!("ssn-tokens-{}", Utc::now().timestamp());
     tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: [("service".into(), "credential".into())].into(),
         id: ssn_id.clone(),
@@ -69,6 +70,7 @@ fn test_get_task_with_events() -> Result<(), FlameError> {
 
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -226,6 +228,7 @@ fn test_unregister_application() -> Result<(), FlameError> {
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
 
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -576,6 +579,7 @@ fn test_single_session() -> Result<(), FlameError> {
 
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -632,6 +636,7 @@ fn test_multiple_session() -> Result<(), FlameError> {
 
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -669,6 +674,7 @@ fn test_multiple_session() -> Result<(), FlameError> {
 
     let ssn_2_id = format!("ssn-2-{}", Utc::now().timestamp());
     let ssn_2 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_2_id.clone(),
@@ -725,6 +731,7 @@ fn test_close_session_with_open_tasks() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -768,6 +775,7 @@ fn test_close_session_with_running_tasks() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -803,6 +811,7 @@ fn test_create_task_for_close_session() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),
@@ -847,6 +856,7 @@ fn test_delete_session_with_open_tasks() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: ssn_1_id.clone(),

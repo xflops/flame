@@ -39,6 +39,12 @@ message SessionStatus {
   repeated Event events = 8;
 }
 
+// A named volume's destination inside a session's service instance.
+message VolumeMount {
+  string mount_path = 1;
+  bool read_only = 2;
+}
+
 message SessionSpec {
   string application = 2;
   // Field number 3 (slots) reserved — removed in slots-cleanup refactor; do not reuse.
@@ -51,6 +57,7 @@ message SessionSpec {
   uint32 priority = 8;  // Session priority (default: 0 = lowest)
   optional ResourceRequirement resreq = 9;  // Explicit resource request; if absent, server applies cluster default
   map<string, string> tokens = 10;  // Session-scoped service credentials.
+  map<string, VolumeMount> volumes = 11; // Keyed by the public volume name.
 }
 
 message Session {

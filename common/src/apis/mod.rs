@@ -18,11 +18,13 @@ mod node_info;
 mod session;
 mod to_rpc;
 mod types;
+mod volume;
 
 pub use executor::{Executor, ExecutorPtr};
 pub(crate) use filters::paginate;
 pub use filters::*;
 pub use types::*;
+pub use volume::*;
 
 #[cfg(test)]
 mod tests {

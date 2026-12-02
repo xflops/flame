@@ -152,6 +152,7 @@ impl Publisher {
 
 #[derive(Clone)]
 pub struct SessionContext {
+    pub volumes: std::collections::HashMap<String, crate::VolumeMount>,
     pub session_id: String,
     pub application: ApplicationContext,
     pub common_data: Option<CommonData>,
@@ -182,6 +183,7 @@ impl SessionContext {
             application,
             common_data,
             tokens: std::collections::HashMap::new(),
+            volumes: std::collections::HashMap::new(),
             batch_size: 1,
         }
     }
@@ -488,6 +490,10 @@ impl TryFrom<rpc::SessionContext> for SessionContext {
             ctx.common_data.map(|data| data.into()),
         );
         session.tokens = ctx.tokens;
+        session.volumes = crate::client::normalize_volume_mounts(ctx.volumes)?
+            .into_iter()
+            .map(|(name, mount)| (name, mount.into()))
+            .collect();
         session.batch_size = ctx.batch_size.max(1);
         Ok(session)
     }
@@ -521,8 +527,62 @@ mod tests {
     }
 
     #[test]
+    fn session_context_preserves_named_volume_mounts() {
+        let context = rpc::SessionContext {
+            session_id: "MixedCaseSession".into(),
+            application: Some(rpc::ApplicationContext::default()),
+            volumes: std::collections::HashMap::from([(
+                "DaTaSets".to_string(),
+                rpc::VolumeMount {
+                    mount_path: "/MixedCaseData".to_string(),
+                    read_only: true,
+                },
+            )]),
+            ..Default::default()
+        };
+        let decoded = SessionContext::try_from(context).unwrap();
+        assert_eq!(decoded.session_id, "MixedCaseSession");
+        assert_eq!(decoded.volumes["datasets"].mount_path, "/MixedCaseData");
+        assert!(decoded.volumes["datasets"].read_only);
+        let legacy = SessionContext::new(
+            "legacy".to_string(),
+            ApplicationContext::from(rpc::ApplicationContext::default()),
+            None,
+        );
+        assert!(legacy.volumes.is_empty());
+    }
+
+    #[test]
+    fn session_context_rejects_duplicate_volume_aliases() {
+        let context = rpc::SessionContext {
+            application: Some(rpc::ApplicationContext::default()),
+            volumes: std::collections::HashMap::from([
+                (
+                    "Workspace".into(),
+                    rpc::VolumeMount {
+                        mount_path: "/one".into(),
+                        read_only: true,
+                    },
+                ),
+                (
+                    "workspace".into(),
+                    rpc::VolumeMount {
+                        mount_path: "/two".into(),
+                        read_only: false,
+                    },
+                ),
+            ]),
+            ..Default::default()
+        };
+        assert!(
+            matches!(SessionContext::try_from(context), Err(FlameError::InvalidConfig(message)) if message.contains("duplicate volume name"))
+        );
+    }
+
+    #[test]
     fn session_context_requires_application() {
         let ctx = rpc::SessionContext {
+            volumes: Default::default(),
             session_id: "ssn-1".to_string(),
             application: None,
             common_data: None,
@@ -536,6 +596,7 @@ mod tests {
     #[test]
     fn session_context_receives_tokens() {
         let ctx = rpc::SessionContext {
+            volumes: Default::default(),
             session_id: "ssn-1".to_string(),
             application: Some(rpc::ApplicationContext {
                 name: "app".to_string(),
@@ -556,6 +617,7 @@ mod tests {
     #[test]
     fn session_context_receives_batch_size() {
         let ctx = rpc::SessionContext {
+            volumes: Default::default(),
             session_id: "ssn-1".to_string(),
             application: Some(rpc::ApplicationContext {
                 name: "app".to_string(),
@@ -909,6 +971,7 @@ mod tests {
         let failed_enter = Instance::on_session_enter(
             &shim,
             Request::new(rpc::SessionContext {
+                volumes: Default::default(),
                 session_id: "ssn-failed".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),
@@ -932,6 +995,7 @@ mod tests {
         let enter = Instance::on_session_enter(
             &shim,
             Request::new(rpc::SessionContext {
+                volumes: Default::default(),
                 session_id: "ssn-1".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),
@@ -1015,6 +1079,7 @@ mod tests {
         let reenter = Instance::on_session_enter(
             &shim,
             Request::new(rpc::SessionContext {
+                volumes: Default::default(),
                 session_id: "ssn-2".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),
@@ -1043,6 +1108,7 @@ mod tests {
         let empty_enter = Instance::on_session_enter(
             &shim,
             Request::new(rpc::SessionContext {
+                volumes: Default::default(),
                 session_id: "ssn-3".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),

@@ -33,6 +33,7 @@ fn test_allocate_executors() -> Result<(), FlameError> {
     )?;
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         id: ssn_1_id.clone(),
         application: "flmtest".to_string(),
@@ -891,6 +892,7 @@ fn test_scheduler_skips_not_ready_session() -> Result<(), FlameError> {
 
     let ssn_id = format!("not-ready-{}", Uuid::new_v4());
     tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         id: ssn_id.clone(),
         application: "flmtest".to_string(),

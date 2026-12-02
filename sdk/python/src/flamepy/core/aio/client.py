@@ -31,6 +31,8 @@ from flamepy.core.types import (
     TaskID,
     TaskOptions,
     TaskState,
+    VolumeMount,
+    _normalize_volume_mounts,
     short_name,
 )
 from flamepy.proto.frontend_pb2 import (
@@ -68,6 +70,9 @@ from flamepy.proto.types_pb2 import (
 )
 from flamepy.proto.types_pb2 import (
     ResourceRequirement as ResourceRequirementProto,
+)
+from flamepy.proto.types_pb2 import (
+    VolumeMount as VolumeMountProto,
 )
 
 
@@ -137,6 +142,7 @@ def _session_from_proto(connection: "Connection", response) -> "Session":
         completion_time=(datetime.fromtimestamp(response.status.completion_time / 1000, tz=timezone.utc) if response.status.HasField("completion_time") else None),
         common_data=_optional_field(response.spec, "common_data"),
         events=_events_from_proto(response.status.events),
+        volumes={name: VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in response.spec.volumes.items()},
     )
 
 
@@ -181,6 +187,7 @@ def _session_spec(attrs: SessionAttributes) -> SessionSpec:
         application=attrs.application,
         common_data=attrs.common_data,
         tokens=attrs.tokens,
+        volumes={name: VolumeMountProto(mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in _normalize_volume_mounts(attrs.volumes).items()},
         min_instances=attrs.min_instances,
         max_instances=attrs.max_instances,
         batch_size=attrs.batch_size,
@@ -192,6 +199,12 @@ def _session_spec(attrs: SessionAttributes) -> SessionSpec:
 
 async def connect(addr: str, tls_config: Optional[FlameClientTls] = None) -> "Connection":
     return await Connection.connect(addr, tls_config)
+
+
+def _validate_session_volume_support(attrs: Optional[SessionAttributes]) -> None:
+    """Do not let an older server silently ignore Phase 1 mount requests."""
+    if attrs is not None and _normalize_volume_mounts(attrs.volumes):
+        raise FlameError(FlameErrorCode.INVALID_CONFIG, "session volume mounts are not enabled yet")
 
 
 class Connection:
@@ -341,6 +354,7 @@ class Connection:
         return _page(response, [_task_from_proto(task, session_id) for task in response.tasks])
 
     async def create_session(self, attrs: SessionAttributes) -> "Session":
+        _validate_session_volume_support(attrs)
         response = await self._rpc("CreateSession", CreateSessionRequest(session_id=attrs.id or short_name(attrs.application), session=_session_spec(attrs)), "failed to create session")
         return _session_from_proto(self, response)
 
@@ -354,6 +368,7 @@ class Connection:
         return _page(response, [_session_from_proto(self, item) for item in response.sessions])
 
     async def open_session(self, session_id: SessionID, spec: Optional[SessionAttributes] = None) -> "Session":
+        _validate_session_volume_support(spec)
         response = await self._rpc("OpenSession", OpenSessionRequest(session_id=session_id, session=_session_spec(spec) if spec is not None else None), "failed to open session")
         return _session_from_proto(self, response)
 
@@ -397,7 +412,22 @@ class Connection:
 class Session:
     """A session handle using its connection's aio frontend channel."""
 
-    def __init__(self, connection: Connection, id: SessionID, application: str, state: SessionState, creation_time: datetime, pending: int, running: int, succeed: int, failed: int, completion_time: Optional[datetime], common_data: Optional[bytes] = None, events: Optional[List[Event]] = None):
+    def __init__(
+        self,
+        connection: Connection,
+        id: SessionID,
+        application: str,
+        state: SessionState,
+        creation_time: datetime,
+        pending: int,
+        running: int,
+        succeed: int,
+        failed: int,
+        completion_time: Optional[datetime],
+        common_data: Optional[bytes] = None,
+        events: Optional[List[Event]] = None,
+        volumes: Optional[Dict[str, VolumeMount]] = None,
+    ):
         self.connection = connection
         self.id = id
         self.application = application
@@ -410,6 +440,7 @@ class Session:
         self.completion_time = completion_time
         self._common_data = common_data
         self.events = events or []
+        self.volumes = _normalize_volume_mounts(volumes or {})
 
     def common_data(self) -> Optional[bytes]:
         return self._common_data

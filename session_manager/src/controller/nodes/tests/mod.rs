@@ -51,6 +51,7 @@ async fn create_mock_storage() -> StoragePtr {
             endpoint: "http://localhost:8080".to_string(),
             advertise: None,
             storage: url,
+            volumes: Default::default(),
             resreq: None,
             policies: vec!["priority".to_string(), "drf".to_string()],
             schedule_interval: 1000,

@@ -25,12 +25,12 @@ use chrono::Utc;
 
 use stdng::{ensure, lock_ptr, MutexPtr};
 
+use crate::apis::{normalize_volume_mounts, ApplicationFilter, Executor, TaskFilter};
 use crate::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationState, ExecutorID, ExecutorState,
     Node, Session, SessionAttributes, SessionID, SessionState, SessionStatus, Task, TaskGID,
     TaskID, TaskInput, TaskOptions, TaskResult, TaskState,
 };
-use crate::apis::{ApplicationFilter, Executor, TaskFilter};
 use crate::FlameError;
 
 use super::{Engine, EnginePtr};
@@ -283,12 +283,14 @@ impl Engine for NoneEngine {
 
     // ========== Session operations ==========
 
-    async fn create_session(&self, attr: SessionAttributes) -> Result<Session, FlameError> {
+    async fn create_session(&self, mut attr: SessionAttributes) -> Result<Session, FlameError> {
+        attr.volumes = normalize_volume_mounts(attr.volumes)?;
         let session = Session {
             id: attr.id,
             application: attr.application,
             common_data: attr.common_data,
             tokens: attr.tokens,
+            volumes: attr.volumes,
             min_instances: attr.min_instances,
             max_instances: attr.max_instances,
             batch_size: attr.batch_size,
@@ -569,7 +571,9 @@ impl Engine for NoneEngine {
     // ========== Executor operations ==========
 
     async fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
-        Ok(executor.clone())
+        let mut executor = executor.clone();
+        executor.volumes = normalize_volume_mounts(executor.volumes)?;
+        Ok(executor)
     }
 
     async fn get_executor(&self, _id: &ExecutorID) -> Result<Option<Executor>, FlameError> {
@@ -577,7 +581,9 @@ impl Engine for NoneEngine {
     }
 
     async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
-        Ok(executor.clone())
+        let mut executor = executor.clone();
+        executor.volumes = normalize_volume_mounts(executor.volumes)?;
+        Ok(executor)
     }
 
     async fn update_executor_state(

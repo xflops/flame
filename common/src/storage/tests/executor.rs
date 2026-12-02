@@ -32,6 +32,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: id.to_string(),
@@ -526,5 +527,55 @@ mod list_executors {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].node, "mf-node-1");
         assert_eq!(filtered[0].state, ExecutorState::Idle);
+    }
+}
+
+#[tokio::test]
+async fn normalized_volume_maps_reach_executor_cache_and_clear_on_update() {
+    let directory = tempfile::tempdir().unwrap();
+    for url in [
+        "none".to_string(),
+        format!("fs://{}", directory.path().display()),
+    ] {
+        let mut ctx = test_context();
+        ctx.cluster.storage = url;
+        let storage = storage::new_ptr(&ctx).await.unwrap();
+        storage
+            .create_session(create_session_attr("volume-case-executor-session"))
+            .await
+            .unwrap();
+        storage
+            .register_node(&create_test_node("volume-case-executor-node"))
+            .await
+            .unwrap();
+        let mut executor = storage
+            .create_executor(
+                "volume-case-executor-node".into(),
+                "volume-case-executor-session".into(),
+            )
+            .await
+            .unwrap();
+        executor.volumes.insert(
+            "WorkSpace".into(),
+            crate::apis::VolumeMount {
+                mount_path: "/CaseSensitive/Workspace".into(),
+                read_only: true,
+            },
+        );
+        storage.update_executor(&executor).await.unwrap();
+        let cached = storage.get_executor_ptr(executor.id.clone()).unwrap();
+        {
+            let cached = lock_ptr!(cached).unwrap();
+            assert_eq!(cached.volumes.len(), 1);
+            assert_eq!(
+                cached.volumes["workspace"].mount_path,
+                "/CaseSensitive/Workspace"
+            );
+            assert!(cached.volumes["workspace"].read_only);
+        }
+        assert!(executor.volumes.contains_key("WorkSpace"));
+        executor.volumes.clear();
+        storage.update_executor(&executor).await.unwrap();
+        assert!(lock_ptr!(cached).unwrap().volumes.is_empty());
     }
 }

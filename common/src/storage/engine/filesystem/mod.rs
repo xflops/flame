@@ -59,18 +59,22 @@ use crate::apis::{
 };
 use crate::{FlameError, FLAME_HOME};
 
-use crate::apis::{ApplicationFilter, Executor, SessionFilter, TaskFilter};
+use crate::apis::{
+    normalize_volume_mounts, ApplicationFilter, Executor, SessionFilter, TaskFilter,
+};
 
 use crate::storage::engine::{Engine, EnginePtr};
 
 mod payload;
 mod types;
+mod volume;
 use payload::Part;
 use types::{
     calculate_checksum, task_record_size, ApplicationEntry, ApplicationMetadata,
     ApplicationSchemaMetadata, ExecutorEntry, ExecutorMetadata, NodeEntry, NodeMetadata,
     SessionEntry, SessionMetadata, TaskMetadata,
 };
+use volume::VolumeEntry;
 
 fn poisoned<T>(e: PoisonError<T>) -> FlameError {
     FlameError::Storage(format!("Storage lock poisoned: {e}"))
@@ -86,6 +90,7 @@ pub struct FilesystemEngine {
     applications: RwLock<HashMap<String, AsyncRWPtr<ApplicationEntry>>>,
     nodes: RwLock<HashMap<String, AsyncRWPtr<NodeEntry>>>,
     executors: RwLock<HashMap<String, AsyncRWPtr<ExecutorEntry>>>,
+    volumes: RwLock<HashMap<String, Arc<VolumeEntry>>>,
 }
 
 /// Shared session entry: close and delete take the write side of this lock.
@@ -206,14 +211,16 @@ impl FilesystemEngine {
             applications: RwLock::new(HashMap::new()),
             nodes: RwLock::new(HashMap::new()),
             executors: RwLock::new(HashMap::new()),
+            volumes: RwLock::new(HashMap::new()),
         };
         engine.load_entities()?;
         Ok(Arc::new(engine))
     }
 
-    /// Load applications, nodes and executors once. Entries then live until the
-    /// entity is deleted; unreadable records are logged and skipped.
+    /// Load entity registries once. Invalid volume metadata fails startup;
+    /// unreadable records for other entities are logged and skipped.
     fn load_entities(&self) -> Result<(), FlameError> {
+        self.load_volumes()?;
         for id in Self::child_names(&self.base_path.join("sessions")) {
             match self.read_session_metadata(&id) {
                 Ok(mut metadata) => {
@@ -372,8 +379,10 @@ impl FilesystemEngine {
                 ))
             }
         })?;
-        serde_json::from_str(&content)
-            .map_err(|e| FlameError::Storage(format!("Failed to parse session metadata: {e}")))
+        let mut metadata: SessionMetadata = serde_json::from_str(&content)
+            .map_err(|e| FlameError::Storage(format!("Failed to parse session metadata: {e}")))?;
+        metadata.volumes = normalize_volume_mounts(metadata.volumes)?;
+        Ok(metadata)
     }
 
     fn _list_sessions_metadata(
@@ -552,8 +561,10 @@ impl FilesystemEngine {
                 ))
             }
         })?;
-        serde_json::from_str(&content)
-            .map_err(|e| FlameError::Storage(format!("Failed to parse executor metadata: {e}")))
+        let mut metadata: ExecutorMetadata = serde_json::from_str(&content)
+            .map_err(|e| FlameError::Storage(format!("Failed to parse executor metadata: {e}")))?;
+        metadata.volumes = normalize_volume_mounts(metadata.volumes)?;
+        Ok(metadata)
     }
 
     fn write_executor_metadata(
@@ -893,6 +904,7 @@ impl FilesystemEngine {
         Ok(Session {
             id: meta.id.clone(),
             application: meta.application.clone(),
+            volumes: meta.volumes.clone(),
             version: meta.version,
             common_data: None,
             tokens: Default::default(),
@@ -982,6 +994,7 @@ impl FilesystemEngine {
             application: meta.application.clone(),
             task_id: meta.task_id,
             ssn_id: meta.ssn_id.clone(),
+            volumes: meta.volumes.clone(),
             signal: None,
             attributes: Default::default(),
             creation_time: DateTime::from_timestamp(meta.creation_time, 0).unwrap_or_default(),
@@ -1043,6 +1056,28 @@ impl FilesystemEngine {
 
 #[async_trait]
 impl Engine for FilesystemEngine {
+    async fn create_volume(
+        &self,
+        record: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        self._create_volume(record).await
+    }
+    async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
+        self._get_volume(name).await
+    }
+    async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
+        self._find_volumes().await
+    }
+    async fn update_volume(
+        &self,
+        record: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        self._update_volume(record).await
+    }
+    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError> {
+        self._delete_volume(name, id, revision).await
+    }
+
     async fn register_application(
         &self,
         name: String,
@@ -1236,7 +1271,8 @@ impl Engine for FilesystemEngine {
         Ok(apps)
     }
 
-    async fn create_session(&self, attr: SessionAttributes) -> Result<Session, FlameError> {
+    async fn create_session(&self, mut attr: SessionAttributes) -> Result<Session, FlameError> {
+        attr.volumes = normalize_volume_mounts(attr.volumes)?;
         if attr.application.is_empty() {
             return Err(FlameError::InvalidConfig(
                 "Session application must not be empty".to_string(),
@@ -1289,6 +1325,7 @@ impl Engine for FilesystemEngine {
             priority: attr.priority,
             common_data_len,
             tokens: attr.tokens,
+            volumes: attr.volumes,
             resreq_cpu: attr.resreq.as_ref().map(|r| r.cpu),
             resreq_memory: attr.resreq.as_ref().map(|r| r.memory),
             resreq_gpu: attr.resreq.as_ref().map(|r| r.gpu),
@@ -1826,10 +1863,12 @@ impl Engine for FilesystemEngine {
     }
 
     async fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
+        let mut executor = executor.clone();
+        executor.volumes = normalize_volume_mounts(executor.volumes)?;
         let parent = self.node_entry(&executor.node)?;
         let _parent = read_async!(parent);
         validate_entry(&self.nodes, &executor.node, &parent)?;
-        let metadata = ExecutorMetadata::from_executor(executor);
+        let metadata = ExecutorMetadata::from_executor(&executor);
         let mut entry = new_entry(
             &self.executors,
             &executor.id,
@@ -1838,7 +1877,7 @@ impl Engine for FilesystemEngine {
                 metadata: metadata.clone(),
             },
         )?;
-        if let Err(error) = self.persist_executor(executor, &metadata, None) {
+        if let Err(error) = self.persist_executor(&executor, &metadata, None) {
             remove_entry(
                 &self.executors,
                 &executor.id,
@@ -1847,7 +1886,7 @@ impl Engine for FilesystemEngine {
             return Err(error);
         }
         entry.metadata = metadata;
-        Ok(executor.clone())
+        Ok(executor)
     }
 
     async fn get_executor(&self, id: &ExecutorID) -> Result<Option<Executor>, FlameError> {
@@ -1879,16 +1918,18 @@ impl Engine for FilesystemEngine {
     }
 
     async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
+        let mut executor = executor.clone();
+        executor.volumes = normalize_volume_mounts(executor.volumes)?;
         let parent = self.node_entry(&executor.node)?;
         let _parent = read_async!(parent);
         validate_entry(&self.nodes, &executor.node, &parent)?;
         let shared = self.executor_entry(&executor.id)?;
         let mut entry = write_async!(shared);
         validate_entry(&self.executors, &executor.id, &shared)?;
-        let metadata = ExecutorMetadata::from_executor(executor);
-        self.persist_executor(executor, &metadata, Some(&entry.metadata))?;
+        let metadata = ExecutorMetadata::from_executor(&executor);
+        self.persist_executor(&executor, &metadata, Some(&entry.metadata))?;
         entry.metadata = metadata;
-        Ok(executor.clone())
+        Ok(executor)
     }
 
     async fn update_executor_state(

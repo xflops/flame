@@ -140,6 +140,7 @@ fn assert_dispatch_reuses_idle_executors(task_counts: &[usize]) -> Result<(), Fl
     for task_count in task_counts {
         let ssn_id = format!("reuse-idle-{}", Uuid::new_v4());
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            volumes: Default::default(),
             batch_size: 1,
             id: ssn_id.clone(),
             application: "flmtest".to_string(),

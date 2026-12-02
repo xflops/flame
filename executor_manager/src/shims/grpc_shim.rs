@@ -661,6 +661,7 @@ mod tests {
         let mut shim = GrpcShim::new(&work_dir).unwrap();
 
         let ctx = SessionContext {
+            volumes: Default::default(),
             session_id: "test-session".to_string(),
             application: ApplicationContext {
                 name: "test-app".to_string(),

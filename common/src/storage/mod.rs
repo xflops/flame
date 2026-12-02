@@ -119,6 +119,119 @@ fn derive_events_path(_storage_url: &str) -> String {
 }
 
 impl Storage {
+    /// Persist provisioning intent without performing backend side effects.
+    pub async fn create_volume(
+        &self,
+        volume: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        let volume = self.engine.create_volume(volume).await?;
+        self.setup_volume_events(&volume).await;
+        Ok(self.volume_with_events(volume))
+    }
+    pub async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
+        Ok(self
+            .engine
+            .get_volume(name)
+            .await?
+            .map(|volume| self.volume_with_events(volume)))
+    }
+    pub async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
+        Ok(self
+            .engine
+            .find_volumes()
+            .await?
+            .into_iter()
+            .map(|volume| self.volume_with_events(volume))
+            .collect())
+    }
+
+    async fn setup_volume_events(&self, volume: &crate::apis::Volume) {
+        let scope = EventScope::from(volume);
+        event_result(
+            self.event_manager.setup_events(scope.clone()),
+            "create",
+            &volume.id,
+        );
+        // Metadata deletion can win before scope setup. Recheck afterwards so
+        // delayed setup cannot leave events for an already deleted resource.
+        match self.engine.get_volume(volume.name()).await {
+            Ok(current)
+                if current
+                    .as_ref()
+                    .is_none_or(|current| current.id != volume.id) =>
+            {
+                event_result(
+                    self.event_manager.remove_events(scope),
+                    "remove",
+                    &volume.id,
+                );
+            }
+            Err(error) => tracing::error!(
+                "Failed to verify event scope for volume <{}>: {error}",
+                volume.id
+            ),
+            Ok(_) => {}
+        }
+    }
+
+    fn volume_with_events(&self, mut volume: crate::apis::Volume) -> crate::apis::Volume {
+        volume.events = event_result(
+            self.event_manager.find_events(EventScope::from(&volume)),
+            "read",
+            &volume.id,
+        );
+        volume
+    }
+
+    /// Compare and update metadata, advancing the revision on success.
+    pub async fn update_volume(
+        &self,
+        volume: &crate::apis::Volume,
+    ) -> Result<crate::apis::Volume, FlameError> {
+        let volume = self.engine.update_volume(volume).await?;
+        Ok(self.volume_with_events(volume))
+    }
+    /// Retire metadata only after a caller has confirmed backend cleanup.
+    pub async fn delete_volume(
+        &self,
+        name: &str,
+        id: &str,
+        revision: u64,
+    ) -> Result<(), FlameError> {
+        // Capture the resource identity rather than trusting a caller's ID:
+        // a rejected request may name another volume's still-live scope.
+        let observed = self.engine.get_volume(name).await.ok().flatten();
+        let result = self.engine.delete_volume(name, id, revision).await;
+        let retired_id = if result.is_ok() {
+            Some(id.to_string())
+        } else if let Some(observed) = observed {
+            // A post-unlink durability error can leave metadata absent even
+            // though deletion returned an error. Retire only an obsolete scope;
+            // an unreadable or unchanged record is not proof of deletion.
+            match self.engine.get_volume(name).await {
+                Ok(current)
+                    if current
+                        .as_ref()
+                        .is_none_or(|current| current.id != observed.id) =>
+                {
+                    Some(observed.id)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(retired_id) = retired_id {
+            event_result(
+                self.event_manager
+                    .remove_events(EventScope::volume(retired_id.clone())),
+                "remove",
+                &retired_id,
+            );
+        }
+        result
+    }
+
     pub fn context(&self) -> &FlameClusterContext {
         &self.context
     }
@@ -162,6 +275,11 @@ impl Storage {
     }
 
     pub async fn load_data(&self) -> Result<(), FlameError> {
+        if self.context.cluster.storage != "none" {
+            for volume in self.engine.find_volumes().await? {
+                self.setup_volume_events(&volume).await;
+            }
+        }
         for metadata in self.engine.find_session_metadata().await? {
             let mut session = self.engine.get_session(metadata.id.clone()).await?;
             if session.is_closed() {
@@ -402,6 +520,7 @@ impl Storage {
             let exec = lock_ptr!(exec)?;
             if exec.node == node.name {
                 res.push(Executor {
+                    volumes: exec.volumes.clone(),
                     id: exec.id.clone(),
                     node: exec.node.clone(),
                     resreq: exec.resreq.clone(),
@@ -1283,6 +1402,7 @@ impl Storage {
 
         let now = Utc::now();
         let e = Executor {
+            volumes: Default::default(),
             id: Uuid::new_v4().to_string(),
             node: node_name.clone(),
             resreq,
@@ -1317,7 +1437,7 @@ impl Storage {
 
     pub async fn update_executor(&self, executor: &Executor) -> Result<(), FlameError> {
         trace_fn!("Storage::update_executor");
-        self.engine.update_executor(executor).await?;
+        let executor = self.engine.update_executor(executor).await?;
 
         let exe_map = lock_ptr!(self.executors)?;
         if let Some(exe_ptr) = exe_map.get(&executor.id) {
@@ -1325,6 +1445,7 @@ impl Storage {
             exe.set_state(executor.state);
             exe.task_id = executor.task_id;
             exe.ssn_id = executor.ssn_id.clone();
+            exe.volumes = executor.volumes.clone();
             exe.latest_updated_timestamp = executor.latest_updated_timestamp;
         }
 

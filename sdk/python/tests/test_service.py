@@ -383,6 +383,8 @@ def test_flame_service_abstract_minimal_implementation():
             return field == "image" and self.image is not None
 
     class MockSessionEnterRequest:
+        volumes = {}
+
         def __init__(self):
             self.session_id = "sess-123"
             self.application = MockAppCtx()
@@ -448,6 +450,8 @@ def test_on_session_enter_exception_path_returns_error():  # noqa: N802
             return field == "image" and self.image is not None
 
     class MockSessionEnterRequest:
+        volumes = {}
+
         def __init__(self):
             self.session_id = "sess-1"
             self.application = MockAppCtx()
@@ -523,6 +527,7 @@ def test_service_preserves_empty_optional_bytes():  # noqa: N802
             return False
 
     class MockSessionEnterRequest:
+        volumes = {}
         session_id = "sess"
         application = MockAppCtx()
         common_data = b""

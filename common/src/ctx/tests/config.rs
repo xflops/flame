@@ -746,3 +746,153 @@ fn history_accepts_only_retention_configuration() {
         assert!(history_context(&format!("  history:\n    {key}: 1\n")).is_err());
     }
 }
+
+#[test]
+fn csi_volume_endpoints_default_to_empty_without_changing_existing_settings() {
+    let yaml: FlameClusterContextYaml = serde_yaml::from_str(
+        "cluster:\n  name: flame\n  endpoint: http://service:8080\ncache: {}\n",
+    )
+    .unwrap();
+    let context = FlameClusterContext::try_from(yaml).unwrap();
+    let cache = context.cache.unwrap();
+    assert!(context.cluster.volumes.is_empty());
+    assert!(context.cluster.executors.volumes.is_empty());
+    assert!(cache.volumes.is_empty());
+    assert_eq!(context.cluster.storage, DEFAULT_STORAGE);
+    assert_eq!(cache.gc.interval, FlameCacheGc::default().interval);
+    assert!(FlameCluster::default().volumes.is_empty());
+    assert!(FlameExecutors::default().volumes.is_empty());
+    assert!(FlameCache::default().volumes.is_empty());
+}
+
+#[test]
+fn csi_volume_endpoints_roundtrip_each_role_without_interpreting_aliases() {
+    let input = r#"
+cluster:
+  name: flame
+  endpoint: http://service:8080
+  storage: fs:///var/lib/flame/session
+  volumes:
+    nfs: tcp://controller.internal:10000
+  executors:
+    volumes:
+      nfs: unix:///run/flame-csi/nfs/worker.sock
+cache:
+  storage: fs:///var/lib/flame/cache
+  volumes:
+    nfs: unix:///run/flame-csi/nfs/cache.sock
+    custom.driver-v2_1: tcp://[::1]:10001
+  gc:
+    interval: 5s
+"#;
+    let parsed: FlameClusterContextYaml = serde_yaml::from_str(input).unwrap();
+    let serialized = serde_yaml::to_string(&parsed).unwrap();
+    let reparsed: FlameClusterContextYaml = serde_yaml::from_str(&serialized).unwrap();
+    let context = FlameClusterContext::try_from(reparsed).unwrap();
+    assert_eq!(
+        context.cluster.volumes["nfs"],
+        "tcp://controller.internal:10000"
+    );
+    assert_eq!(
+        context.cluster.executors.volumes["nfs"],
+        "unix:///run/flame-csi/nfs/worker.sock"
+    );
+    let cache = context.cache.unwrap();
+    assert_eq!(cache.volumes["nfs"], "unix:///run/flame-csi/nfs/cache.sock");
+    assert_eq!(cache.volumes["custom.driver-v2_1"], "tcp://[::1]:10001");
+    assert_eq!(context.cluster.storage, "fs:///var/lib/flame/session");
+    assert_eq!(cache.storage.as_deref(), Some("fs:///var/lib/flame/cache"));
+    assert_eq!(cache.gc.interval, std::time::Duration::from_secs(5));
+}
+
+fn csi_context(role: &str, alias: &str, endpoint: &str) -> Result<FlameClusterContext, FlameError> {
+    let entry = format!(
+        "{}: {}",
+        serde_json::to_string(alias).unwrap(),
+        serde_json::to_string(endpoint).unwrap()
+    );
+    let volumes = match role {
+        "cluster.volumes" => format!("  volumes:\n    {entry}\n"),
+        "cluster.executors.volumes" => format!("  executors:\n    volumes:\n      {entry}\n"),
+        "cache.volumes" => format!("cache:\n  volumes:\n    {entry}\n"),
+        _ => unreachable!(),
+    };
+    let yaml = format!("cluster:\n  name: flame\n  endpoint: http://service:8080\n{volumes}");
+    FlameClusterContext::try_from(serde_yaml::from_str::<FlameClusterContextYaml>(&yaml).unwrap())
+}
+
+#[test]
+fn csi_volume_endpoints_reject_invalid_transport_configuration_in_every_role() {
+    let invalid = [
+        "",
+        "/run/csi/node.sock",
+        "http://controller:10000",
+        "https://controller:10000",
+        "grpc://controller:10000",
+        "unix://relative.sock",
+        "unix://host/run/node.sock",
+        "unix:///",
+        "unix:////run/node.sock",
+        "unix:///run/",
+        "unix:///run/node.sock?query=1",
+        "unix:///run/node.sock#fragment",
+        "unix:///run/node\nsock",
+        "tcp://",
+        "tcp://controller",
+        "tcp://:10000",
+        "tcp://controller:0",
+        "tcp://controller:65536",
+        "tcp://controller:not-a-port",
+        "tcp://user:password@controller:10000",
+        "tcp://controller:10000/path",
+        "tcp://controller:10000/",
+        "tcp://controller:10000?query=1",
+        "tcp://controller:10000#fragment",
+        "tcp://[:::1]:10000",
+        "tcp://controller name:10000",
+    ];
+    for role in [
+        "cluster.volumes",
+        "cluster.executors.volumes",
+        "cache.volumes",
+    ] {
+        for endpoint in invalid {
+            let error = csi_context(role, "nfs", endpoint).unwrap_err();
+            assert!(
+                matches!(error, FlameError::InvalidConfig(_)),
+                "{role}: {endpoint}"
+            );
+            assert!(error.to_string().contains(role), "{error}");
+            // Invalid endpoint credentials must not be echoed into diagnostics.
+            assert!(!error.to_string().contains("password"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn csi_driver_aliases_reject_empty_path_and_whitespace_keys_in_every_role() {
+    for role in [
+        "cluster.volumes",
+        "cluster.executors.volumes",
+        "cache.volumes",
+    ] {
+        for alias in [
+            "",
+            ".",
+            "..",
+            "../nfs",
+            "/nfs",
+            "nfs bad",
+            "nfs:driver",
+            "_nfs",
+            "é",
+        ] {
+            let error = csi_context(role, alias, "unix:///run/csi/node.sock").unwrap_err();
+            assert!(
+                matches!(error, FlameError::InvalidConfig(_)),
+                "{role}: {alias}"
+            );
+            assert!(error.to_string().contains(role), "{error}");
+        }
+    }
+}

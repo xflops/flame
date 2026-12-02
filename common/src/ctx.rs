@@ -11,7 +11,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::fs;
 use std::path::PathBuf;
@@ -61,6 +61,8 @@ struct FlameClusterYaml {
     pub resreq: Option<String>,
     pub policies: Option<Vec<String>>,
     pub storage: Option<String>,
+    /// CSI Controller endpoints keyed by operator-chosen driver alias.
+    pub volumes: Option<HashMap<String, String>>,
     /// Maximum scheduler wait in milliseconds when no state change occurs.
     pub schedule_interval: Option<u64>,
     /// Executors configuration (moved under cluster)
@@ -94,6 +96,7 @@ struct FlameSessionRecoveryYaml {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FlameExecutorsYaml {
+    pub volumes: Option<HashMap<String, String>>,
     pub shims: Option<Vec<String>>,
     pub devices: Option<Vec<String>>,
     pub system_resource: Option<String>,
@@ -135,6 +138,8 @@ struct FlameTlsYaml {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FlameCacheYaml {
     pub endpoint: Option<String>,
+    /// Local CSI Node endpoints used for volume file transfers.
+    pub volumes: Option<HashMap<String, String>>,
     /// Address placed in object references. Explicit IP/interface selectors also
     /// choose the listener IP; other advertised addresses keep wildcard binding.
     pub advertise: Option<String>,
@@ -187,6 +192,8 @@ pub struct FlameCluster {
     pub resreq: Option<ResourceRequirement>,
     pub policies: Vec<String>,
     pub storage: String,
+    /// CSI Controller endpoint URIs keyed by operator-chosen driver alias.
+    pub volumes: HashMap<String, String>,
     pub schedule_interval: u64,
     pub executors: FlameExecutors,
     pub tls: Option<FlameTls>,
@@ -212,6 +219,8 @@ impl Default for FlameHistory {
 
 #[derive(Debug, Clone)]
 pub struct FlameExecutors {
+    /// Local CSI Node endpoint URIs keyed by operator-chosen driver alias.
+    pub volumes: HashMap<String, String>,
     /// Every shim this executor manager can run. An executor keeps the shim of its
     /// application when it is listed here; the first one is the default, for an
     /// executor that asks for a shim that is not.
@@ -327,6 +336,8 @@ impl FlameTls {
 #[derive(Debug, Clone)]
 pub struct FlameCache {
     pub endpoint: String,
+    /// Local CSI Node endpoint URIs; mount cleanup reuses `gc.interval`.
+    pub volumes: HashMap<String, String>,
     /// Address placed in the references returned by the cache, reachable by
     /// every client: a network interface name (its first IPv4 address is used)
     /// or an address. Explicit IP/interface values also select the listener IP;
@@ -373,6 +384,7 @@ impl Default for FlameCache {
     fn default() -> Self {
         Self {
             endpoint: String::new(),
+            volumes: HashMap::new(),
             advertise: None,
             storage: None,
             pool: FlameCachePool::default(),
@@ -531,6 +543,74 @@ impl TryFrom<FlameClusterContextYaml> for FlameClusterContext {
     }
 }
 
+/// Validate direct CSI alias-to-listener maps without interpreting driver names.
+fn volume_endpoints(
+    endpoints: Option<HashMap<String, String>>,
+    field: &str,
+) -> Result<HashMap<String, String>, FlameError> {
+    let endpoints = endpoints.unwrap_or_default();
+    for (alias, endpoint) in &endpoints {
+        if alias.is_empty()
+            || alias.len() > 250
+            || !alias.as_bytes()[0].is_ascii_alphanumeric()
+            || !alias
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        {
+            return Err(FlameError::InvalidConfig(format!(
+                "invalid CSI driver alias <{alias}> in {field}"
+            )));
+        }
+
+        let invalid = || {
+            FlameError::InvalidConfig(format!(
+                "invalid CSI endpoint in {field} for driver <{alias}>; expected unix:///absolute/socket or tcp://host:port"
+            ))
+        };
+        if endpoint
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+            || endpoint.contains(['?', '#'])
+        {
+            return Err(invalid());
+        }
+        if let Some(path) = endpoint.strip_prefix("unix://") {
+            if !path.starts_with('/')
+                || path == "/"
+                || path.starts_with("//")
+                || path.ends_with('/')
+            {
+                return Err(invalid());
+            }
+        } else if let Some(address) = endpoint.strip_prefix("tcp://") {
+            if address.contains(['/', '@']) {
+                return Err(invalid());
+            }
+            let authority = address
+                .parse::<tonic::codegen::http::uri::Authority>()
+                .map_err(|_| invalid())?;
+            let host = authority.host();
+            if host.is_empty() || !matches!(authority.port_u16(), Some(port) if port > 0) {
+                return Err(invalid());
+            }
+            if host.starts_with('[') {
+                address
+                    .parse::<std::net::SocketAddr>()
+                    .map_err(|_| invalid())?;
+            } else if !host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                || !host.bytes().any(|c| c.is_ascii_alphanumeric())
+            {
+                return Err(invalid());
+            }
+        } else {
+            return Err(invalid());
+        }
+    }
+    Ok(endpoints)
+}
+
 impl TryFrom<FlameClusterYaml> for FlameCluster {
     type Error = FlameError;
     fn try_from(cluster: FlameClusterYaml) -> Result<Self, Self::Error> {
@@ -563,6 +643,7 @@ impl TryFrom<FlameClusterYaml> for FlameCluster {
                 .policies
                 .unwrap_or_else(|| DEFAULT_POLICIES.iter().map(|s| s.to_string()).collect()),
             storage: cluster.storage.unwrap_or(DEFAULT_STORAGE.to_string()),
+            volumes: volume_endpoints(cluster.volumes, "cluster.volumes")?,
             schedule_interval: cluster
                 .schedule_interval
                 .unwrap_or(DEFAULT_SCHEDULE_INTERVAL),
@@ -653,6 +734,7 @@ impl TryFrom<FlameExecutorsYaml> for FlameExecutors {
             None => vec![Shim::try_from(DEFAULT_SHIM.to_string())?],
         };
         Ok(FlameExecutors {
+            volumes: volume_endpoints(executors.volumes, "cluster.executors.volumes")?,
             shims,
             devices,
             system_resource,
@@ -680,6 +762,7 @@ impl FlameExecutors {
 impl Default for FlameExecutors {
     fn default() -> Self {
         Self {
+            volumes: HashMap::new(),
             shims: vec![Shim::default()],
             devices: vec!["gpu".to_string()],
             system_resource: ResourceRequirement::default(),
@@ -750,6 +833,7 @@ impl Default for FlameCluster {
             resreq: None,
             policies: DEFAULT_POLICIES.iter().map(|s| s.to_string()).collect(),
             storage: DEFAULT_STORAGE.to_string(),
+            volumes: HashMap::new(),
             schedule_interval: DEFAULT_SCHEDULE_INTERVAL,
             executors: FlameExecutors::default(),
             tls: None,
@@ -794,6 +878,7 @@ impl TryFrom<FlameCacheYaml> for FlameCache {
             .unwrap_or_default();
 
         Ok(FlameCache {
+            volumes: volume_endpoints(cache.volumes, "cache.volumes")?,
             endpoint: cache
                 .endpoint
                 .unwrap_or(DEFAULT_FLAME_CACHE_ENDPOINT.to_string()),

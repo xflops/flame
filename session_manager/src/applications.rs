@@ -328,6 +328,7 @@ mod tests {
             .unwrap();
         controller
             .create_session(SessionAttributes {
+                volumes: Default::default(),
                 id: "closed-session".to_string(),
                 application: "draining-app".to_string(),
                 ..SessionAttributes::default()
@@ -340,6 +341,7 @@ mod tests {
             .unwrap();
         controller
             .create_session(SessionAttributes {
+                volumes: Default::default(),
                 id: "open-session".to_string(),
                 application: "draining-app".to_string(),
                 ..SessionAttributes::default()

@@ -28,6 +28,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: id.to_string(),

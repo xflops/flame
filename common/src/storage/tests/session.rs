@@ -30,6 +30,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: id.to_string(),
@@ -373,6 +374,74 @@ mod delete_session {
 
 mod list_sessions {
     use super::*;
+    use crate::apis::VolumeMount;
+    use std::collections::HashMap;
+
+    async fn projection_storage(url: &str) -> storage::Storage {
+        // Keep event files out of the worktree: this check exercises metadata,
+        // so an in-memory event manager is sufficient for both state engines.
+        let mut value = (*storage::new_ptr(&test_context()).await.unwrap()).clone();
+        value.engine = storage::engine::connect(url).await.unwrap();
+        value.context.cluster.storage = url.to_owned();
+        value
+    }
+
+    async fn assert_volume_projection(
+        storage: &storage::Storage,
+        expected: &HashMap<String, VolumeMount>,
+    ) {
+        let session = storage.get_session("volume-projection".into()).unwrap();
+        let listed = storage.list_sessions(None).await.unwrap();
+        assert_eq!(session.volumes, *expected);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].volumes, session.volumes);
+        // Listing must preserve mount metadata while still omitting credentials
+        // and execution data from the projection.
+        assert!(listed[0].tokens.is_empty());
+        assert!(listed[0].tasks.is_empty());
+        assert!(listed[0].events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn volume_maps_match_get_and_list_before_and_after_recovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let filesystem = format!("fs://{}", directory.path().display());
+        for url in ["none", filesystem.as_str()] {
+            let storage = projection_storage(url).await;
+            let volumes = HashMap::from([
+                (
+                    "workspace".into(),
+                    VolumeMount {
+                        mount_path: "/workspace".into(),
+                        read_only: false,
+                    },
+                ),
+                (
+                    "inputs".into(),
+                    VolumeMount {
+                        mount_path: "/inputs".into(),
+                        read_only: true,
+                    },
+                ),
+            ]);
+            let mut attr = create_session_attr("volume-projection");
+            attr.volumes = volumes.clone();
+            attr.tokens.insert("service".into(), "credential".into());
+            storage.create_session(attr).await.unwrap();
+            assert_volume_projection(&storage, &volumes).await;
+            storage
+                .close_session("volume-projection".into())
+                .await
+                .unwrap();
+            assert_volume_projection(&storage, &volumes).await;
+
+            if url != "none" {
+                let restarted = projection_storage(url).await;
+                restarted.load_data().await.unwrap();
+                assert_volume_projection(&restarted, &volumes).await;
+            }
+        }
+    }
 
     #[tokio::test]
     async fn returns_empty_list_initially() {

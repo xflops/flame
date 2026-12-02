@@ -388,6 +388,7 @@ mod tests {
             .await
             .unwrap_err();
         let session = SessionContext {
+            volumes: Default::default(),
             session_id: "test-session".into(),
             application: ApplicationContext {
                 name: "test-app".into(),
@@ -447,6 +448,7 @@ mod tests {
         let app_mgr = state.executor.app_mgr.clone().unwrap();
         state.create_instance(shim.clone(), app_mgr).await.unwrap();
         let session = SessionContext {
+            volumes: Default::default(),
             session_id: "test-session".to_string(),
             application: ApplicationContext {
                 name: "test-app".to_string(),

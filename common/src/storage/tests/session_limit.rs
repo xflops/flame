@@ -36,6 +36,7 @@ async fn retains_closed_metadata_without_a_limit() {
 
     for i in 0..5 {
         let attr = SessionAttributes {
+            volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
             id: format!("ssn-{}", i),
@@ -64,6 +65,7 @@ async fn closed_handoff_preserves_history_at_open_limit() {
 
     for i in 0..3 {
         let attr = SessionAttributes {
+            volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
             id: format!("ssn-{}", i),
@@ -108,6 +110,7 @@ async fn retains_closed_metadata_below_open_limit() {
 
     for i in 0..3 {
         let attr = SessionAttributes {
+            volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
             id: format!("ssn-{}", i),
@@ -134,6 +137,7 @@ async fn closed_handoff_preserves_live_execution_sessions() {
 
     for i in 0..3 {
         let attr = SessionAttributes {
+            volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
             id: format!("ssn-{}", i),

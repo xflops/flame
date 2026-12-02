@@ -32,7 +32,7 @@ from flamepy.core.service import (
 from flamepy.core.service import (
     FlameService as SyncFlameService,
 )
-from flamepy.core.types import FlameError, FlameErrorCode, TaskOutput
+from flamepy.core.types import FlameError, FlameErrorCode, TaskOutput, VolumeMount
 from flamepy.proto.shim_pb2 import OnSessionEnterResponse, OnTaskInvokeResponse
 from flamepy.proto.shim_pb2_grpc import InstanceServicer, add_InstanceServicer_to_server
 from flamepy.proto.types_pb2 import Result
@@ -182,6 +182,7 @@ class FlameInstanceServicer(InstanceServicer):
                 application=app_context,
                 tokens=dict(request.tokens),
                 batch_size=request.batch_size or 1,
+                volumes={name: VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in request.volumes.items()},
             )
             async with self._binding_lock:
                 _, attributes = await self._binding_hook("on_session_enter", session_context)

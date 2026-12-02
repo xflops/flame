@@ -293,7 +293,7 @@ class Session:
     def __init__(self, connection: Connection, aio_session: aio_client.Session):
         self.connection = connection
         self._aio = aio_session
-        for name in ("id", "application", "state", "creation_time", "pending", "running", "succeed", "failed", "completion_time", "events"):
+        for name in ("id", "application", "state", "creation_time", "pending", "running", "succeed", "failed", "completion_time", "events", "volumes"):
             setattr(self, name, getattr(aio_session, name))
         self.mutex = threading.Lock()
 
@@ -409,7 +409,7 @@ class Session:
 
     def _refresh(self, other: "Session") -> "Session":
         with self.mutex:
-            for name in ("state", "pending", "running", "succeed", "failed", "completion_time", "events"):
+            for name in ("state", "pending", "running", "succeed", "failed", "completion_time", "events", "volumes"):
                 setattr(self, name, getattr(other, name))
         return other
 
