@@ -11,7 +11,7 @@ limitations under the License.
 */
 
 use super::*;
-use crate::apis::{TaskCounts, TaskFilter};
+use crate::apis::{EventKind, TaskCounts, TaskFilter};
 use crate::events::EventManager;
 use bytes::Bytes;
 
@@ -413,26 +413,29 @@ async fn none_listing_keeps_dequeued_tasks_and_counts() {
 struct TerminalEventProbe {
     events: MemoryEventManager,
     task: parking_lot::Mutex<std::sync::Weak<parking_lot::Mutex<Task>>>,
-    owners_at_append: std::sync::atomic::AtomicUsize,
+    references_at_append: std::sync::atomic::AtomicUsize,
 }
 
 impl EventManager for TerminalEventProbe {
-    fn setup_events(&self, id: SessionID) -> Result<(), FlameError> {
+    fn setup_events(&self, id: EventScope) -> Result<(), FlameError> {
         self.events.setup_events(id)
     }
-    fn record_event(&self, owner: EventOwner, event: Event) -> Result<(), FlameError> {
-        if owner.task_id != 0 && event.code == TaskState::Failed as i32 {
-            self.owners_at_append.store(
+    fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError> {
+        if scope.kind == EventKind::Session
+            && scope.subject != 0
+            && event.code == TaskState::Failed as i32
+        {
+            self.references_at_append.store(
                 self.task.lock().strong_count(),
                 std::sync::atomic::Ordering::SeqCst,
             );
         }
-        self.events.record_event(owner, event)
+        self.events.record_event(scope, event)
     }
-    fn find_events(&self, owner: EventOwner) -> Result<Vec<Event>, FlameError> {
-        self.events.find_events(owner)
+    fn find_events(&self, scope: EventScope) -> Result<Vec<Event>, FlameError> {
+        self.events.find_events(scope)
     }
-    fn remove_events(&self, id: SessionID) -> Result<(), FlameError> {
+    fn remove_events(&self, id: EventScope) -> Result<(), FlameError> {
         self.events.remove_events(id)
     }
     fn clear(&self) -> Result<(), FlameError> {
@@ -451,8 +454,9 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
         let probe = Arc::new(TerminalEventProbe {
             events: MemoryEventManager::new(),
             task: parking_lot::Mutex::new(Arc::downgrade(&task)),
-            owners_at_append: std::sync::atomic::AtomicUsize::new(0),
+            references_at_append: std::sync::atomic::AtomicUsize::new(0),
         });
+        probe.setup_events(EventScope::session("s".into())).unwrap();
         storage.event_manager = probe.clone();
         storage
             .update_task_result(
@@ -470,7 +474,7 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
         // Arc here; both scheduler-owned Arcs must still exist during append.
         assert!(
             probe
-                .owners_at_append
+                .references_at_append
                 .load(std::sync::atomic::Ordering::SeqCst)
                 >= 3
         );

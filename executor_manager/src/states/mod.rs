@@ -17,7 +17,7 @@ use stdng::{lock_ptr, logs::TraceFn, trace_fn};
 use crate::client::BackendClient;
 use crate::executor::{Executor, ExecutorPtr};
 
-use common::apis::{Event, EventOwner, ExecutorState};
+use common::apis::{Event, EventScope, ExecutorState};
 use common::FlameError;
 
 mod binding;

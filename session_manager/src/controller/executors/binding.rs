@@ -18,7 +18,7 @@ use crate::controller::executors::States;
 use crate::model::ExecutorPtr;
 use crate::storage::StoragePtr;
 use common::apis::{
-    Event, EventOwner, ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult,
+    Event, EventScope, ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult,
     SESSION_BIND_FAILED, SESSION_RETRY_LIMIT_REACHED,
 };
 use common::FlameError;
@@ -106,7 +106,7 @@ impl BindingState {
 
         self.storage
             .record_event(
-                EventOwner::session(ssn_id),
+                EventScope::session(ssn_id),
                 Event {
                     code: SESSION_BIND_FAILED,
                     message: Some(format!(
@@ -130,7 +130,7 @@ impl BindingState {
     ) -> Result<(), FlameError> {
         self.storage
             .record_event(
-                EventOwner::session(ssn_id.to_string()),
+                EventScope::session(ssn_id.to_string()),
                 Event {
                     code: SESSION_RETRY_LIMIT_REACHED,
                     message: Some(format!(

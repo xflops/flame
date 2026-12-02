@@ -441,31 +441,37 @@ impl From<ExecutorState> for i32 {
     }
 }
 
-impl From<&Task> for EventOwner {
+impl From<&Session> for EventScope {
+    fn from(session: &Session) -> Self {
+        Self::session(session.id.clone())
+    }
+}
+
+impl From<Session> for EventScope {
+    fn from(session: Session) -> Self {
+        Self::session(session.id)
+    }
+}
+
+impl From<&Task> for EventScope {
     fn from(task: &Task) -> Self {
-        Self {
-            task_id: task.id,
-            session_id: task.ssn_id.clone(),
-        }
+        Self::session(task.ssn_id.clone()).with_subject(task.id)
     }
 }
 
-impl From<&TaskGID> for EventOwner {
+impl From<&TaskGID> for EventScope {
     fn from(gid: &TaskGID) -> Self {
-        Self {
-            task_id: gid.task_id,
-            session_id: gid.ssn_id.clone(),
-        }
+        Self::session(gid.ssn_id.clone()).with_subject(gid.task_id)
     }
 }
 
-impl From<Task> for EventOwner {
+impl From<Task> for EventScope {
     fn from(task: Task) -> Self {
         Self::from(&task)
     }
 }
 
-impl From<TaskGID> for EventOwner {
+impl From<TaskGID> for EventScope {
     fn from(gid: TaskGID) -> Self {
         Self::from(&gid)
     }

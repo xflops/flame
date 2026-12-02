@@ -26,7 +26,7 @@ struct TestObject {
     #[serde(with = "postcard::fixint::le")]
     updated_at: u64,
     #[serde(with = "postcard::fixint::le")]
-    owner: ObjectId,
+    subject: ObjectId,
 }
 
 impl Object for TestObject {
@@ -38,8 +38,8 @@ impl Object for TestObject {
         self.id = id;
     }
 
-    fn owner(&self) -> ObjectId {
-        self.owner
+    fn subject(&self) -> ObjectId {
+        self.subject
     }
 }
 
@@ -56,27 +56,27 @@ fn test_save_object() {
         state: 0,
         created_at: now,
         updated_at: 0,
-        owner: 1,
+        subject: 1,
     };
     let obj = storage.save(&object).unwrap();
 
     assert_eq!(obj.id(), 1);
     assert_eq!(obj.state, 0);
     assert_eq!(obj.created_at, now);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     let obj = storage.load::<TestObject>(1).unwrap();
     assert_eq!(obj.id(), 1);
     assert_eq!(obj.state, 0);
     assert_eq!(obj.created_at, now);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     let obj = storage.save(&object).unwrap();
 
     assert_eq!(obj.id(), 2);
     assert_eq!(obj.state, 0);
     assert_eq!(obj.created_at, now);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     storage.clear().unwrap();
 }
@@ -94,20 +94,20 @@ fn test_update_object() {
         state: 0,
         created_at: now,
         updated_at: 0,
-        owner: 1,
+        subject: 1,
     };
     let obj = storage.save(&object).unwrap();
 
     assert_eq!(obj.id(), 1);
     assert_eq!(obj.state, 0);
     assert_eq!(obj.created_at, now);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     let mut obj = storage.load::<TestObject>(1).unwrap();
     assert_eq!(obj.id(), 1);
     assert_eq!(obj.state, 0);
     assert_eq!(obj.created_at, now);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     obj.state = 2;
     obj.updated_at = updated_at;
@@ -116,14 +116,14 @@ fn test_update_object() {
     assert_eq!(obj.state, 2);
     assert_eq!(obj.created_at, now);
     assert_eq!(obj.updated_at, updated_at);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     let obj = storage.load::<TestObject>(1).unwrap();
     assert_eq!(obj.id(), 1);
     assert_eq!(obj.state, 2);
     assert_eq!(obj.created_at, now);
     assert_eq!(obj.updated_at, updated_at);
-    assert_eq!(obj.owner, 1);
+    assert_eq!(obj.subject, 1);
 
     storage.clear().unwrap();
 }
@@ -142,42 +142,42 @@ fn test_list_object() {
         state: 0,
         created_at: now,
         updated_at: 0,
-        owner: 1,
+        subject: 1,
     };
     let obj1 = storage.save(&object1).unwrap();
 
     assert_eq!(obj1.id(), 1);
     assert_eq!(obj1.state, 0);
     assert_eq!(obj1.created_at, now);
-    assert_eq!(obj1.owner, 1);
+    assert_eq!(obj1.subject, 1);
 
     let object2 = TestObject {
         id: 0,
         state: 1,
         created_at: now + 1,
         updated_at: 0,
-        owner: 1,
+        subject: 1,
     };
     let mut obj2 = storage.save(&object2).unwrap();
 
     assert_eq!(obj2.id(), 2);
     assert_eq!(obj2.state, 1);
     assert_eq!(obj2.created_at, now + 1);
-    assert_eq!(obj2.owner, 1);
+    assert_eq!(obj2.subject, 1);
 
     let object3 = TestObject {
         id: 0,
         state: 2,
         created_at: now + 2,
         updated_at: 0,
-        owner: 1,
+        subject: 1,
     };
     let obj3 = storage.save(&object3).unwrap();
 
     assert_eq!(obj3.id(), 3);
     assert_eq!(obj3.state, 2);
     assert_eq!(obj3.created_at, now + 2);
-    assert_eq!(obj3.owner, 1);
+    assert_eq!(obj3.subject, 1);
 
     obj2.state = 4;
     obj2.updated_at = updated_at + 1;
@@ -186,24 +186,24 @@ fn test_list_object() {
     assert_eq!(obj2.state, 4);
     assert_eq!(obj2.created_at, now + 1);
     assert_eq!(obj2.updated_at, updated_at + 1);
-    assert_eq!(obj2.owner, 1);
+    assert_eq!(obj2.subject, 1);
 
-    let objects: Vec<TestObject> = storage.list(Some(Filter { owner: 1 })).unwrap();
+    let objects: Vec<TestObject> = storage.list(Some(Filter { subject: 1 })).unwrap();
     assert_eq!(objects.len(), 3);
     assert_eq!(objects[0].id(), 1);
     assert_eq!(objects[0].state, 0);
     assert_eq!(objects[0].created_at, now);
-    assert_eq!(objects[0].owner, 1);
+    assert_eq!(objects[0].subject, 1);
     assert_eq!(objects[1].id(), 2);
     assert_eq!(objects[1].state, 4);
     assert_eq!(objects[1].created_at, now + 1);
     assert_eq!(objects[1].updated_at, updated_at + 1);
-    assert_eq!(objects[1].owner, 1);
+    assert_eq!(objects[1].subject, 1);
     assert_eq!(objects[2].id(), 3);
     assert_eq!(objects[2].state, 2);
     assert_eq!(objects[2].created_at, now + 2);
     assert_eq!(objects[2].updated_at, 0);
-    assert_eq!(objects[2].owner, 1);
+    assert_eq!(objects[2].subject, 1);
 
     storage.clear().unwrap();
 }
