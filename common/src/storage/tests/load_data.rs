@@ -28,6 +28,7 @@ use crate::storage::engine::connect;
 fn create_test_context(db_url: &str) -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
+            volumes: Default::default(),
             name: "test".to_string(),
             endpoint: "http://localhost:8080".to_string(),
             advertise: None,
@@ -78,6 +79,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
 
     let stale_timestamp = Utc::now() - chrono::Duration::minutes(10);
     let binding_executor = Executor {
+        volumes: Default::default(),
         id: "binding-exec".to_string(),
         node: "recovery-node".to_string(),
         resreq: ResourceRequirement {
@@ -98,6 +100,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
     tokio_test::block_on(engine.create_executor(&binding_executor))?;
 
     let idle_executor = Executor {
+        volumes: Default::default(),
         id: "idle-exec".to_string(),
         node: "recovery-node".to_string(),
         resreq: ResourceRequirement {
@@ -184,6 +187,7 @@ fn test_load_data_preserves_other_executor_states() -> Result<(), FlameError> {
 
     for (id, state) in &states_to_test {
         let executor = Executor {
+            volumes: Default::default(),
             id: id.to_string(),
             node: "state-node".to_string(),
             resreq: ResourceRequirement {

@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package flame.v1;
+
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/flame-sh/flame/sdk/go/rpc/v1";
+
+// File operations hosted by the object-cache process. Implemented in phase 4.
+service VolumeService {
+  rpc PutFile(stream PutFileRequest) returns (google.protobuf.Empty);
+  rpc GetFile(GetFileRequest) returns (stream GetFileResponse);
+}
+
+// Shared initial header in upload requests and download responses.
+message VolumeFileHeader {
+  string volume_name = 1;
+  string path = 2; // Relative to the volume root.
+  uint64 size = 3; // Exact byte length, including zero for an empty file.
+  bytes sha256 = 4; // Required 32-byte digest, including for an empty file.
+}
+
+message PutFileRequest {
+  // One header first, then zero or more data chunks of at most 1 MiB.
+  oneof payload {
+    VolumeFileHeader header = 1;
+    bytes data = 2;
+  }
+  // Only set on the initial header message.
+  bool overwrite = 3;
+}
+
+message GetFileRequest {
+  string volume_name = 1;
+  string path = 2;
+}
+
+message GetFileResponse {
+  // One header first, then zero or more data chunks; no completion footer.
+  oneof payload {
+    VolumeFileHeader header = 1;
+    bytes data = 2;
+  }
+}

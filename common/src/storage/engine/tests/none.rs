@@ -146,6 +146,7 @@ async fn test_none_engine_create_session() {
     let engine = NoneEngine::new_ptr("none").await.unwrap();
 
     let attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),
@@ -277,6 +278,7 @@ async fn test_none_engine_task_id_allocation() {
     let engine = NoneEngine::new_ptr("none").await.unwrap();
 
     let attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),
@@ -313,6 +315,7 @@ async fn test_none_engine_task_id_per_session() {
     let engine = NoneEngine::new_ptr("none").await.unwrap();
 
     let attr1 = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "session-1".to_string(),
@@ -326,6 +329,7 @@ async fn test_none_engine_task_id_per_session() {
     engine.create_session(attr1).await.unwrap();
 
     let attr2 = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "session-2".to_string(),
@@ -362,6 +366,7 @@ async fn test_none_engine_delete_session_cleans_counter() {
     let engine = NoneEngine::new_ptr("none").await.unwrap();
 
     let attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),

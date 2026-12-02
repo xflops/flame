@@ -150,8 +150,83 @@ pub struct Connection {
     watch_managers: MutexPtr<HashMap<SessionID, Arc<WatchManager>>>,
 }
 
+/// A named volume's destination inside a bound service instance.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeMount {
+    pub mount_path: String,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl From<VolumeMount> for rpc::VolumeMount {
+    fn from(mount: VolumeMount) -> Self {
+        Self {
+            mount_path: mount.mount_path,
+            read_only: mount.read_only,
+        }
+    }
+}
+
+impl From<rpc::VolumeMount> for VolumeMount {
+    fn from(mount: rpc::VolumeMount) -> Self {
+        Self {
+            mount_path: mount.mount_path,
+            read_only: mount.read_only,
+        }
+    }
+}
+
+/// Canonical public volume names are ASCII case-insensitive.
+pub(crate) fn normalize_volume_mounts<T>(
+    mounts: impl IntoIterator<Item = (String, T)>,
+) -> Result<HashMap<String, T>, FlameError> {
+    let mut normalized = HashMap::new();
+    for (name, mount) in mounts {
+        let name = name.to_ascii_lowercase();
+        match normalized.entry(name) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(mount);
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                return Err(FlameError::InvalidConfig(format!(
+                    "duplicate volume name <{}>",
+                    entry.key()
+                )));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn deserialize_volume_mounts<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, VolumeMount>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mounts: HashMap<String, VolumeMount> = serde::Deserialize::deserialize(deserializer)?;
+    normalize_volume_mounts(mounts).map_err(serde::de::Error::custom)
+}
+
+fn serialize_volume_mounts<S>(
+    mounts: &HashMap<String, VolumeMount>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    let normalized = normalize_volume_mounts(mounts.clone()).map_err(serde::ser::Error::custom)?;
+    serde::Serialize::serialize(&normalized, serializer)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SessionAttributes {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_volume_mounts",
+        serialize_with = "serialize_volume_mounts"
+    )]
+    pub volumes: HashMap<String, VolumeMount>,
     pub id: SessionID,
     pub application: String,
     #[serde(with = "serde_message")]
@@ -184,6 +259,7 @@ fn default_batch_size() -> u32 {
 
 #[derive(Clone)]
 pub struct SessionOptions {
+    pub volumes: HashMap<String, VolumeMount>,
     pub id: Option<SessionID>,
     pub application: String,
     common_data: Option<CommonData>,
@@ -221,6 +297,7 @@ impl SessionOptions {
             application: application.into(),
             common_data: None,
             tokens: HashMap::new(),
+            volumes: HashMap::new(),
             min_instances: 0,
             max_instances: None,
             batch_size: 1,
@@ -241,6 +318,11 @@ impl SessionOptions {
 
     pub fn token(mut self, service: impl Into<String>, token: impl Into<String>) -> Self {
         self.tokens.insert(service.into(), token.into());
+        self
+    }
+
+    pub fn volumes(mut self, volumes: HashMap<String, VolumeMount>) -> Self {
+        self.volumes = volumes;
         self
     }
 
@@ -276,7 +358,9 @@ impl SessionOptions {
                 "session application must not be empty".to_string(),
             ));
         }
-        Ok(SessionAttributes::from(self))
+        let mut attrs = SessionAttributes::from(self);
+        attrs.volumes = normalize_volume_mounts(attrs.volumes)?;
+        Ok(attrs)
     }
 }
 
@@ -303,6 +387,7 @@ impl From<SessionOptions> for SessionAttributes {
             application: options.application,
             common_data: options.common_data,
             tokens: options.tokens,
+            volumes: options.volumes,
             min_instances: options.min_instances,
             max_instances: options.max_instances,
             batch_size: options.batch_size,
@@ -608,6 +693,12 @@ pub enum NodeState {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_volume_mounts",
+        serialize_with = "serialize_volume_mounts"
+    )]
+    pub volumes: HashMap<String, VolumeMount>,
     #[serde(skip)]
     pub(crate) client: Option<FlameClient>,
     #[serde(skip)]
@@ -868,6 +959,33 @@ where
     }
 }
 
+fn session_spec(attrs: &SessionAttributes) -> Result<SessionSpec, FlameError> {
+    Ok(SessionSpec {
+        application: attrs.application.clone(),
+        common_data: attrs.common_data.clone().map(CommonData::into),
+        tokens: attrs.tokens.clone(),
+        volumes: normalize_volume_mounts(attrs.volumes.clone())?
+            .into_iter()
+            .map(|(name, mount)| (name, mount.into()))
+            .collect(),
+        min_instances: attrs.min_instances,
+        max_instances: attrs.max_instances,
+        batch_size: attrs.batch_size.max(1),
+        priority: attrs.priority,
+        resreq: attrs.resreq.as_ref().map(rpc::ResourceRequirement::from),
+    })
+}
+
+/// Keep Phase 1 SDKs safe against older servers that ignore unknown proto fields.
+fn validate_session_volume_support(attrs: &SessionAttributes) -> Result<(), FlameError> {
+    if !attrs.volumes.is_empty() {
+        return Err(FlameError::InvalidConfig(
+            "session volume mounts are not enabled yet".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl Connection {
     fn watch_manager(&self, session_id: &SessionID) -> Arc<WatchManager> {
         let mut managers = lock_ptr!(self.watch_managers).expect("watch manager lock poisoned");
@@ -898,19 +1016,11 @@ impl Connection {
 
     pub async fn create_session(&self, attrs: &SessionAttributes) -> Result<Session, FlameError> {
         trace_fn!("Connection::create_session");
+        validate_session_volume_support(attrs)?;
 
         let create_ssn_req = CreateSessionRequest {
             session_id: attrs.id.clone(),
-            session: Some(SessionSpec {
-                application: attrs.application.clone(),
-                common_data: attrs.common_data.clone().map(CommonData::into),
-                tokens: attrs.tokens.clone(),
-                min_instances: attrs.min_instances,
-                max_instances: attrs.max_instances,
-                batch_size: attrs.batch_size.max(1),
-                priority: attrs.priority,
-                resreq: attrs.resreq.as_ref().map(rpc::ResourceRequirement::from),
-            }),
+            session: Some(session_spec(attrs)?),
         };
 
         let mut client = FlameClient::new(self.channel.clone());
@@ -936,16 +1046,10 @@ impl Connection {
         id: &SessionID,
         spec: Option<&SessionAttributes>,
     ) -> Result<Session, FlameError> {
-        let session_spec = spec.map(|attrs| SessionSpec {
-            application: attrs.application.clone(),
-            common_data: attrs.common_data.clone().map(CommonData::into),
-            tokens: attrs.tokens.clone(),
-            min_instances: attrs.min_instances,
-            max_instances: attrs.max_instances,
-            batch_size: attrs.batch_size.max(1),
-            priority: attrs.priority,
-            resreq: attrs.resreq.as_ref().map(rpc::ResourceRequirement::from),
-        });
+        if let Some(attrs) = spec {
+            validate_session_volume_support(attrs)?;
+        }
+        let session_spec = spec.map(session_spec).transpose()?;
 
         let open_ssn_req = OpenSessionRequest {
             session_id: id.clone(),
@@ -1558,6 +1662,10 @@ impl TryFrom<&rpc::Session> for Session {
             connection: None,
             id: metadata.id,
             application: spec.application,
+            volumes: normalize_volume_mounts(spec.volumes)?
+                .into_iter()
+                .map(|(name, mount)| (name, mount.into()))
+                .collect(),
             common_data: spec.common_data.map(CommonData::from),
             creation_time,
             state: SessionState::try_from(status.state).unwrap_or(SessionState::default()),
@@ -1864,8 +1972,8 @@ mod serde_message {
     where
         D: Deserializer<'de>,
     {
-        let data: String = String::deserialize(deserializer)?;
-        Ok(Some(Bytes::from(data.encode_to_vec())))
+        let data = Option::<String>::deserialize(deserializer)?;
+        Ok(data.map(|data| Bytes::from(data.encode_to_vec())))
     }
 }
 

@@ -14,6 +14,7 @@ limitations under the License.
 use rpc::flame::v1 as rpc;
 
 use super::types::*;
+use super::{Volume, VolumeMount};
 
 impl From<ResourceRequirement> for rpc::ResourceRequirement {
     fn from(req: ResourceRequirement) -> Self {
@@ -189,6 +190,11 @@ impl From<SessionContext> for rpc::SessionContext {
             application: Some(ctx.application.into()),
             common_data: ctx.common_data.map(|d| d.into()),
             tokens: ctx.tokens,
+            volumes: ctx
+                .volumes
+                .into_iter()
+                .map(|(name, mount)| (name, mount.into()))
+                .collect(),
             batch_size: ctx.batch_size,
         }
     }
@@ -284,6 +290,11 @@ impl From<&Session> for rpc::Session {
             }),
             spec: Some(rpc::SessionSpec {
                 application: ssn.application.clone(),
+                volumes: ssn
+                    .volumes
+                    .iter()
+                    .map(|(name, mount)| (name.clone(), mount.clone().into()))
+                    .collect(),
                 common_data: ssn.common_data.clone().map(CommonData::into),
                 // Frontend resources must not expose service credentials. The
                 // backend injects them only into the bound executor context.
@@ -453,6 +464,18 @@ impl From<Session> for EventScope {
     }
 }
 
+impl From<&Volume> for EventScope {
+    fn from(volume: &Volume) -> Self {
+        Self::volume(volume.id().to_owned())
+    }
+}
+
+impl From<Volume> for EventScope {
+    fn from(volume: Volume) -> Self {
+        Self::volume(volume.id)
+    }
+}
+
 impl From<&Task> for EventScope {
     fn from(task: &Task) -> Self {
         Self::session(task.ssn_id.clone()).with_subject(task.id)
@@ -483,6 +506,15 @@ impl From<Paging> for rpc::Paging {
             limit: info.limit() as i32,
             number: info.number(),
             total: info.total(),
+        }
+    }
+}
+
+impl From<VolumeMount> for rpc::VolumeMount {
+    fn from(mount: VolumeMount) -> Self {
+        Self {
+            mount_path: mount.mount_path,
+            read_only: mount.read_only,
         }
     }
 }

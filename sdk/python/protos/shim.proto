@@ -22,6 +22,7 @@ message SessionContext {
     optional bytes common_data = 3;
     map<string, string> tokens = 4;
     uint32 batch_size = 5;  // Session gang size (1 if the session is not a gang)
+    map<string, VolumeMount> volumes = 6; // Instance-visible mount destinations.
 }
 
 message TaskContext {

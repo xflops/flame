@@ -109,6 +109,7 @@ from .types import (
     TaskOptions,
     TaskOutput,
     TaskState,
+    VolumeMount,
     short_name,
 )
 
@@ -143,6 +144,7 @@ __all__ = [
     # Data classes
     "Event",
     "ResourceRequirement",
+    "VolumeMount",
     "SessionAttributes",
     "ApplicationSchema",
     "ApplicationAttributes",

@@ -42,6 +42,17 @@ use common::{apis, FlameError};
 
 use crate::apiserver::Flame;
 
+/// Phase 1 carries mount schemas but cannot safely expose volumes to runtimes.
+/// Reject requests before creating or reopening a session instead of ignoring them.
+fn validate_session_volume_support(spec: &rpc::SessionSpec) -> Result<(), Status> {
+    if !spec.volumes.is_empty() {
+        return Err(Status::unimplemented(
+            "session volume mounts require CSI lifecycle and runtime support, which are not enabled yet",
+        ));
+    }
+    Ok(())
+}
+
 /// Project list metadata without exposing credentials or execution payloads.
 fn application_metadata(app: &apis::Application) -> rpc::Application {
     let mut value = rpc::Application::from(app);
@@ -508,6 +519,7 @@ impl Frontend for Flame {
         let ssn_spec = req
             .session
             .ok_or(Status::invalid_argument("session spec"))?;
+        validate_session_volume_support(&ssn_spec)?;
         let ssn_id = req
             .session_id
             .parse::<apis::SessionID>()
@@ -521,6 +533,11 @@ impl Frontend for Flame {
             application: ssn_spec.application,
             common_data: ssn_spec.common_data.map(apis::CommonData::from),
             tokens: ssn_spec.tokens,
+            volumes: ssn_spec
+                .volumes
+                .into_iter()
+                .map(|(name, mount)| (name, mount.into()))
+                .collect(),
             min_instances: ssn_spec.min_instances,
             max_instances: ssn_spec.max_instances,
             batch_size: ssn_spec.batch_size.max(1),
@@ -581,6 +598,7 @@ impl Frontend for Flame {
 
         let spec = match req.session {
             Some(ssn_spec) => {
+                validate_session_volume_support(&ssn_spec)?;
                 let explicit = ssn_spec.resreq.map(apis::ResourceRequirement::from);
                 let resreq = resolve_session_resreq(explicit, self.cluster_default_resreq.as_ref());
 
@@ -589,6 +607,11 @@ impl Frontend for Flame {
                     application: ssn_spec.application,
                     common_data: ssn_spec.common_data.map(apis::CommonData::from),
                     tokens: ssn_spec.tokens,
+                    volumes: ssn_spec
+                        .volumes
+                        .into_iter()
+                        .map(|(name, mount)| (name, mount.into()))
+                        .collect(),
                     min_instances: ssn_spec.min_instances,
                     max_instances: ssn_spec.max_instances,
                     batch_size: ssn_spec.batch_size.max(1),

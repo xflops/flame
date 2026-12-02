@@ -43,6 +43,7 @@ async fn create_test_storage_with_retry_limits(retry_limits: u32) -> StoragePtr 
             endpoint: "http://localhost:8080".to_string(),
             advertise: None,
             storage: url,
+            volumes: Default::default(),
             resreq: None,
             policies: vec!["priority".to_string(), "drf".to_string()],
             schedule_interval: 1000,
@@ -99,6 +100,7 @@ fn create_test_application() -> ApplicationAttributes {
 
 fn create_test_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         id: id.to_string(),
         application: "test-app".to_string(),

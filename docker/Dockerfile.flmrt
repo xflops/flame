@@ -21,7 +21,7 @@ FROM ubuntu:24.04
 
 # The runtime also hosts the `flmbox` sandbox application, which drives gVisor `runsc`: runsc
 # comes from the gVisor apt repository (the same source the CRI e2e uses). curl and gnupg
-# are only needed to add the repository.
+# and the repository are only needed to install runsc.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg python3 \
@@ -31,6 +31,7 @@ RUN apt-get update \
         > /etc/apt/sources.list.d/gvisor.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends runsc \
+    && rm /etc/apt/sources.list.d/gvisor.list \
     && apt-get purge -y --auto-remove curl gnupg \
     && rm -rf /var/lib/apt/lists/*
 

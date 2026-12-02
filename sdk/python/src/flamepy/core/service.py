@@ -33,7 +33,7 @@ else:
             return func
 
 
-from flamepy.core.types import FlameError, FlameErrorCode, TaskOutput
+from flamepy.core.types import FlameError, FlameErrorCode, TaskOutput, VolumeMount, _normalize_volume_mounts
 from flamepy.proto.types_pb2 import (
     ExecutorAttributes,
 )
@@ -152,7 +152,11 @@ class SessionContext:
     application: ApplicationContext
     tokens: Dict[str, str] = field(default_factory=dict, repr=False)
     batch_size: int = 1
+    volumes: Dict[str, VolumeMount] = field(default_factory=dict)
     """The session's gang size: how many executors it needs together (1 if it is not a gang)."""
+
+    def __post_init__(self) -> None:
+        self.volumes = _normalize_volume_mounts(self.volumes)
 
     def common_data(self) -> Optional[bytes]:
         """Get the common data as bytes."""

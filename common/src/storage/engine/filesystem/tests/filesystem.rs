@@ -26,6 +26,7 @@ async fn create_test_engine() -> (FilesystemEngine, TempDir) {
         applications: RwLock::new(HashMap::new()),
         nodes: RwLock::new(HashMap::new()),
         executors: RwLock::new(HashMap::new()),
+        volumes: RwLock::new(HashMap::new()),
     };
 
     (engine, temp_dir)
@@ -464,6 +465,7 @@ async fn test_session_lifecycle() {
 
     // Create session
     let ssn_attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: [("service".into(), "credential".into())].into(),
         id: "test-session".to_string(),
@@ -535,6 +537,7 @@ async fn test_task_lifecycle() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),
@@ -677,6 +680,7 @@ async fn test_create_session_already_exists() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),
@@ -722,6 +726,7 @@ async fn test_close_session_with_pending_tasks() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),
@@ -789,6 +794,7 @@ async fn test_close_session_with_running_tasks() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
         id: "test-session".to_string(),
@@ -891,6 +897,7 @@ async fn test_executor_crud() {
     engine.create_node(&node).await.unwrap();
 
     let executor = crate::apis::Executor {
+        volumes: Default::default(),
         id: "exec-1".to_string(),
         node: "exec-test-node".to_string(),
         resreq: ResourceRequirement {
@@ -968,6 +975,7 @@ async fn test_node_delete_cascades_to_executors() {
 
     for i in 1..=3 {
         let executor = crate::apis::Executor {
+            volumes: Default::default(),
             id: format!("cascade-exec-{i}"),
             node: "cascade-node".to_string(),
             resreq: ResourceRequirement {
@@ -1059,6 +1067,7 @@ fn test_node_named(name: &str) -> Node {
 
 fn test_executor_on(id: &str, node: &str) -> Executor {
     Executor {
+        volumes: Default::default(),
         id: id.to_string(),
         node: node.to_string(),
         resreq: ResourceRequirement {
@@ -1583,7 +1592,8 @@ async fn test_session_entry_json_and_runtime_recovery() {
     let (_engine, dir) = engine_with_session("entry-json").await;
     let path = dir.path().join("sessions/entry-json/metadata");
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json.as_object().unwrap().len(), 15);
+    assert_eq!(json.as_object().unwrap().len(), 16);
+    assert_eq!(json["volumes"], serde_json::json!({}));
     for field in ["dir", "commit", "tasks", "files"] {
         assert!(
             json.get(field).is_none(),
@@ -1836,4 +1846,173 @@ async fn task_metadata_filters_exact_ids() {
     let tasks = engine.find_task_metadata(&filter).await.unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].id, 2);
+}
+
+fn volume(name: &str) -> crate::apis::Volume {
+    crate::apis::Volume::new(crate::apis::VolumeAttributes {
+        name: name.into(),
+        driver: "nfs".into(),
+        parameters: HashMap::new(),
+        capacity_bytes: None,
+        read_only: false,
+    })
+}
+
+#[tokio::test]
+async fn volume_lock_does_not_block_other_volumes() {
+    let (engine, _directory) = create_test_engine().await;
+    let first = engine.create_volume(&volume("first")).await.unwrap();
+    let second = engine.create_volume(&volume("second")).await.unwrap();
+    let entry = engine.volumes.read().unwrap().get("first").unwrap().clone();
+    let _guard = entry.lock.write().await;
+    let mut updated = second.clone();
+    updated.state = crate::apis::VolumeState::Deleting;
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        assert_eq!(engine.get_volume("second").await.unwrap(), Some(second));
+        let updated = engine.update_volume(&updated).await.unwrap();
+        engine
+            .delete_volume("second", &updated.id, updated.revision)
+            .await
+            .unwrap();
+        engine.create_volume(&volume("third")).await.unwrap();
+    })
+    .await
+    .expect("an unrelated volume must not wait for the locked volume");
+    // Requests for the locked volume still wait for its own write guard.
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        engine.get_volume(first.name())
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn failed_volume_create_releases_name_and_identity_reservations() {
+    let (engine, directory) = create_test_engine().await;
+    let path = directory.path().join("volumes");
+    fs::write(&path, b"not a directory").unwrap();
+    let candidate = volume("workspace");
+    assert!(engine.create_volume(&candidate).await.is_err());
+    assert!(engine.volumes.read().unwrap().is_empty());
+    fs::remove_file(path).unwrap();
+    assert_eq!(engine.create_volume(&candidate).await.unwrap(), candidate);
+}
+
+#[tokio::test]
+async fn volume_concurrent_updates_accept_only_one_revision() {
+    let (engine, _directory) = create_test_engine().await;
+    let original = engine.create_volume(&volume("workspace")).await.unwrap();
+    let mut left = original.clone();
+    left.state = crate::apis::VolumeState::Deleting;
+    let mut right = original;
+    right.state = crate::apis::VolumeState::Failed;
+    let (left, right) = tokio::join!(engine.update_volume(&left), engine.update_volume(&right));
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert!(matches!(
+        left.as_ref().err().or(right.as_ref().err()),
+        Some(FlameError::VersionMismatch(_))
+    ));
+}
+
+#[tokio::test]
+async fn waiting_volume_reader_rejects_deleted_entry_after_name_reuse() {
+    let (engine, _directory) = create_test_engine().await;
+    let original = engine.create_volume(&volume("workspace")).await.unwrap();
+    let entry = engine
+        .volumes
+        .read()
+        .unwrap()
+        .get("workspace")
+        .unwrap()
+        .clone();
+    let mut deleting = Box::pin(engine.delete_volume("workspace", &original.id, original.revision));
+    let mut reading = Box::pin(engine.get_volume("workspace"));
+    {
+        let _held = entry.lock.write().await;
+        assert_waiting(deleting.as_mut()).await;
+        assert_waiting(reading.as_mut()).await;
+    }
+    deleting.await.unwrap();
+    let replacement = engine.create_volume(&volume("workspace")).await.unwrap();
+    assert_ne!(original.id, replacement.id);
+    assert!(matches!(reading.await, Err(FlameError::NotFound(_))));
+    assert_eq!(
+        engine.get_volume("workspace").await.unwrap(),
+        Some(replacement)
+    );
+}
+
+#[tokio::test]
+async fn volume_names_are_canonical_across_create_update_lookup_delete_and_restart() {
+    let (engine, directory) = create_test_engine().await;
+    let mut request = volume("Workspace");
+    assert_eq!(request.name(), "workspace");
+    request.attributes.name = "WORKspace".into();
+    let original = engine.create_volume(&request).await.unwrap();
+    assert_eq!(original.name(), "workspace");
+    let path = directory.path().join("volumes/workspace.json");
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        engine.create_volume(&volume("WORKSPACE")).await,
+        Err(FlameError::AlreadyExist(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(
+        engine.get_volume("WoRkSpAcE").await.unwrap(),
+        Some(original.clone())
+    );
+    let mut changing = original.clone();
+    changing.attributes.name = "WORKSPACE".into();
+    changing.state = crate::apis::VolumeState::Deleting;
+    let updated = engine.update_volume(&changing).await.unwrap();
+    assert_eq!(updated.name(), "workspace");
+    let restarted = FilesystemEngine::new_ptr(&format!("fs://{}", directory.path().display()))
+        .await
+        .unwrap();
+    assert_eq!(
+        restarted.get_volume("WORKSPACE").await.unwrap(),
+        Some(updated.clone())
+    );
+    restarted
+        .delete_volume("WoRkSpAcE", &updated.id, updated.revision)
+        .await
+        .unwrap();
+    assert!(restarted.get_volume("workspace").await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_volume_case_aliases_reserve_one_canonical_name() {
+    let (engine, directory) = create_test_engine().await;
+    let engine = Arc::new(engine);
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mut tasks = Vec::new();
+    for name in ["workspace", "Workspace"] {
+        let engine = engine.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            let request = volume(name);
+            barrier.wait().await;
+            engine.create_volume(&request).await
+        }));
+    }
+    let first = tasks.remove(0).await.unwrap();
+    let second = tasks.remove(0).await.unwrap();
+    assert_ne!(first.is_ok(), second.is_ok());
+    let winner = first.or(second).unwrap();
+    assert_eq!(winner.name(), "workspace");
+    assert_eq!(engine.find_volumes().await.unwrap(), vec![winner.clone()]);
+    assert_eq!(
+        fs::read_dir(directory.path().join("volumes"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let restarted = FilesystemEngine::new_ptr(&format!("fs://{}", directory.path().display()))
+        .await
+        .unwrap();
+    assert_eq!(
+        restarted.get_volume("WORKSPACE").await.unwrap(),
+        Some(winner)
+    );
 }

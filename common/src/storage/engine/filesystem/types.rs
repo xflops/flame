@@ -140,6 +140,8 @@ pub(super) struct ExecutorMetadata {
     pub(super) ssn_id: Option<String>,
     pub(super) creation_time: i64,
     pub(super) state: i32,
+    #[serde(default)]
+    pub(super) volumes: HashMap<String, crate::apis::VolumeMount>,
 }
 
 impl NodeMetadata {
@@ -173,6 +175,7 @@ impl ExecutorMetadata {
             shim: i32::from(executor.shim),
             task_id: executor.task_id,
             ssn_id: executor.ssn_id.clone(),
+            volumes: executor.volumes.clone(),
             creation_time: executor.creation_time.timestamp(),
             state: i32::from(executor.state),
         }
@@ -235,6 +238,8 @@ pub(super) struct SessionMetadata {
     pub(super) common_data_len: u64,
     #[serde(default)]
     pub(super) tokens: HashMap<String, String>,
+    #[serde(default)]
+    pub(super) volumes: HashMap<String, crate::apis::VolumeMount>,
     #[serde(default)]
     pub(super) resreq_cpu: Option<u64>,
     #[serde(default)]

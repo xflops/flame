@@ -29,6 +29,7 @@ async fn engine() -> (FilesystemEngine, tempfile::TempDir) {
         applications: RwLock::new(HashMap::new()),
         nodes: RwLock::new(HashMap::new()),
         executors: RwLock::new(HashMap::new()),
+        volumes: RwLock::new(HashMap::new()),
     };
     storage
         .register_application("app".into(), ApplicationAttributes::default())
@@ -226,6 +227,7 @@ async fn closed_registry_drops_tokens_and_details_read_them_on_demand() {
         applications: RwLock::new(HashMap::new()),
         nodes: RwLock::new(HashMap::new()),
         executors: RwLock::new(HashMap::new()),
+        volumes: RwLock::new(HashMap::new()),
     };
     reloaded.load_entities().unwrap();
     {

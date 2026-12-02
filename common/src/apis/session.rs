@@ -13,6 +13,7 @@ limitations under the License.
 
 use stdng::lock_ptr;
 
+use super::normalize_volume_mounts;
 use super::types::*;
 use crate::FlameError;
 
@@ -22,6 +23,7 @@ impl Session {
         Self {
             id: self.id.clone(),
             application: self.application.clone(),
+            volumes: self.volumes.clone(),
             version: self.version,
             task_counts: self.task_counts,
             creation_time: self.creation_time,
@@ -118,6 +120,14 @@ impl Session {
             return Err(FlameError::InvalidConfig(format!(
                 "session <{}> spec mismatch: application differs (expected '{}', got '{}')",
                 self.id, self.application, attr.application
+            )));
+        }
+        if normalize_volume_mounts(self.volumes.clone())?
+            != normalize_volume_mounts(attr.volumes.clone())?
+        {
+            return Err(FlameError::InvalidConfig(format!(
+                "session <{}> spec mismatch: volumes differ",
+                self.id
             )));
         }
         if self.resreq != attr.resreq {

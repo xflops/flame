@@ -16,6 +16,7 @@ use chrono::{DateTime, Duration, Utc};
 use rpc::flame::v1 as rpc;
 
 use super::types::*;
+use super::{normalize_volume_mounts, VolumeMount};
 use crate::FlameError;
 
 impl From<rpc::ResourceRequirement> for ResourceRequirement {
@@ -202,6 +203,12 @@ impl TryFrom<(rpc::Application, rpc::Session)> for SessionContext {
             application,
             common_data: spec.common_data.map(CommonData::from),
             tokens: spec.tokens,
+            volumes: normalize_volume_mounts(
+                spec.volumes
+                    .into_iter()
+                    .map(|(name, mount)| (name, mount.into()))
+                    .collect(),
+            )?,
             batch_size: spec.batch_size,
         })
     }
@@ -478,5 +485,55 @@ impl TryFrom<Option<rpc::Paging>> for Paging {
         info.map(Self::try_from)
             .transpose()
             .map(Option::unwrap_or_default)
+    }
+}
+
+impl From<rpc::VolumeMount> for VolumeMount {
+    fn from(mount: rpc::VolumeMount) -> Self {
+        Self {
+            mount_path: mount.mount_path,
+            read_only: mount.read_only,
+        }
+    }
+}
+
+#[cfg(test)]
+mod volume_mount_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn context(mounts: HashMap<String, VolumeMount>) -> Result<SessionContext, FlameError> {
+        let session = Session {
+            id: "SessionCase".into(),
+            volumes: mounts,
+            ..Default::default()
+        };
+        let application = rpc::Application {
+            metadata: Some(Default::default()),
+            spec: Some(Default::default()),
+            ..Default::default()
+        };
+        SessionContext::try_from((application, rpc::Session::from(&session)))
+    }
+
+    #[test]
+    fn inbound_session_context_normalizes_names_and_rejects_collisions() {
+        let mount = VolumeMount {
+            mount_path: "/CaseSensitive/Workspace".into(),
+            read_only: true,
+        };
+        let decoded = context(HashMap::from([("WorkSpace".into(), mount.clone())])).unwrap();
+        assert_eq!(decoded.session_id, "SessionCase");
+        assert_eq!(
+            decoded.volumes,
+            HashMap::from([("workspace".into(), mount.clone())])
+        );
+        assert!(matches!(
+            context(HashMap::from([
+                ("WorkSpace".into(), mount.clone()),
+                ("workspace".into(), mount)
+            ])),
+            Err(FlameError::InvalidConfig(_))
+        ));
     }
 }

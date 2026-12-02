@@ -310,6 +310,7 @@ pub fn validate_application_name(name: &str) -> Result<(), crate::FlameError> {
 
 #[derive(Clone)]
 pub struct SessionAttributes {
+    pub volumes: HashMap<String, super::VolumeMount>,
     pub id: SessionID,
     pub application: String,
     pub common_data: Option<CommonData>,
@@ -329,6 +330,7 @@ impl Default for SessionAttributes {
             application: String::new(),
             common_data: None,
             tokens: HashMap::new(),
+            volumes: HashMap::new(),
             min_instances: 0,
             max_instances: None,
             batch_size: 1,
@@ -366,6 +368,7 @@ pub struct SessionStatus {
 
 #[derive(Default, Clone)]
 pub struct Session {
+    pub volumes: HashMap<String, super::VolumeMount>,
     pub id: SessionID,
     pub application: String,
     pub version: u32,
@@ -560,6 +563,7 @@ pub struct TaskContext {
 
 #[derive(Clone)]
 pub struct SessionContext {
+    pub volumes: HashMap<String, super::VolumeMount>,
     pub session_id: String,
     pub application: ApplicationContext,
     pub common_data: Option<CommonData>,

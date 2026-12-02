@@ -60,6 +60,7 @@ from .core import (  # Type aliases; Constants; Enums; Exception classes; Data c
     Ref,
     ValueRef,
     ResourceRequirement,
+    VolumeMount,
     Session,
     SessionAttributes,
     SessionContext,
@@ -137,6 +138,7 @@ __all__ = [
     # Data classes
     "Event",
     "ResourceRequirement",
+    "VolumeMount",
     "SessionAttributes",
     "ApplicationSchema",
     "ApplicationAttributes",

@@ -22,7 +22,7 @@ pub const FLAME_PYTHON_VERSION_ENV: &str = "FLAME_PYTHON_VERSION";
 pub use client::{
     ApplicationFilter, Connection, ExecutorFilter, NodeFilter, Page, Paging, Session,
     SessionFilter, SessionOptions, TaskFilter, TaskFuture, TaskHandle, TaskOption, TaskOptions,
-    TaskResult,
+    TaskResult, VolumeMount,
 };
 #[cfg(feature = "macros")]
 pub use flame_rs_macros::{entrypoint, instance, FlameMessage};

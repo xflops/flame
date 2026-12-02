@@ -1017,3 +1017,63 @@ async fn exact_owner_lists_treat_skipped_metadata_as_absent() {
     .into_inner();
     assert_eq!(sessions.paging.unwrap().total, Some(0));
 }
+
+/// A schema-capable peer must not silently run a session without requested mounts.
+#[tokio::test]
+async fn volume_requests_are_rejected_before_session_side_effects() {
+    let directory = tempfile::tempdir().unwrap();
+    for url in [
+        "none".to_string(),
+        format!("fs://{}", directory.path().display()),
+    ] {
+        let (_, controller, existing_id) = task_test_controller(url).await;
+        let flame = test_flame(controller.clone());
+        let spec = rpc::SessionSpec {
+            application: "test-app".into(),
+            volumes: std::collections::HashMap::from([(
+                "workspace".into(),
+                rpc::VolumeMount {
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                },
+            )]),
+            ..Default::default()
+        };
+        let new_id = format!("volume-request-{}", uuid::Uuid::new_v4());
+        let error = Frontend::create_session(
+            &flame,
+            Request::new(rpc::CreateSessionRequest {
+                session_id: new_id.clone(),
+                session: Some(spec.clone()),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unimplemented);
+        assert!(error.message().contains("volume mounts"));
+        assert!(matches!(
+            controller.get_session(new_id.clone()),
+            Err(common::FlameError::NotFound(_))
+        ));
+
+        for id in [new_id.clone(), existing_id.clone()] {
+            let error = Frontend::open_session(
+                &flame,
+                Request::new(rpc::OpenSessionRequest {
+                    session_id: id,
+                    session: Some(spec.clone()),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code(), tonic::Code::Unimplemented);
+        }
+        assert!(matches!(
+            controller.get_session(new_id),
+            Err(common::FlameError::NotFound(_))
+        ));
+        let existing = controller.get_session(existing_id).unwrap();
+        assert!(existing.volumes.is_empty());
+        assert!(existing.is_open());
+    }
+}

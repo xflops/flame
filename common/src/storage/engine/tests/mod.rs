@@ -19,6 +19,8 @@ mod history;
 mod lifecycle;
 mod metadata;
 mod none;
+mod volume;
+mod volume_mounts;
 
 pub(super) fn task_snapshot(gid: TaskGID) -> Task {
     Task {

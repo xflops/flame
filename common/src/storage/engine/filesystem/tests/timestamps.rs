@@ -26,6 +26,7 @@ async fn engine() -> (FilesystemEngine, tempfile::TempDir) {
         applications: RwLock::new(HashMap::new()),
         nodes: RwLock::new(HashMap::new()),
         executors: RwLock::new(HashMap::new()),
+        volumes: RwLock::new(HashMap::new()),
     };
     engine
         .register_application("app".into(), ApplicationAttributes::default())

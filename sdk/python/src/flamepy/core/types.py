@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
 from pathlib import Path
-from typing import Any, Dict, Generic, Iterator, List, Optional, Sequence, Set, TypeVar, Union, overload
+from typing import Any, Dict, Generic, Iterator, List, Mapping, Optional, Sequence, Set, TypeVar, Union, overload
 
 import yaml
 
@@ -284,6 +284,30 @@ class ResourceRequirement:
         return int(s)
 
 
+@dataclass(frozen=True)
+class VolumeMount:
+    """A named volume's destination inside a bound service instance."""
+
+    mount_path: str
+    read_only: bool = False
+
+
+_VOLUME_NAME_CASE_MAP = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _normalize_volume_mounts(volumes: Mapping[str, VolumeMount]) -> Dict[str, VolumeMount]:
+    """Copy mount maps with ASCII case-insensitive names and reject aliases."""
+    canonical = {}
+    for name, mount in volumes.items():
+        if not isinstance(name, str):
+            raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "volume names must be strings")
+        normalized = name.translate(_VOLUME_NAME_CASE_MAP)
+        if normalized in canonical:
+            raise FlameError(FlameErrorCode.INVALID_ARGUMENT, f"duplicate volume name after normalization: {normalized}")
+        canonical[normalized] = mount
+    return canonical
+
+
 @dataclass
 class SessionAttributes:
     """Attributes for creating a session."""
@@ -296,6 +320,10 @@ class SessionAttributes:
     max_instances: Optional[int] = None
     batch_size: int = 1
     resreq: Optional[ResourceRequirement] = None
+    volumes: Dict[str, VolumeMount] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.volumes = _normalize_volume_mounts(self.volumes)
 
 
 @dataclass

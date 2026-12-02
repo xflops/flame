@@ -11,13 +11,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use stdng::MutexPtr;
 
-use super::{ExecutorID, ExecutorState, ResourceRequirement, SessionID, Shim, Signal, TaskID};
+use super::{
+    ExecutorID, ExecutorState, ResourceRequirement, SessionID, Shim, Signal, TaskID, VolumeMount,
+};
 use rpc::flame::v1 as rpc;
 
 #[derive(Clone, Debug)]
@@ -32,6 +34,8 @@ pub struct Executor {
     pub ssn_id: Option<SessionID>,
     /// Volatile instance attributes, intentionally omitted from storage/RPC.
     pub attributes: HashSet<Bytes>,
+    /// Session mounts retained until unbind cleanup is confirmed.
+    pub volumes: HashMap<String, VolumeMount>,
 
     pub creation_time: DateTime<Utc>,
     /// Volatile lifecycle timestamp; intentionally omitted from storage and RPC.
@@ -77,6 +81,7 @@ impl Default for Executor {
             task_id: None,
             ssn_id: None,
             attributes: HashSet::new(),
+            volumes: Default::default(),
             creation_time: Utc::now(),
             latest_updated_timestamp: Utc::now(),
             state: ExecutorState::default(),
@@ -110,6 +115,7 @@ impl From<&rpc::Executor> for Executor {
             task_id: None,
             ssn_id: None,
             attributes: HashSet::new(),
+            volumes: Default::default(),
             creation_time: Utc::now(),
             latest_updated_timestamp: Utc::now(),
             state,

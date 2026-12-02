@@ -27,8 +27,8 @@ consumer registry is introduced.
 Success requires real standalone CSI provisioning, bind/unbind publication,
 application-visible access restrictions, persistent files after session closure
 and deletion rejection while sessions/executors use a volume. The local earlier
-flmbox prototype does not implement this architecture. Implementation remains
-paused for design review.
+flmbox prototype does not implement this architecture. Implementation starts
+with the foundation phase described in the implementation plan.
 
 ## 2. Function Specification
 
@@ -48,13 +48,12 @@ contexts:
       endpoint: grpcs://flame-object-cache:9090
 ```
 
-Volume CRUD uses cluster.endpoint. Volume file methods use cache.endpoint for
-owner discovery/routing and then the owning object-cache replica's advertised
-endpoint. Existing client TLS settings apply to each connection. Owner addresses
-must come from authenticated control-plane metadata and be reachable with the
-client's configured TLS policy. No new client storage endpoint or
-FLAME_STORAGE_ENDPOINT is needed. Existing FLAME_CACHE_ENDPOINT behavior stays
-unchanged. Missing volume configuration must not break compute/cache operations.
+Volume CRUD uses cluster.endpoint. Volume file methods use the configured
+cache.endpoint and its existing TLS settings. Any cache replica behind that
+endpoint may serve a request; no per-volume endpoint or sticky routing is
+required. No new client storage endpoint or FLAME_STORAGE_ENDPOINT is needed.
+Existing FLAME_CACHE_ENDPOINT behavior stays unchanged. Missing volume
+configuration must not break compute/cache operations.
 
 #### Service configuration
 
@@ -118,8 +117,8 @@ directory whose exact configuration remains to be specified.
 | flamepy.get_volume(name) | Resolve metadata and lifecycle state |
 | flamepy.list_volumes(...) | List accessible volumes |
 | flamepy.delete_volume(name) | Reject if a session/executor uses it; otherwise delete through CSI |
-| volume.put_file(local_path, path, overwrite=False) | Upload a local file through the owning object-cache replica |
-| volume.get_file(path, local_path, overwrite=False) | Download a volume file through the owning replica |
+| volume.put_file(local_path, path, overwrite=False) | Upload a local file through any object-cache replica |
+| volume.get_file(path, local_path, overwrite=False) | Download a volume file through any object-cache replica |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -135,8 +134,16 @@ Transfer requests use the volume name only; SDK handles do not send a generation
 or pin transfers to an incarnation. A later operation on an old name-based
 handle may access a replacement volume with that name, subject to current
 authorization. Internal IDs are not public lookup keys. Rename is out of scope.
-Stable public creation identity plus a request fingerprint must make a lost
-Create response retry recover the same volume or report a conflict.
+Volume names are case-insensitive and canonicalized to ASCII lowercase for
+resource storage,
+lookups, deletion and session/executor mount-map keys. Case aliases identify the
+same resource; duplicate aliases in one mount map are rejected. Metadata files
+live in a Flame-owned directory, and writes use atomic rename under the
+canonical resource lock.
+A retry of the same name and normalized VolumeAttributes must recover the same
+volume after a lost Create response; different attributes report a conflict.
+Compare the immutable attributes directly rather than storing a separate
+request fingerprint.
 
 All operations require authenticated server-side authorization at volume level.
 Transfer requests carry neither session identity nor generation. Sandbox mount
@@ -164,9 +171,10 @@ Rust struct literals and document the source migration for callers constructing
 public structs directly; adding a field is not source-compatible for them.
 
 Core Rust file methods use the same VolumeService, shared VolumeFileHeader,
-owner routing and cluster/cache TLS configuration as Python. Preserve bounded
-memory; verify incoming size and SHA-256 after the complete successful GET
-before publishing the local file. Cancellation/error preserves existing local
+configured cache endpoint and cluster/cache TLS configuration as Python.
+Preserve bounded memory; verify incoming size and SHA-256 after the complete
+successful GET before publishing the local file. Cancellation/error preserves
+existing local
 destinations and closes files; ambiguous PUT results are not auto-retried.
 No transfer/session IDs or volume generation fields are added. Direct volume
 methods work without an open session in either language.
@@ -205,10 +213,11 @@ VolumeMount contains mount_path and read_only=False; the map key supplies the
 volume name. None or an empty map requests no volumes. Copy and normalize caller
 maps; one volume has one destination per session. Sandbox.volumes is immutable
 and contains volume handles exposing name, mount_path, effective mount read_only
-and put_file/get_file. Sandbox.connect restores the existing map and owner
-routing; it does not reprovision or change mounts. A closed session cannot
-reconnect. File methods use independent volume authorization even when obtained
-through sandbox.volumes; session closure alone does not revoke volume access.
+and put_file/get_file. Sandbox.connect restores the existing map; file methods
+use the configured cache endpoint without reprovisioning or changing mounts.
+A closed session cannot reconnect. File methods use independent volume
+authorization even when obtained through sandbox.volumes; session closure
+alone does not revoke volume access.
 
 Paths in file methods are relative to the volume root; local_path is interpreted
 only by the SDK. Reject absolute paths, traversal, NUL bytes, symlinks and special
@@ -217,23 +226,22 @@ VolumeMount paths are absolute, normalized destinations inside the application
 instance/sandbox; reject overlapping and runtime-owned paths. No raw host path
 registration or arbitrary sandbox-root filesystem access is included.
 
-#### Transfer ownership and routing
+#### Transfer serving and local mount cleanup
 
-One object-cache replica can own file access for many sandboxes/volumes. Every
-volume of one sandbox must have the same transfer owner. Persist a stable owner
-identity and advertised endpoint with volume metadata. Route direct and sandbox-exposed
-file operations to that owner, rather than an arbitrary load-balanced replica.
-The owning replica can be discovered through authenticated volume lookup at the
-configured service; exact discovery/redirect messages remain to be defined.
+Any object-cache replica may serve a volume's file requests through the existing
+configured cache endpoint or load balancer. Every replica resolves and authorizes
+the named volume through Session Manager, then mounts the shared filesystem on
+demand using its own local CSI Node plugin. No transfer endpoint is stored in
+volume metadata. Volume maps do not impose cache placement or ownership rules.
 
-Reject mixed-owner mount maps before session side effects. This is intentional
-for independently created volumes too; no colocation or migration API is required.
-For a nonempty map, its common volume owner determines the sandbox's owner.
-Sandboxes sharing a volume share that owner. Automatic reassignment is excluded;
-an unavailable owner makes file transfer unavailable until recovery. Owner
-identity must survive process restart. Provisioning placement policy remains an
-implementation decision, but cannot silently move an existing volume's owner.
-Worker mounts are independent of transfer-owner placement.
+Each replica tracks only its own mount publications and active operations.
+The existing cache.gc.interval drives cleanup of zero-operation local mounts;
+a later request remounts as needed. No cross-replica signaling, mount registry or
+sticky routing is required. Worker session mounts remain independent of these
+cache mounts. All serving replicas must have compatible Node-plugin configuration
+and access to the shared backend. Existing cached-object ObjectRef routing and
+object GC remain unchanged. A failed transfer is reported to the caller;
+ambiguous writes are not automatically retried against another replica.
 
 ### CLI
 
@@ -314,9 +322,9 @@ message GetFileResponse {
 ```
 
 For each operation the receiving server verifies current volume identity,
-readiness, owner and caller permission through Session Manager. New requests
-must not use a deleted record. Resolve each name to its current resource and
-mount, without trusting a stale SDK owner hint or reusing an old-resource mount.
+readiness and caller permission through Session Manager. New requests must not
+use a deleted record. Resolve each name to its current resource and local mount,
+without reusing an old-resource mount.
 The server then acquires a local mount handle and streams bounded chunks of at
 most 1 MiB. Mount preparation consumes only the header; apply flow control to
 avoid buffering the file. Worker file I/O never passes through this server.
@@ -364,8 +372,8 @@ external-provisioner or Kubernetes API is required. Kubernetes remains an option
 deployment platform.
 
 HostPath/node-local storage, raw block, snapshots, cloning, resize, per-mount
-subpaths and automatic ownership migration are excluded. The initial driver
-profile needs no Controller attachment or Node staging. Reject unsupported
+subpaths are excluded. The initial driver profile needs no Controller
+attachment or Node staging. Reject unsupported
 semantics; future staging/attachment support must implement the full advertised
 lifecycle. NFS directory provisioning does not establish hard capacity quotas.
 
@@ -392,7 +400,7 @@ flowchart TB
     SM["Session Manager<br/>Volume lifecycle · Sessions · Executors"]
     State[("Session Manager durable state<br/>Volumes · Sessions · Mount status")]
     Controller["Shared CSI Controller"]
-    subgraph Transfer["Owning object-cache replica"]
+    subgraph Transfer["Any object-cache replica · repeated per replica"]
         Files["VolumeService<br/>Authorization · File streaming"]
         VM["Internal Volume Manager<br/>Lazy mount · Active operations · GC"]
         CacheNode["Local CSI Node plugin"]
@@ -455,14 +463,46 @@ appropriate; existing append-part object writers are not ordinary file writers.
 
 ### Data Structures
 
-A durable volume record contains name/namespace, internal identity/incarnation,
-driver alias/canonical name, CSI handle/context, immutable provisioning
-parameters or secret references, capability/topology, transfer-owner identity
-and endpoint, lifecycle state and Controller operation identity/error.
+The shared resource model has three types:
+
+- VolumeAttributes contains the immutable requested name, driver alias,
+  provisioning parameters, requested capacity and read-only policy.
+- Volume contains internal id/revision, attributes, lifecycle state, canonical
+  driver_name, volume_handle, volume_context, returned capacity_bytes and events.
+  Persist resource metadata independently of the events read view. Backend
+  fields live directly on this resource;
+  no separate descriptor, owner or record types are needed. The internal
+  id/revision prevent stale updates or deletion of a replacement resource and
+  are not public lookup keys.
+- VolumeMount contains the destination mount_path and read_only setting.
+
+Volume lifecycle diagnostics use the existing Event format (code, message and
+creation_time), retaining history rather than overwriting a last-error field.
+Volume event storage builds on the generic event API merged in
+[PR #735](https://github.com/xflops/flame/pull/735). Phase 1 adds owned and
+borrowed Volume-to-EventScope conversions, using the internal UUID as scope name.
+Creation/recovery initializes the scope; reads and updates populate Volume.events
+from event storage; metadata deletion removes the scope. Caller-supplied event
+history is never serialized or accepted through volume metadata. Internal UUIDs
+isolate history when a public volume name is reused. Missing-scope diagnostics
+are ignored by the shared event API, and failed metadata deletion preserves the
+existing event history. A post-setup identity check removes a stale scope if
+metadata deletion won before setup completed. Session/task event behavior and
+generic event backends remain unchanged. Phase 2 records CSI lifecycle failures
+through this initialized event API.
+
+Use Volume.id() (the existing internal UUID) directly as the Controller
+CreateVolume name; no prefix, separate identity or CSI-specific accessor is
+needed. Immutable normalized attributes provide
+retry compatibility without a stored request fingerprint. Later capability,
+topology or secret-reference requirements can extend this model when needed.
 
 SessionSpec retains resolved volume references and effective mount requirements.
-Executor attributes retain session binding generation, resolved mount map,
-mount/setup/cleanup state and original cleanup targets. Cleanup identity must
+Executor.volumes reuses the same name-keyed VolumeMount map as session
+requirements. The existing executor lifecycle tracks bind/unbind progress; keep
+its map until cleanup is confirmed. Resolved CSI identities and original cleanup
+targets belong in the FEM journal rather than a separate volume-binding model.
+Cleanup information must
 survive session ID clearing, disconnect, executor-record GC and process restart.
 Retain unresolved cleanup metadata in the existing executor state model; do not
 infer unmount from missing records. Exact schema/GC integration remains to be
@@ -470,7 +510,9 @@ defined before implementation. Durable volume support requires durable state;
 configuration with durability disabled must fail explicitly for these operations.
 
 Cache/FEM local journals record publication identity, target, access mode and
-operation progress. Cache active-operation counts and publication/GC state are
+operation progress. Cache has no session binding or cache volume-binding record;
+its runtime mount entry and active-operation count exist only for local I/O/GC.
+Cache active-operation counts and publication/GC state are
 local; there are no transfer consumer records reported to Session Manager.
 Auth policy, protocol numbering, state-store migrations and application/session
 defaults remain review items.
@@ -479,9 +521,10 @@ defaults remain review items.
 
 #### Provisioning
 
-Authorize and atomically reserve the name/request fingerprint and persist
-provisioning intent before CSI side effects. Select/persist the transfer owner.
-Use one stable CSI CreateVolume name derived from the internal identity; retries
+Authorize and atomically reserve the name and immutable normalized attributes,
+and persist provisioning intent before CSI side effects. An existing name
+with identical attributes resumes its operation; different attributes conflict.
+Use the internal volume UUID directly as the CSI CreateVolume name; retries
 must keep it and the parameters unchanged. Validate and persist the returned
 handle/context before readiness. Lost responses reconcile with the same request,
 not a new resource name. Serialize conflicting per-volume lifecycle operations
@@ -489,7 +532,7 @@ through Session Manager's authoritative state. CSI does not replace that logic.
 
 #### Session bind and unbind
 
-1. Validate names, incarnations, common owner, access modes, topology and runtime
+1. Validate names, incarnations, access modes, topology and runtime
    support. Record the executor's pending mount map atomically against deletion
    eligibility before any filesystem side effect.
 2. On initial bind, prepare the instance and its mount namespace once. On later
@@ -517,10 +560,13 @@ old tasks or open file handles stopped using storage.
 
 #### Object-cache Volume Manager
 
-Mount lazily on the first transfer and reuse compatible publications for the
-same internal volume identity. Every PUT/GET acquires an operation guard before
-filesystem access. Under the mount-state lock, acquisition reserves an active
-reference before publishing/opening files. Concurrent requests share the mount
+Each cache replica mounts lazily on its first transfer and reuses its own
+compatible publications for the same internal volume identity. Different
+replicas may mount the same volume independently; no coordination is required
+for local mount acquisition or cleanup. Every PUT/GET acquires an operation
+guard before filesystem access. Under the mount-state lock, acquisition reserves
+an active reference before publishing/opening files. Concurrent requests share
+the mount
 and each hold a reference; do not hold the lock across file or network I/O.
 
 Hold the guard throughout hashing, streaming, filesystem commit and descriptor
@@ -582,12 +628,15 @@ based API requests may resolve a same-name replacement.
 - **Performance:** file bytes bypass Session Manager. Use bounded streaming;
   measure real NFS throughput before making performance claims. Mount on bind,
   not on each task; cache-service mounts amortize repeated file calls.
-- **Scalability:** transfer owners partition work across cache replicas. Mixed
-  owners are rejected within a sandbox. One Controller affects provisioning
-  throughput/availability, not the mounted data path.
+- **Scalability:** the configured cache service distributes requests across
+  replicas, each mounting and collecting its local publications independently.
+  One Controller affects provisioning throughput/availability, not the mounted
+  data path.
 - **Reliability:** persist operation intent and bind state before side effects.
-  Preserve uncertain worker cleanup across GC. Owner reassignment and automatic
-  transfer failover are excluded initially. Define deadlines/backoff explicitly.
+  Preserve uncertain worker cleanup across GC. A later request may use another
+  cache replica, but interrupted transfers are not transparently resumed and
+  ambiguous writes are not automatically retried. Define deadlines/backoff
+  explicitly.
 - **Resource usage:** idle workers keep service instances but no session mounts.
   Cache GC collects zero-operation mounts each pass. Active operations and
   failed cleanup consume resources and need metrics. NFS capacity is backend-
@@ -601,8 +650,8 @@ based API requests may resolve a same-name replacement.
   Session Manager nor the transfer API supplies transaction-level file locking.
 - **Observability:** distinguish provisioning, bind setup, application exposure,
   transfer failure and cleanup-pending states. Include volume incarnation and
-  binding generation without credentials. Measure mount counts, transfer bytes,
-  stale-mount cleanup errors and rejected deletes.
+  executor/session identity without credentials. Measure mount counts, transfer
+  bytes, stale-mount cleanup errors and rejected deletes.
 - **Operations:** supervise plugins with host services or Kubernetes containers
   as appropriate. Configure sockets, NFS helpers, privileges, mount namespaces
   and journals explicitly. No live cluster configuration is changed by this doc.
@@ -614,7 +663,7 @@ before delivery. Negotiate identity/capabilities and reject unsupported storage.
 Internal work spans shared schemas, Session Manager storage/frontend/backend,
 scheduler, FEM, runtime adapters, object-cache file service and Python/Rust SDKs.
 
-Settle exact provisioning/secret config, owner discovery, durable executor
+Settle exact provisioning/secret config, durable executor
 cleanup schema/GC, authorization, dynamic runtime mount mechanisms and atomic
 file publication/retry behavior before their implementations. Existing local
 prototype tests do not prove this revised architecture. The delivery sequence
@@ -628,10 +677,11 @@ fixtures; the current workflow already runs Rust SDK unit tests and Rust/Python
 end-to-end jobs. These are planned additions, not existing volume CI coverage.
 
 Fast tests use mock gRPC/CSI services for shared header framing, malformed
-headers, empty/large streams, checksum/length mismatch, cancellation, owner
-routing, configuration and bind/unbind/delete races. Rust tests belong in the
-flame-rs library suite, including default-feature compilation because core volume
-support must not depend on macros. Compile the public API examples when the
+headers, empty/large streams, checksum/length mismatch, cancellation,
+multi-replica serving, configuration and bind/unbind/delete races. Rust tests
+belong in the flame-rs library suite, including default-feature compilation
+because core volume support must not depend on macros. Compile the public API
+examples when the
 implementation exists. Preserve existing object-cache API/GC tests.
 
 Add a dedicated Linux real-NFS CSI integration job using pinned driver/server
@@ -647,7 +697,9 @@ standalone support. Use the existing SDK jobs or a shared test harness for:
   bind/unbind cleanup and retained-instance reuse across different mount maps.
 - Open-session/executor-use deletion rejection, accepted transfer/delete races,
   and zero-operation cache GC without interrupting ordinary active transfers.
-- Persistence across session closure, restart cleanup and object-GC separation.
+- Requests served by different cache replicas, independent zero-operation mount
+  GC on each replica, persistence across session closure, restart cleanup and
+  object-GC separation.
 
 Missing NFS/mount capability must fail the dedicated integration job rather
 than silently skip it. Use bounded waits and deterministic barriers for races;
@@ -668,17 +720,17 @@ Data survives closure and executor replacement until explicit volume deletion.
 
 ### Basic: put input and get output
 
-Call volume.put_file before starting a sandbox. The owning object-cache replica
-mounts lazily and writes an ordinary file. Bind the volume into the sandbox,
+Call volume.put_file before starting a sandbox. The receiving object-cache
+replica mounts lazily and writes an ordinary file. Bind the volume into the sandbox,
 process the file, then read output through either sandbox.volumes[name] while
 open or the independent Volume handle after closure. No object-cache object
 materialization, temporary task or external transfer service is involved.
 
-### Advanced: reject deletion and mixed owners
+### Advanced: reject deletion while sessions or executors use a volume
 
-Reject a sandbox's mount map if owners differ. Reject volume deletion while a
-referencing session remains open or an executor still holds its mount. After
-closure and confirmed unbind cleanup, accept deletion, even if a direct file
+Reject volume deletion while a referencing session remains open or an executor
+still holds its mount. After closure and confirmed unbind cleanup, accept
+deletion, even if a direct file
 transfer is still in progress. That transfer may fail; SDK propagates the error.
 
 ### Advanced: failure recovery

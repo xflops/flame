@@ -196,6 +196,7 @@ async fn watch_registration_error_reaches_informer() {
         watch_managers: Arc::default(),
     };
     let session = Session {
+        volumes: Default::default(),
         client: Some(FlameClient::new(channel)),
         connection: Some(connection.clone()),
         id: "ssn-1".to_string(),
@@ -458,6 +459,7 @@ async fn failed_suspend_and_resume_keep_shared_watch_open() {
 #[tokio::test]
 async fn session_suspend_without_connection_is_an_error() {
     let session = Session {
+        volumes: Default::default(),
         client: None,
         connection: None,
         id: "ssn-1".to_string(),
@@ -486,6 +488,7 @@ async fn failed_session_close_keeps_shared_watch_open() {
         watch_managers: Arc::default(),
     };
     let session = Session {
+        volumes: Default::default(),
         client: Some(FlameClient::new(channel)),
         connection: Some(connection.clone()),
         id: "ssn-1".to_string(),
@@ -693,6 +696,7 @@ fn session_try_from_parses_creation_time_as_millis() {
             name: String::new(),
         }),
         spec: Some(rpc::SessionSpec {
+            volumes: Default::default(),
             batch_size: 1,
             application: "app".to_string(),
             common_data: None,
@@ -728,6 +732,7 @@ fn session_try_from_extracts_events() {
             name: String::new(),
         }),
         spec: Some(rpc::SessionSpec {
+            volumes: Default::default(),
             batch_size: 1,
             application: "app".to_string(),
             common_data: None,
@@ -812,6 +817,7 @@ fn session_try_from_extracts_resreq() {
             name: String::new(),
         }),
         spec: Some(rpc::SessionSpec {
+            volumes: Default::default(),
             batch_size: 1,
             application: "app".to_string(),
             common_data: None,
@@ -884,3 +890,160 @@ fn application_try_from_parses_creation_time_as_millis() {
 
 mod node;
 mod session_filter;
+
+#[test]
+fn session_volume_options_preserve_mount_policy_and_legacy_defaults() {
+    let mounts = HashMap::from([(
+        "datasets".to_string(),
+        VolumeMount {
+            mount_path: "/data".to_string(),
+            read_only: true,
+        },
+    )]);
+    let attrs = SessionOptions::new("model-app")
+        .volumes(mounts.clone())
+        .into_session_attributes()
+        .unwrap();
+    assert_eq!(attrs.volumes, mounts);
+    let mut encoded = serde_json::to_value(&attrs).unwrap();
+    let decoded: SessionAttributes = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded.volumes, mounts);
+    assert!(decoded.common_data.is_none());
+    encoded.as_object_mut().unwrap().remove("volumes");
+    let legacy: SessionAttributes = serde_json::from_value(encoded).unwrap();
+    assert!(legacy.volumes.is_empty());
+}
+
+#[tokio::test]
+async fn volume_sessions_are_rejected_before_contacting_legacy_servers() {
+    let connection = Connection {
+        channel: Endpoint::from_static("http://127.0.0.1:0").connect_lazy(),
+        watch_managers: Arc::default(),
+    };
+    let attrs = SessionOptions::new("app")
+        .volumes(HashMap::from([(
+            "workspace".into(),
+            VolumeMount {
+                mount_path: "/workspace".into(),
+                read_only: false,
+            },
+        )]))
+        .into_session_attributes()
+        .unwrap();
+    for result in [
+        connection.create_session(&attrs).await,
+        connection.open_session(&attrs.id, Some(&attrs)).await,
+    ] {
+        assert!(
+            matches!(result, Err(FlameError::InvalidConfig(message)) if message == "session volume mounts are not enabled yet")
+        );
+    }
+}
+
+#[test]
+fn volume_mount_names_are_canonical_at_fallible_and_serialization_boundaries() {
+    let mount = VolumeMount {
+        mount_path: "/MixedCasePath".into(),
+        read_only: true,
+    };
+    let options = SessionOptions::new("MixedCaseApp")
+        .id("MixedCaseSession")
+        .volumes(HashMap::from([("WoRkSpace".into(), mount.clone())]));
+    // Infallible construction keeps the input lossless until validation.
+    let raw = SessionAttributes::from(options.clone());
+    assert!(raw.volumes.contains_key("WoRkSpace"));
+    let attrs = options.into_session_attributes().unwrap();
+    assert_eq!(attrs.id, "MixedCaseSession");
+    assert_eq!(attrs.application, "MixedCaseApp");
+    assert_eq!(
+        attrs.volumes,
+        HashMap::from([("workspace".into(), mount.clone())])
+    );
+    let wire = session_spec(&raw).unwrap();
+    assert_eq!(wire.volumes["workspace"].mount_path, "/MixedCasePath");
+    assert!(wire.volumes["workspace"].read_only);
+    let mut encoded = serde_json::to_value(&raw).unwrap();
+    assert!(encoded["volumes"].get("workspace").is_some());
+    encoded["volumes"] = serde_json::json!({"WORKSPACE": {
+        "mount_path": "/MixedCasePath", "read_only": true
+    }});
+    let decoded: SessionAttributes = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded.volumes, attrs.volumes);
+}
+
+#[test]
+fn duplicate_volume_aliases_are_rejected_without_infallible_builder_data_loss() {
+    let options = SessionOptions::new("app").volumes(HashMap::from([
+        (
+            "Workspace".into(),
+            VolumeMount {
+                mount_path: "/one".into(),
+                read_only: true,
+            },
+        ),
+        (
+            "workspace".into(),
+            VolumeMount {
+                mount_path: "/two".into(),
+                read_only: false,
+            },
+        ),
+    ]));
+    assert_eq!(options.volumes.len(), 2);
+    assert!(
+        matches!(options.clone().into_session_attributes(), Err(FlameError::InvalidConfig(message)) if message.contains("duplicate volume name"))
+    );
+    let attrs = SessionAttributes::from(options);
+    assert_eq!(attrs.volumes.len(), 2);
+    assert!(
+        matches!(session_spec(&attrs), Err(FlameError::InvalidConfig(message)) if message.contains("duplicate volume name"))
+    );
+    assert!(serde_json::to_value(&attrs).is_err());
+    let mut encoded = serde_json::to_value(
+        SessionOptions::new("app")
+            .into_session_attributes()
+            .unwrap(),
+    )
+    .unwrap();
+    encoded["volumes"] = serde_json::json!({
+        "Workspace": {"mount_path": "/one", "read_only": true},
+        "workspace": {"mount_path": "/two", "read_only": false}
+    });
+    assert!(serde_json::from_value::<SessionAttributes>(encoded).is_err());
+}
+
+#[test]
+fn session_response_canonicalizes_volume_names_and_rejects_aliases() {
+    let mut response = rpc::Session {
+        metadata: Some(rpc::Metadata {
+            id: "MixedCaseSession".into(),
+            ..Default::default()
+        }),
+        spec: Some(rpc::SessionSpec {
+            application: "MixedCaseApp".into(),
+            volumes: HashMap::from([(
+                "WoRkSpace".into(),
+                rpc::VolumeMount {
+                    mount_path: "/MixedCasePath".into(),
+                    read_only: true,
+                },
+            )]),
+            ..Default::default()
+        }),
+        status: Some(rpc::SessionStatus::default()),
+    };
+    let decoded = Session::try_from(&response).unwrap();
+    assert_eq!(decoded.id, "MixedCaseSession");
+    assert_eq!(decoded.application, "MixedCaseApp");
+    assert_eq!(decoded.volumes["workspace"].mount_path, "/MixedCasePath");
+    assert!(decoded.volumes["workspace"].read_only);
+    response
+        .spec
+        .as_mut()
+        .unwrap()
+        .volumes
+        .insert("workspace".into(), rpc::VolumeMount::default());
+    assert!(
+        matches!(Session::try_from(&response), Err(FlameError::InvalidConfig(message)) if message.contains("duplicate volume name"))
+    );
+}
