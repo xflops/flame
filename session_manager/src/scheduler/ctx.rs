@@ -36,8 +36,11 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(controller: ControllerPtr, options: &PluginsOptions) -> Result<Self, FlameError> {
-        let snapshot = controller.snapshot()?;
+    pub async fn new(
+        controller: ControllerPtr,
+        options: &PluginsOptions,
+    ) -> Result<Self, FlameError> {
+        let snapshot = controller.snapshot().await?;
         let plugins = PluginManager::setup(&snapshot.clone(), options)?;
 
         Ok(Context {

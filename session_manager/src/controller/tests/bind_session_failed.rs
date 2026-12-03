@@ -41,7 +41,7 @@ async fn records_failure_event_and_moves_executor_to_unbinding() {
     assert_eq!(executor.ssn_id, None);
     assert_eq!(executor.task_id, None);
 
-    let session = controller.get_session(ssn_id).unwrap();
+    let session = controller.get_session(ssn_id).await.unwrap();
     assert_eq!(session.retry_count, 1);
     assert_eq!(
         session
@@ -75,7 +75,12 @@ async fn failed_bind_after_session_close_moves_executor_to_unbinding_without_eve
         .await
         .unwrap();
     assert_eq!(
-        controller.get_session(ssn_id.clone()).unwrap().events.len(),
+        controller
+            .get_session(ssn_id.clone())
+            .await
+            .unwrap()
+            .events
+            .len(),
         1
     );
 
@@ -94,7 +99,7 @@ async fn failed_bind_after_session_close_moves_executor_to_unbinding_without_eve
     assert_eq!(executor.state, ExecutorState::Unbinding);
     assert_eq!(executor.ssn_id, None);
     assert_eq!(executor.task_id, None);
-    let session = controller.get_session(ssn_id.clone()).unwrap();
+    let session = controller.get_session(ssn_id.clone()).await.unwrap();
     assert_eq!(session.status.state, SessionState::Closed);
     assert!(session.events.is_empty());
 
@@ -106,7 +111,12 @@ async fn failed_bind_after_session_close_moves_executor_to_unbinding_without_eve
         controller.get_executor(executor_id).unwrap().state,
         ExecutorState::Idle
     );
-    assert!(controller.get_session(ssn_id).unwrap().events.is_empty());
+    assert!(controller
+        .get_session(ssn_id)
+        .await
+        .unwrap()
+        .events
+        .is_empty());
 }
 
 #[tokio::test]
@@ -138,7 +148,7 @@ async fn records_retry_limit_once_and_allows_count_to_exceed_limit() {
 
     fail_binding(&controller, &executor_id).await.unwrap();
 
-    let session = controller.get_session(ssn_id).unwrap();
+    let session = controller.get_session(ssn_id).await.unwrap();
     assert_eq!(session.retry_count, 3);
     assert!(session
         .events
@@ -197,7 +207,7 @@ async fn bind_success_keeps_retry_count() {
         .await
         .unwrap();
 
-    let session = controller.get_session(ssn_id).unwrap();
+    let session = controller.get_session(ssn_id).await.unwrap();
     assert_eq!(session.retry_count, 1);
     assert_eq!(
         controller.get_executor(executor_id).unwrap().state,

@@ -67,7 +67,7 @@ impl Controller {
                 < candidates.paging.total().unwrap_or(0);
             let previous_removed = removed;
             for observed in candidates {
-                let expected = match self.storage.get_session_ptr(observed.id.clone()) {
+                let expected = match self.storage.get_session_ptr(observed.id.clone()).await {
                     Ok(expected) => expected,
                     Err(FlameError::NotFound(_)) => continue,
                     Err(error) => return Err(error),

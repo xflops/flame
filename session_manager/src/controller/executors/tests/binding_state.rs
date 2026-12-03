@@ -81,13 +81,15 @@ async fn test_failed_bind_session_completed_transitions_to_unbinding() {
         .await;
 
     assert!(result.is_ok());
-    let exe = lock_ptr!(exe_ptr).unwrap();
-    assert_eq!(exe.state, ExecutorState::Unbinding);
-    assert_eq!(exe.application, application);
-    assert_eq!(exe.ssn_id, None);
-    assert_eq!(exe.task_id, None);
+    {
+        let exe = lock_ptr!(exe_ptr).unwrap();
+        assert_eq!(exe.state, ExecutorState::Unbinding);
+        assert_eq!(exe.application, application);
+        assert_eq!(exe.ssn_id, None);
+        assert_eq!(exe.task_id, None);
+    }
 
-    let session = storage.get_session(ssn_id).unwrap();
+    let session = storage.get_session(ssn_id).await.unwrap();
     assert_eq!(session.retry_count, 1);
     assert_eq!(
         session

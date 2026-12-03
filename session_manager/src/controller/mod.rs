@@ -171,15 +171,15 @@ pub fn new_ptr(storage: StoragePtr) -> ControllerPtr {
 }
 
 impl Controller {
-    fn remove_session_notifier(&self, expected: &SessionPtr) -> Result<(), FlameError> {
+    async fn remove_session_notifier(&self, expected: &SessionPtr) -> Result<(), FlameError> {
         let id = { lock_ptr!(expected)?.id.clone() };
-        self.notifier
-            .tasks
-            .remove_if(&id, || match self.storage.get_session_ptr(id.clone()) {
-                Ok(current) => Ok(Arc::ptr_eq(&current, expected)),
-                Err(FlameError::NotFound(_)) => Ok(true),
-                Err(error) => Err(error),
+        self.storage
+            .with_session_ptr(&id, |current| {
+                self.notifier.tasks.remove_if(&id, || {
+                    Ok(current.is_none_or(|current| Arc::ptr_eq(current, expected)))
+                })
             })
+            .await
     }
 
     const MAX_EXECUTOR_ATTRIBUTES: usize = 1_024;
@@ -517,11 +517,11 @@ impl Controller {
 
     pub async fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
         trace_fn!("Controller::close_session");
-        let expected = self.storage.get_session_ptr(id.clone())?;
+        let expected = self.storage.get_session_ptr(id.clone()).await?;
         let session = self.storage.close_session(id.clone()).await?;
         // Dropping the session's broadcast sender lets subscribers drain queued
         // task updates, then receive RecvError::Closed.
-        self.remove_session_notifier(&expected)?;
+        self.remove_session_notifier(&expected).await?;
         Ok(session)
     }
 
@@ -543,8 +543,8 @@ impl Controller {
                 "Session <{id}> cannot be signalled with {signal:?}"
             ))
         )?;
-        let expected = self.storage.get_session_ptr(id.clone())?;
-        let current = self.storage.get_session(id.clone())?;
+        let expected = self.storage.get_session_ptr(id.clone()).await?;
+        let current = self.storage.get_session(id.clone()).await?;
         ensure!(
             current.is_open(),
             FlameError::InvalidState(format!("Session <{id}> is not open"))
@@ -555,7 +555,7 @@ impl Controller {
             .await?;
 
         // Wake the executors waiting for tasks so they notice the session left `Open`.
-        self.remove_session_notifier(&expected)?;
+        self.remove_session_notifier(&expected).await?;
         Ok(session)
     }
 
@@ -565,7 +565,7 @@ impl Controller {
     pub async fn suspend_session(&self, id: SessionID) -> Result<(), FlameError> {
         trace_fn!("Controller::suspend_session");
 
-        let current = self.storage.get_session(id.clone())?;
+        let current = self.storage.get_session(id.clone()).await?;
         if !current.is_suspending() {
             return Ok(());
         }
@@ -588,7 +588,7 @@ impl Controller {
     /// Reopens a suspended session; the scheduler assigns executors again.
     pub async fn resume_session(&self, id: SessionID) -> Result<Session, FlameError> {
         trace_fn!("Controller::resume_session");
-        let current = self.storage.get_session(id.clone())?;
+        let current = self.storage.get_session(id.clone()).await?;
         let session = match current.status.state {
             // Already open: nothing to resume.
             SessionState::Open => return Ok(current),
@@ -606,12 +606,12 @@ impl Controller {
         Ok(session)
     }
 
-    pub fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
-        self.storage.get_session(id)
+    pub async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
+        self.storage.get_session(id).await
     }
 
-    pub fn is_session_open(&self, id: &SessionID) -> Result<bool, FlameError> {
-        let session = self.storage.get_session_ptr(id.clone())?;
+    pub async fn is_session_open(&self, id: &SessionID) -> Result<bool, FlameError> {
+        let session = self.storage.get_session_ptr(id.clone()).await?;
         let is_open = !lock_ptr!(session)?.is_closed();
         Ok(is_open)
     }
@@ -626,7 +626,7 @@ impl Controller {
             }
             session.id.clone()
         };
-        let current = match self.storage.get_session_ptr(id.clone()) {
+        let current = match self.storage.get_session_ptr(id.clone()).await {
             Ok(current) => current,
             Err(FlameError::NotFound(_)) => return Ok(false),
             Err(error) => return Err(error),
@@ -639,7 +639,7 @@ impl Controller {
     }
 
     pub async fn delete_session(&self, id: SessionID) -> Result<Session, FlameError> {
-        let expected = self.storage.get_session_ptr(id.clone())?;
+        let expected = self.storage.get_session_ptr(id.clone()).await?;
         ensure!(
             lock_ptr!(expected)?.is_closed(),
             FlameError::InvalidState(format!("session <{id}> is not closed"))
@@ -672,11 +672,11 @@ impl Controller {
         Ok(task)
     }
 
-    pub fn subscribe(&self, ssn_id: &SessionID) -> Result<TaskSubscription, FlameError> {
+    pub async fn subscribe(&self, ssn_id: &SessionID) -> Result<TaskSubscription, FlameError> {
         let subscription = self.notifier.tasks.subscribe(ssn_id)?;
         // Subscribe first: a concurrent close then either fails this check or
         // closes the channel observed by the subscriber.
-        if !self.is_session_open(ssn_id)? {
+        if !self.is_session_open(ssn_id).await? {
             return Err(FlameError::NotFound("session is closed".to_string()));
         }
         Ok(subscription)
@@ -776,8 +776,8 @@ impl Controller {
         Ok(())
     }
 
-    pub fn snapshot(&self) -> Result<SnapShotPtr, FlameError> {
-        let data = self.storage.snapshot()?;
+    pub async fn snapshot(&self) -> Result<SnapShotPtr, FlameError> {
+        let data = self.storage.snapshot().await?;
         let snapshot = Arc::new(SnapShot::new_with_session_retry_limits(
             self.storage.session_retry_limits(),
         ));
@@ -860,7 +860,7 @@ impl Controller {
             }
         };
 
-        let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()) {
+        let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()).await {
             Ok(ssn_ptr) => ssn_ptr,
             Err(FlameError::NotFound(_)) => return Ok(None),
             Err(e) => return Err(e),
@@ -880,7 +880,7 @@ impl Controller {
         let exe_ptr = self.clone_executor_ptr(id.clone())?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
 
-        let ssn_ptr = self.storage.get_session_ptr(ssn_id)?;
+        let ssn_ptr = self.storage.get_session_ptr(ssn_id).await?;
         let open = {
             let ssn = lock_ptr!(ssn_ptr)?;
             ssn.is_open()
@@ -998,7 +998,7 @@ impl Controller {
         if let Some(task_id) = task_id {
             tracing::warn!("Re-launch the task <{}/{}>", ssn_id, task_id);
             let gid = TaskGID { ssn_id, task_id };
-            return match self.storage.get_task_ptr(gid.clone()) {
+            return match self.storage.get_task_ptr(gid.clone()).await {
                 Ok(task) => {
                     let task = { lock_ptr!(task)?.clone() };
                     Ok(Some(task))
@@ -1014,7 +1014,7 @@ impl Controller {
         }
 
         tracing::debug!("Launching task for session <{:?}>", ssn_id);
-        let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()) {
+        let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()).await {
             Ok(ssn_ptr) => ssn_ptr,
             Err(FlameError::NotFound(msg)) => {
                 tracing::warn!(
@@ -1127,7 +1127,7 @@ impl Controller {
             ssn_id: ssn_id.clone(),
             task_id,
         };
-        let task = match self.storage.get_task_ptr(gid.clone()) {
+        let task = match self.storage.get_task_ptr(gid.clone()).await {
             Ok(task) => Some(task),
             Err(FlameError::NotFound(_)) => None,
             Err(error) => return Err(error),
@@ -1160,7 +1160,7 @@ impl Controller {
             self.update_executor_attributes(&id, attributes)?;
         }
         if let Some(task) = task {
-            let ssn_ptr = self.storage.get_session_ptr(ssn_id.clone())?;
+            let ssn_ptr = self.storage.get_session_ptr(ssn_id.clone()).await?;
             let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
             state.complete_task(ssn_ptr, task, task_result).await?;
         }
@@ -1303,16 +1303,20 @@ impl Controller {
         // Crash recovery is terminal in v1: after the node confirms targeted
         // service destruction, fail the interrupted task instead of retrying it.
         if let (Some(task_id), Some(ssn_id)) = (executor.task_id, executor.ssn_id.as_ref()) {
-            let task = match self.storage.get_task_ptr(TaskGID {
-                ssn_id: ssn_id.clone(),
-                task_id,
-            }) {
+            let task = match self
+                .storage
+                .get_task_ptr(TaskGID {
+                    ssn_id: ssn_id.clone(),
+                    task_id,
+                })
+                .await
+            {
                 Ok(task) => Some(task),
                 Err(FlameError::NotFound(_)) => None,
                 Err(error) => return Err(error),
             };
             if let Some(task) = task {
-                let ssn_ptr = self.storage.get_session_ptr(ssn_id.clone())?;
+                let ssn_ptr = self.storage.get_session_ptr(ssn_id.clone()).await?;
                 self.storage
                     .update_task_state(
                         ssn_ptr,

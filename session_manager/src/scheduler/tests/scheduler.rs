@@ -54,7 +54,7 @@ fn test_allocate_executors() -> Result<(), FlameError> {
     }
 
     for i in 0..10 {
-        let snapshot = controller.snapshot()?;
+        let snapshot = tokio_test::block_on(controller.snapshot())?;
         let options = PluginsOptions::default();
         let plugins = PluginManager::setup(&snapshot.clone(), &options)?;
 
@@ -127,7 +127,7 @@ fn test_allocate_respects_max_executors() -> Result<(), FlameError> {
         },
         ..Default::default()
     };
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
     tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
 
     let executors = tokio_test::block_on(controller.list_executors(None))?;
@@ -153,7 +153,7 @@ fn test_scheduler_cycle_reuses_plugin_manager_across_actions() -> Result<(), Fla
     )?;
 
     let options = PluginsOptions::default();
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
     let plugins_ptr = Arc::as_ptr(&ctx.plugins);
     for action in ctx.actions.clone() {
         tokio_test::block_on(action.execute(&mut ctx))?;
@@ -230,7 +230,7 @@ fn test_dispatch_preserves_das_affinity_across_scheduler_cycles() -> Result<(), 
                 affinity: [Bytes::from(format!("key-{index}"))].into_iter().collect(),
             }),
         ))?;
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
 
         let executor = controller.get_executor(executor_ids[index].clone())?;
@@ -319,7 +319,8 @@ fn test_dispatch_two_gangs_with_supply_for_one() -> Result<(), FlameError> {
         tokio_test::block_on(controller.register_executor(&executor))?;
     }
 
-    let mut ctx = Context::new(controller.clone(), &PluginsOptions::default())?;
+    let mut ctx =
+        tokio_test::block_on(Context::new(controller.clone(), &PluginsOptions::default()))?;
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
 
     let bound = |id: &String| {
@@ -369,7 +370,7 @@ fn test_statement_discard_restores_plugins_and_snapshot() -> Result<(), FlameErr
         executor_ids.push(executor.id);
     }
 
-    let ctx = Context::new(controller.clone(), &PluginsOptions::default())?;
+    let ctx = tokio_test::block_on(Context::new(controller.clone(), &PluginsOptions::default()))?;
     let info = ctx
         .snapshot
         .find_sessions(crate::model::READY_SESSION)?
@@ -508,7 +509,7 @@ fn test_drf_rebalances_a_session_holding_the_whole_cluster() -> Result<(), Flame
         ..Default::default()
     };
     let cycle = |controller: &ControllerPtr| -> Result<(), FlameError> {
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         for action in ctx.actions.clone() {
             tokio_test::block_on(action.execute(&mut ctx))?;
         }
@@ -693,7 +694,7 @@ fn test_allocation_without_drf_stops_at_node_capacity() -> Result<(), FlameError
             tokio_test::block_on(env.controller.create_task(session_id.clone(), None, None))?;
         }
         for cycle in 0..5 {
-            let mut context = Context::new(env.controller.clone(), &options)?;
+            let mut context = tokio_test::block_on(Context::new(env.controller.clone(), &options))?;
             tokio_test::block_on(DispatchAction::new_ptr().execute(&mut context))?;
             tokio_test::block_on(AllocateAction::new_ptr().execute(&mut context))?;
             let executors = tokio_test::block_on(env.controller.list_executors(None))?;
@@ -721,7 +722,8 @@ fn test_drf_gpu_allocation_stops_at_task_demand_while_binding() -> Result<(), Fl
         ..Default::default()
     };
     {
-        let session = controller.storage().get_session_ptr(session_id.clone())?;
+        let session =
+            tokio_test::block_on(controller.storage().get_session_ptr(session_id.clone()))?;
         stdng::lock_ptr!(session)?.resreq = Some(request.clone());
     }
     for name in ["node_1", "node_2"] {
@@ -734,12 +736,14 @@ fn test_drf_gpu_allocation_stops_at_task_demand_while_binding() -> Result<(), Fl
     // First reproduce one pending task with no configured instance cap,
     // then ensure additional task demand still grows the executor pool.
     for demand in [1, 3] {
-        let existing_tasks = controller.get_session(session_id.clone())?.tasks.len();
+        let existing_tasks = tokio_test::block_on(controller.get_session(session_id.clone()))?
+            .tasks
+            .len();
         for _ in existing_tasks..demand {
             tokio_test::block_on(controller.create_task(session_id.clone(), None, None))?;
         }
         for cycle in 0..20 {
-            let mut ctx = Context::new(controller.clone(), &options)?;
+            let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
             tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
             tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
             let executors = tokio_test::block_on(controller.list_executors(None))?;
@@ -789,7 +793,7 @@ fn test_dispatch_session_limit_allows_multiple_instances() -> Result<(), FlameEr
         tokio_test::block_on(controller.create_task(session_id.clone(), None, None))?;
     }
     for _ in 0..2 {
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
         tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
         let executors = tokio_test::block_on(controller.list_executors(None))?;
@@ -818,7 +822,7 @@ fn test_allocate_session_limit_counts_inflight_executor() -> Result<(), FlameErr
     let controller = &env.controller;
     tokio_test::block_on(controller.create_task(session_id.clone(), None, None))?;
     for cycle in 0..3 {
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
         tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
         let executors = tokio_test::block_on(controller.list_executors(None))?;
@@ -856,7 +860,7 @@ fn test_dispatch_zero_session_limit_keeps_retained_executor_idle() -> Result<(),
         tokio_test::block_on(controller.create_executor("node_1".to_string(), session_id.clone()))?;
     tokio_test::block_on(controller.register_executor(&executor))?;
     tokio_test::block_on(controller.create_task(session_id, None, None))?;
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
     tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
     let executors = tokio_test::block_on(controller.list_executors(None))?;
@@ -870,7 +874,7 @@ fn test_dispatch_zero_session_limit_keeps_retained_executor_idle() -> Result<(),
 fn test_allocate_zero_application_limit_creates_no_executor() -> Result<(), FlameError> {
     let (env, session_id, options) = instance_limit_env(0, None)?;
     tokio_test::block_on(env.controller.create_task(session_id, None, None))?;
-    let mut ctx = Context::new(env.controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(env.controller.clone(), &options))?;
     tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
     assert!(tokio_test::block_on(env.controller.list_executors(None))?.is_empty());
     Ok(())
@@ -910,7 +914,7 @@ fn test_scheduler_skips_not_ready_session() -> Result<(), FlameError> {
     tokio_test::block_on(controller.create_task(ssn_id.clone(), None, None))?;
 
     {
-        let ssn_ptr = controller.storage().get_session_ptr(ssn_id.clone())?;
+        let ssn_ptr = tokio_test::block_on(controller.storage().get_session_ptr(ssn_id.clone()))?;
         let mut ssn = stdng::lock_ptr!(ssn_ptr)?;
         ssn.retry_count = 1;
     }
@@ -920,7 +924,7 @@ fn test_scheduler_skips_not_ready_session() -> Result<(), FlameError> {
     tokio_test::block_on(controller.register_executor(&executor))?;
 
     let options = PluginsOptions::default();
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
 
     let dispatch = DispatchAction::new_ptr();
     tokio_test::block_on(dispatch.execute(&mut ctx))?;

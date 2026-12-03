@@ -56,8 +56,8 @@ fn attr(id: &str) -> SessionAttributes {
 }
 
 /// Pop the next pending task the way `Controller::wait_for_task` does.
-fn pop(storage: &Storage, id: &str) -> crate::apis::TaskPtr {
-    let ssn = storage.get_session_ptr(id.to_string()).unwrap();
+async fn pop(storage: &Storage, id: &str) -> crate::apis::TaskPtr {
+    let ssn = storage.get_session_ptr(id.to_string()).await.unwrap();
     let mut ssn = lock_ptr!(ssn).unwrap();
     ssn.pop_pending_task().unwrap()
 }
@@ -105,7 +105,10 @@ async fn update_session_state_sets_the_state_until_the_session_closes() {
         ] {
             let ssn = set(&storage, "s", state).await.unwrap();
             assert_eq!(ssn.status.state, state, "{url}");
-            assert_eq!(storage.get_session("s".into()).unwrap().status.state, state);
+            assert_eq!(
+                storage.get_session("s".into()).await.unwrap().status.state,
+                state
+            );
             let persisted = storage.engine.get_session("s".into()).await.unwrap();
             assert_eq!(persisted.status.state, state, "{url}");
         }
@@ -133,7 +136,7 @@ async fn update_session_state_sets_the_state_until_the_session_closes() {
             assert_invalid_state(engine.update_session_state("s".into(), state).await);
         }
         assert!(
-            storage.get_session("s".into()).unwrap().is_closed(),
+            storage.get_session("s".into()).await.unwrap().is_closed(),
             "{url}"
         );
         assert!(
@@ -154,7 +157,7 @@ async fn a_failed_persist_reverts_the_cached_state() {
     let staging = dir.path().join("sessions/s/metadata.tmp");
     std::fs::create_dir(&staging).unwrap();
     assert!(suspend(&storage, "s").await.is_err());
-    assert!(storage.get_session("s".into()).unwrap().is_open());
+    assert!(storage.get_session("s".into()).await.unwrap().is_open());
     assert!(storage
         .engine
         .get_session("s".into())
@@ -195,9 +198,9 @@ async fn suspend_with_a_running_task_lets_it_finish() {
         storage.create_session(attr("s")).await.unwrap();
         storage.create_task("s".into(), None, None).await.unwrap();
         storage.create_task("s".into(), None, None).await.unwrap();
-        let ssn_ptr = storage.get_session_ptr("s".into()).unwrap();
+        let ssn_ptr = storage.get_session_ptr("s".into()).await.unwrap();
 
-        let task_ptr = pop(&storage, "s");
+        let task_ptr = pop(&storage, "s").await;
         storage
             .update_task_state(ssn_ptr.clone(), task_ptr, TaskState::Running, None)
             .await
@@ -214,6 +217,7 @@ async fn suspend_with_a_running_task_lets_it_finish() {
                         ssn_id: "s".to_string(),
                         task_id: 1,
                     })
+                    .await
                     .unwrap(),
                 TaskResult {
                     state: TaskState::Succeed,
@@ -229,7 +233,12 @@ async fn suspend_with_a_running_task_lets_it_finish() {
             "{url}"
         );
         assert_eq!(
-            storage.get_session("s".into()).unwrap().task_counts.succeed,
+            storage
+                .get_session("s".into())
+                .await
+                .unwrap()
+                .task_counts
+                .succeed,
             1,
             "{url}"
         );
@@ -261,7 +270,7 @@ async fn create_task_is_accepted_until_the_session_closes() {
 
         // They run after the resume.
         resume(&storage, "s").await.unwrap();
-        pop(&storage, "s");
+        pop(&storage, "s").await;
 
         // Closed rejects and writes nothing.
         storage.close_session("s".into()).await.unwrap();
@@ -295,9 +304,10 @@ async fn scheduler_snapshot_leaves_out_suspended_sessions_only() {
     suspend(&storage, "suspended").await.unwrap();
     complete(&storage, "suspended").await.unwrap();
 
-    let ids = |storage: &Storage| {
+    async fn ids(storage: &Storage) -> Vec<String> {
         let mut ids = storage
             .snapshot()
+            .await
             .unwrap()
             .sessions
             .into_iter()
@@ -305,12 +315,12 @@ async fn scheduler_snapshot_leaves_out_suspended_sessions_only() {
             .collect::<Vec<_>>();
         ids.sort();
         ids
-    };
-    assert_eq!(ids(&storage), ["open", "suspending"]);
+    }
+    assert_eq!(ids(&storage).await, ["open", "suspending"]);
     assert_eq!(storage.list_sessions(None).await.unwrap().len(), 3);
 
     resume(&storage, "suspended").await.unwrap();
-    assert_eq!(ids(&storage), ["open", "suspended", "suspending"]);
+    assert_eq!(ids(&storage).await, ["open", "suspended", "suspending"]);
 }
 
 #[tokio::test]
@@ -323,7 +333,7 @@ async fn open_session_does_not_resurrect_or_replace_a_suspended_session() {
     complete(&storage, "s").await.unwrap();
     assert_invalid_state(storage.open_session("s".into(), Some(spec)).await);
     assert_invalid_state(storage.open_session("s".into(), None).await);
-    let ssn = storage.get_session("s".into()).unwrap();
+    let ssn = storage.get_session("s".into()).await.unwrap();
     assert!(ssn.is_suspended());
 }
 
@@ -399,7 +409,7 @@ async fn restart_keeps_suspending_and_suspended_sessions() {
         let restarted = test_storage(url).await;
         restarted.load_data().await.unwrap();
 
-        let ssn = restarted.get_session("suspending".into()).unwrap();
+        let ssn = restarted.get_session("suspending".into()).await.unwrap();
         // The scheduler completes it once no executor serves the session.
         assert!(ssn.is_suspending(), "{url}");
         assert_eq!(
@@ -418,7 +428,7 @@ async fn restart_keeps_suspending_and_suspended_sessions() {
             .unwrap();
         assert!(persisted.is_suspending(), "{url}");
 
-        let ssn = restarted.get_session("suspended".into()).unwrap();
+        let ssn = restarted.get_session("suspended".into()).await.unwrap();
         assert!(ssn.is_suspended(), "{url}");
         // Its pending task survives the restart.
         assert_eq!(
@@ -436,9 +446,14 @@ async fn restart_keeps_suspending_and_suspended_sessions() {
         // A second restart is stable and nothing is evicted.
         let again = test_storage(url).await;
         again.load_data().await.unwrap();
-        assert!(again.get_session("suspended".into()).unwrap().is_open());
+        assert!(again
+            .get_session("suspended".into())
+            .await
+            .unwrap()
+            .is_open());
         assert!(again
             .get_session("suspending".into())
+            .await
             .unwrap()
             .is_suspending());
     }

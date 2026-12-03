@@ -516,7 +516,7 @@ async fn warmup_without_pending_tasks_works_with_each_demand_policy() {
             options.limits.session.max_executors = cluster_ceiling;
             let expected = cluster_ceiling.unwrap_or(3) as usize;
             for cycle in 0..8 {
-                let mut context = Context::new(controller.clone(), &options).unwrap();
+                let mut context = Context::new(controller.clone(), &options).await.unwrap();
                 DispatchAction::new_ptr()
                     .execute(&mut context)
                     .await
@@ -544,6 +544,7 @@ async fn warmup_without_pending_tasks_works_with_each_demand_policy() {
                     && executor.ssn_id.as_ref() == Some(&session.id)));
             assert!(controller
                 .get_session(session.id.clone())
+                .await
                 .unwrap()
                 .tasks
                 .is_empty());

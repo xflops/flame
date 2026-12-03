@@ -261,7 +261,9 @@ async fn load_data_restores_pending_task_affinity() -> Result<(), FlameError> {
 
     let recovered = crate::storage::new_ptr(&ctx).await?;
     recovered.load_data().await?;
-    let session = recovered.get_session_ptr("affinity-session".to_string())?;
+    let session = recovered
+        .get_session_ptr("affinity-session".to_string())
+        .await?;
     let session = lock_ptr!(session)?;
     let pending = session
         .tasks_index

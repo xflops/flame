@@ -46,7 +46,7 @@ async fn session(storage: &Storage) -> SessionPtr {
         })
         .await
         .unwrap();
-    storage.get_session_ptr("s".into()).unwrap()
+    storage.get_session_ptr("s".into()).await.unwrap()
 }
 
 #[tokio::test]
@@ -60,7 +60,7 @@ async fn persistent_terminal_eviction_preserves_results_and_counts_once() {
                 .create_task("s".into(), Some(Bytes::from_static(b"input")), None)
                 .await
                 .unwrap();
-            let task = storage.get_task_ptr(created.gid()).unwrap();
+            let task = storage.get_task_ptr(created.gid()).await.unwrap();
             if state == TaskState::Cancelled {
                 storage
                     .update_task_state(ssn.clone(), task.clone(), state, None)
@@ -80,7 +80,7 @@ async fn persistent_terminal_eviction_preserves_results_and_counts_once() {
                     .await
                     .unwrap();
             }
-            assert!(storage.get_task_ptr(created.gid()).is_err());
+            assert!(storage.get_task_ptr(created.gid()).await.is_err());
             let history = storage.get_task("s".into(), created.id).await.unwrap();
             assert_eq!(history.state, state);
             assert_eq!(history.input, created.input);
@@ -145,7 +145,7 @@ async fn executor_cleanup_does_not_retry_evicted_tasks() {
             .await
             .unwrap();
         let created = storage.create_task("s".into(), None, None).await.unwrap();
-        let task = storage.get_task_ptr(created.gid()).unwrap();
+        let task = storage.get_task_ptr(created.gid()).await.unwrap();
         storage
             .update_task_result(
                 ssn,
@@ -203,7 +203,7 @@ async fn close_reconciles_terminal_commit_before_cache_publication() {
         storage
             .update_task_state(
                 ssn.clone(),
-                storage.get_task_ptr(completed.gid()).unwrap(),
+                storage.get_task_ptr(completed.gid()).await.unwrap(),
                 TaskState::Running,
                 None,
             )
@@ -239,7 +239,7 @@ async fn close_reconciles_terminal_commit_before_cache_publication() {
             Err(FlameError::InvalidState(_))
         ));
         assert_eq!(
-            storage.get_session("s".into()).unwrap().task_counts,
+            storage.get_session("s".into()).await.unwrap().task_counts,
             closed.task_counts
         );
         assert_eq!(
@@ -264,7 +264,7 @@ async fn recovery_keeps_only_active_tasks_and_rebuilds_counts() {
             storage
                 .update_task_result(
                     ssn.clone(),
-                    storage.get_task_ptr(task.gid()).unwrap(),
+                    storage.get_task_ptr(task.gid()).await.unwrap(),
                     TaskResult {
                         state: TaskState::Succeed,
                         output: Some(Bytes::from(vec![1; 4096])),
@@ -278,7 +278,7 @@ async fn recovery_keeps_only_active_tasks_and_rebuilds_counts() {
         storage
             .update_task_state(
                 ssn,
-                storage.get_task_ptr(running.gid()).unwrap(),
+                storage.get_task_ptr(running.gid()).await.unwrap(),
                 TaskState::Running,
                 None,
             )
@@ -286,11 +286,11 @@ async fn recovery_keeps_only_active_tasks_and_rebuilds_counts() {
             .unwrap();
         storage.create_task("s".into(), None, None).await.unwrap();
         let recovered = Storage {
-            sessions: stdng::new_ptr(HashMap::new()),
+            sessions: stdng::async_ptr(HashMap::new()),
             ..storage.clone()
         };
         recovered.load_data().await.unwrap();
-        let restored = recovered.get_session("s".into()).unwrap();
+        let restored = recovered.get_session("s".into()).await.unwrap();
         assert_eq!(restored.tasks.len(), 2);
         assert_eq!(
             restored.task_counts,
@@ -319,7 +319,10 @@ async fn recovery_keeps_only_active_tasks_and_rebuilds_counts() {
                 .len(),
             4096
         );
-        assert_eq!(recovered.get_session("s".into()).unwrap().tasks.len(), 2);
+        assert_eq!(
+            recovered.get_session("s".into()).await.unwrap().tasks.len(),
+            2
+        );
     }
 }
 
@@ -377,7 +380,7 @@ async fn none_listing_keeps_dequeued_tasks_and_counts() {
         TaskState::Succeed
     );
     assert!(matches!(
-        storage.get_task_ptr(created.gid()),
+        storage.get_task_ptr(created.gid()).await,
         Err(FlameError::NotFound(_))
     ));
     let remaining = storage
@@ -393,7 +396,12 @@ async fn none_listing_keeps_dequeued_tasks_and_counts() {
         .iter()
         .any(|task| task.state == TaskState::Succeed));
     assert_eq!(
-        storage.get_session("s".into()).unwrap().task_counts.succeed,
+        storage
+            .get_session("s".into())
+            .await
+            .unwrap()
+            .task_counts
+            .succeed,
         1
     );
     // The other task is dequeued but remains logically Pending and must be
@@ -450,7 +458,7 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
         let mut storage = storage(&url).await;
         let ssn = session(&storage).await;
         let created = storage.create_task("s".into(), None, None).await.unwrap();
-        let task = storage.get_task_ptr(created.gid()).unwrap();
+        let task = storage.get_task_ptr(created.gid()).await.unwrap();
         let probe = Arc::new(TerminalEventProbe {
             events: MemoryEventManager::new(),
             task: parking_lot::Mutex::new(Arc::downgrade(&task)),
@@ -478,7 +486,7 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
                 .load(std::sync::atomic::Ordering::SeqCst)
                 >= 3
         );
-        assert!(storage.get_task_ptr(created.gid()).is_err());
+        assert!(storage.get_task_ptr(created.gid()).await.is_err());
         let terminal = storage.get_task("s".into(), created.id).await.unwrap();
         assert_eq!(
             terminal.events.last().unwrap().message.as_deref(),
@@ -496,7 +504,7 @@ async fn none_history_survives_closed_handoff_until_explicit_deletion() {
     storage
         .update_task_result(
             ssn,
-            storage.get_task_ptr(created.gid()).unwrap(),
+            storage.get_task_ptr(created.gid()).await.unwrap(),
             TaskResult {
                 state: TaskState::Succeed,
                 output: Some(Bytes::from_static(b"memory result")),
@@ -506,7 +514,7 @@ async fn none_history_survives_closed_handoff_until_explicit_deletion() {
         .await
         .unwrap();
     storage.close_session("s".into()).await.unwrap();
-    assert!(storage.get_session_ptr("s".into()).is_ok());
+    assert!(storage.get_session_ptr("s".into()).await.is_ok());
     assert_eq!(
         storage
             .get_task("s".into(), created.id)
@@ -525,7 +533,7 @@ async fn none_history_survives_closed_handoff_until_explicit_deletion() {
         1
     );
     storage
-        .delete_session(&storage.get_session_ptr("s".into()).unwrap())
+        .delete_session(&storage.get_session_ptr("s".into()).await.unwrap())
         .await
         .unwrap();
     assert!(matches!(
@@ -540,7 +548,7 @@ async fn none_retains_history_after_cache_eviction_and_skips_duplicate_updates()
     let ssn = session(&storage).await;
     for state in [TaskState::Succeed, TaskState::Failed, TaskState::Cancelled] {
         let created = storage.create_task("s".into(), None, None).await.unwrap();
-        let task = storage.get_task_ptr(created.gid()).unwrap();
+        let task = storage.get_task_ptr(created.gid()).await.unwrap();
         if state == TaskState::Cancelled {
             storage
                 .update_task_state(ssn.clone(), task.clone(), state, None)
@@ -569,7 +577,7 @@ async fn none_retains_history_after_cache_eviction_and_skips_duplicate_updates()
             );
         }
         assert!(matches!(
-            storage.get_task_ptr(created.gid()),
+            storage.get_task_ptr(created.gid()).await,
             Err(FlameError::NotFound(_))
         ));
         assert!(storage
@@ -593,7 +601,7 @@ async fn none_retains_history_after_cache_eviction_and_skips_duplicate_updates()
         assert_eq!(after.version, completed.version);
         assert_eq!(after.output, completed.output);
     }
-    let cached = storage.get_session("s".into()).unwrap();
+    let cached = storage.get_session("s".into()).await.unwrap();
     assert!(cached.tasks.is_empty());
     assert!(cached.tasks_index.values().all(|index| index.is_empty()));
     assert_eq!(

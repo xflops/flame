@@ -269,7 +269,7 @@ async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_cap
     storage.max_sessions = Some(1);
     storage.create_session(attributes("old")).await.unwrap();
     storage.create_task("old".into(), None, None).await.unwrap();
-    let live = storage.get_session_ptr("old".into()).unwrap();
+    let live = storage.get_session_ptr("old".into()).await.unwrap();
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
         close_error: true,
@@ -279,13 +279,13 @@ async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_cap
         delete_gate: None,
     });
     assert!(storage.close_session("old".into()).await.is_err());
-    let closed = storage.get_session("old".into()).unwrap();
+    let closed = storage.get_session("old".into()).await.unwrap();
     assert!(closed.is_closed());
     assert_eq!(closed.task_counts.cancelled, 1);
     assert!(lock_ptr!(live).unwrap().is_closed());
-    assert!(storage.get_session_ptr("old".into()).is_ok());
+    assert!(storage.get_session_ptr("old".into()).await.is_ok());
     {
-        let directory = lock_ptr!(storage.sessions).unwrap();
+        let directory = storage.sessions.lock().await;
         assert_eq!(directory.len(), 1);
     }
     storage.create_session(attributes("new")).await.unwrap();
@@ -300,6 +300,7 @@ async fn resume_is_not_visible_to_launch_observers_before_commit() {
         .update_session_state("paused".into(), SessionState::Suspended)
         .await
         .unwrap();
+    let retained = storage.get_session_ptr("paused".into()).await.unwrap();
     let gate = Arc::new(Gate::default());
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
@@ -319,12 +320,26 @@ async fn resume_is_not_visible_to_launch_observers_before_commit() {
         })
     };
     gate.started.notified().await;
-    assert!(storage.get_session("paused".into()).unwrap().is_suspended());
-    assert!(storage.list_sessions(None).await.unwrap()[0].is_suspended());
-    assert!(storage.snapshot().unwrap().sessions.is_empty());
+    // The cached resource remains restrictive while the async directory guard
+    // serializes lookups with the pending resume commit.
+    assert!(lock_ptr!(retained).unwrap().is_suspended());
+    assert!(storage.sessions.try_lock().is_err());
+    let mut observed = std::pin::pin!(storage.get_session("paused".into()));
+    std::future::poll_fn(|context| {
+        assert!(std::future::Future::poll(observed.as_mut(), context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
     gate.release.notify_one();
     assert!(resuming.await.unwrap().is_err());
-    assert!(storage.get_session("paused".into()).unwrap().is_suspended());
+    assert!(observed.await.unwrap().is_suspended());
+    assert!(storage.list_sessions(None).await.unwrap()[0].is_suspended());
+    assert!(storage.snapshot().await.unwrap().sessions.is_empty());
+    assert!(storage
+        .get_session("paused".into())
+        .await
+        .unwrap()
+        .is_suspended());
     storage
         .create_session(attributes("admitted"))
         .await
@@ -346,11 +361,11 @@ async fn closed_details_keep_deletion_and_recreation_outside_the_counter_merge()
         .await
         .unwrap();
     storage.close_session("same".into()).await.unwrap();
-    let detailed = storage.get_session("same".into()).unwrap();
+    let detailed = storage.get_session("same".into()).await.unwrap();
     assert_eq!(detailed.common_data, Some(Bytes::from_static(b"old")));
     assert_eq!(detailed.task_counts.cancelled, 1);
     storage
-        .delete_session(&storage.get_session_ptr("same".into()).unwrap())
+        .delete_session(&storage.get_session_ptr("same".into()).await.unwrap())
         .await
         .unwrap();
     storage
@@ -360,7 +375,7 @@ async fn closed_details_keep_deletion_and_recreation_outside_the_counter_merge()
         })
         .await
         .unwrap();
-    let current = storage.get_session("same".into()).unwrap();
+    let current = storage.get_session("same".into()).await.unwrap();
     assert!(current.is_open());
     assert_eq!(current.task_counts.cancelled, 0);
     assert_eq!(current.common_data, Some(Bytes::from_static(b"new")));
@@ -376,7 +391,8 @@ fn exact_owner_filters_deduplicate_ids_without_locking_unrelated_history() {
         )
         .unwrap();
     }
-    let unrelated_session = storage.get_session_ptr("unrelated".into()).unwrap();
+    let unrelated_session =
+        tokio_test::block_on(storage.get_session_ptr("unrelated".into())).unwrap();
     let unrelated_application = lock_ptr!(storage.applications).unwrap()["unrelated"].clone();
     std::thread::scope(|scope| {
         let (send, receive) = std::sync::mpsc::channel();
@@ -410,14 +426,14 @@ fn exact_owner_filters_deduplicate_ids_without_locking_unrelated_history() {
     });
 }
 
-/// Admission serializes removals and creation while ordinary reads and tasks continue.
+/// The async session map serializes removal, recreation and directory readers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocked_delete_serializes_removers_and_same_id_recreation() {
     let mut storage = storage().await;
     storage.create_session(attributes("expired")).await.unwrap();
     storage.close_session("expired".into()).await.unwrap();
     storage.create_session(attributes("active")).await.unwrap();
-    let pointer = storage.get_session_ptr("expired".into()).unwrap();
+    let pointer = storage.get_session_ptr("expired".into()).await.unwrap();
     let gate = Arc::new(Gate::default());
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
@@ -434,8 +450,7 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
         tokio::spawn(async move { storage.delete_session(&pointer).await })
     };
     gate.started.notified().await;
-    let admission_locked = storage.session_admission.try_lock().is_err();
-    let directory_available = storage.sessions.try_lock().is_some();
+    let directory_locked = storage.sessions.try_lock().is_err();
     let session_available = pointer.try_lock().is_some();
     let entered = Arc::new(tokio::sync::Notify::new());
     let mut second = {
@@ -458,38 +473,43 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
     let mut progress = {
         let storage = storage.clone();
         tokio::spawn(async move {
-            assert!(storage.get_session("active".into())?.is_open());
+            assert!(storage.get_session("active".into()).await?.is_open());
             storage
                 .create_task("active".into(), Some(Bytes::from_static(b"work")), None)
                 .await?;
             Ok::<_, FlameError>(())
         })
     };
-    let progressed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut progress).await;
+    let progress_waiting =
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut progress).await;
     // Release before assertions so a regression cannot strand a waiting task.
     gate.release.notify_one();
     let removed = deleting.await.unwrap().unwrap();
     assert!(
-        admission_locked,
-        "removal did not retain admission during engine I/O"
+        directory_locked,
+        "removal did not retain the async session map during engine I/O"
     );
-    assert!(directory_available, "directory mutex crossed engine I/O");
     assert!(session_available, "session mutex crossed engine I/O");
     assert!(waiting.is_err(), "second remover bypassed admission");
     assert!(
         creation_waiting.is_err(),
         "same-ID creation bypassed admission"
     );
-    progressed
-        .expect("active-session work waited for removal admission")
-        .unwrap()
-        .unwrap();
+    assert!(
+        progress_waiting.is_err(),
+        "directory readers bypassed the pending metadata commit"
+    );
+    progress.await.unwrap().unwrap();
     assert!(second.await.unwrap().is_err());
     assert_eq!(removed.id, "expired");
     recreating.await.unwrap().unwrap();
-    let replacement = storage.get_session_ptr("expired".into()).unwrap();
+    let replacement = storage.get_session_ptr("expired".into()).await.unwrap();
     assert!(!Arc::ptr_eq(&pointer, &replacement));
-    assert!(storage.get_session("expired".into()).unwrap().is_open());
+    assert!(storage
+        .get_session("expired".into())
+        .await
+        .unwrap()
+        .is_open());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -500,7 +520,7 @@ async fn cancelled_removal_releases_admission_and_retains_cache_for_retry() {
         .await
         .unwrap();
     storage.close_session("cancelled".into()).await.unwrap();
-    let pointer = storage.get_session_ptr("cancelled".into()).unwrap();
+    let pointer = storage.get_session_ptr("cancelled".into()).await.unwrap();
     let gate = Arc::new(Gate::default());
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
@@ -519,18 +539,16 @@ async fn cancelled_removal_releases_admission_and_retains_cache_for_retry() {
     gate.started.notified().await;
     removing.abort();
     assert!(removing.await.unwrap_err().is_cancelled());
-    let admission_available = storage.session_admission.try_lock().is_ok();
-    let directory_available = storage.sessions.try_lock().is_some();
+    let directory_available = storage.sessions.try_lock().is_ok();
     let session_available = pointer.try_lock().is_some();
     gate.release.notify_one();
-    assert!(admission_available, "cancelled removal retained admission");
     assert!(
         directory_available && session_available,
         "cancelled removal retained cache locks"
     );
     assert!(Arc::ptr_eq(
         &pointer,
-        &storage.get_session_ptr("cancelled".into()).unwrap()
+        &storage.get_session_ptr("cancelled".into()).await.unwrap()
     ));
     assert!(storage
         .create_session(attributes("cancelled"))
@@ -543,7 +561,7 @@ async fn cancelled_removal_releases_admission_and_retains_cache_for_retry() {
     .await
     .expect("cancelled removal left a background operation or lock")
     .unwrap();
-    assert!(storage.get_session("cancelled".into()).is_err());
+    assert!(storage.get_session("cancelled".into()).await.is_err());
 }
 
 #[tokio::test]
@@ -551,7 +569,7 @@ async fn failed_removal_releases_locks_and_old_pointer_cannot_delete_recreation(
     let mut storage = storage().await;
     storage.create_session(attributes("retry")).await.unwrap();
     storage.close_session("retry".into()).await.unwrap();
-    let pointer = storage.get_session_ptr("retry".into()).unwrap();
+    let pointer = storage.get_session_ptr("retry".into()).await.unwrap();
     let original = storage.engine.clone();
     storage.engine = Arc::new(ControlledEngine {
         inner: original.clone(),
@@ -564,7 +582,7 @@ async fn failed_removal_releases_locks_and_old_pointer_cannot_delete_recreation(
     assert!(storage.delete_session(&pointer).await.is_err());
     assert!(Arc::ptr_eq(
         &pointer,
-        &storage.get_session_ptr("retry".into()).unwrap()
+        &storage.get_session_ptr("retry".into()).await.unwrap()
     ));
     storage.engine = original;
     storage.stale_session(&pointer).await.unwrap();
@@ -572,5 +590,5 @@ async fn failed_removal_releases_locks_and_old_pointer_cannot_delete_recreation(
     storage.close_session("retry".into()).await.unwrap();
     assert!(storage.delete_session(&pointer).await.is_err());
     assert!(storage.stale_session(&pointer).await.is_err());
-    assert!(storage.get_session("retry".into()).is_ok());
+    assert!(storage.get_session("retry".into()).await.is_ok());
 }

@@ -159,8 +159,8 @@ async fn completed_task_with_stale_executor_in(
         .unwrap();
     let task = controller.create_task(ssn_id, None, None).await.unwrap();
     controller.launch_task(executor_id.clone()).await.unwrap();
-    let session = storage.get_session_ptr(task.ssn_id.clone()).unwrap();
-    let active = storage.get_task_ptr(task.gid()).unwrap();
+    let session = storage.get_session_ptr(task.ssn_id.clone()).await.unwrap();
+    let active = storage.get_task_ptr(task.gid()).await.unwrap();
     // Simulate a result commit before executor ownership was cleared.
     storage
         .update_task_result(
@@ -175,7 +175,7 @@ async fn completed_task_with_stale_executor_in(
         .await
         .unwrap();
     assert!(matches!(
-        storage.get_task_ptr(task.gid()),
+        storage.get_task_ptr(task.gid()).await,
         Err(FlameError::NotFound(_))
     ));
     (controller, executor_id, task)
@@ -195,6 +195,7 @@ async fn bound_task_waiter(minimum: u32) -> (ControllerPtr, String) {
         let session = controller
             .storage
             .get_session_ptr("task-wait-session".into())
+            .await
             .unwrap();
         lock_ptr!(session).unwrap().min_instances = minimum;
     }

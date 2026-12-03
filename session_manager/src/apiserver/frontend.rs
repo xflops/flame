@@ -192,7 +192,11 @@ impl Frontend for Flame {
             .parse::<apis::SessionID>()
             .map_err(|_| Status::invalid_argument("invalid session id"))?;
         // Subscribe before the first snapshot so no task update is lost.
-        let mut task_updates = self.controller.subscribe(&ssn_id).map_err(Status::from)?;
+        let mut task_updates = self
+            .controller
+            .subscribe(&ssn_id)
+            .await
+            .map_err(Status::from)?;
         let (tx, rx) = mpsc::channel(128);
         let mut registered_tasks = HashSet::new();
         let task_id = first
@@ -709,6 +713,7 @@ impl Frontend for Flame {
         let ssn = self
             .controller
             .get_session(ssn_id)
+            .await
             .map(rpc::Session::from)
             .map_err(Status::from)?;
 

@@ -273,7 +273,12 @@ mod application_lifecycle {
         assert_eq!(storage.list_sessions(None).await.unwrap().len(), 1);
 
         storage
-            .delete_session(&storage.get_session_ptr("cleanup-ssn".to_string()).unwrap())
+            .delete_session(
+                &storage
+                    .get_session_ptr("cleanup-ssn".to_string())
+                    .await
+                    .unwrap(),
+            )
             .await
             .unwrap();
         storage

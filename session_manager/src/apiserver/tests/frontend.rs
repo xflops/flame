@@ -213,8 +213,8 @@ async fn none_finished_task_remains_readable_from_get_and_watch() {
         .unwrap();
     storage
         .update_task_result(
-            storage.get_session_ptr(ssn_id.clone()).unwrap(),
-            storage.get_task_ptr(task.gid()).unwrap(),
+            storage.get_session_ptr(ssn_id.clone()).await.unwrap(),
+            storage.get_task_ptr(task.gid()).await.unwrap(),
             apis::TaskResult {
                 state: apis::TaskState::Succeed,
                 output: Some(bytes::Bytes::from_static(b"retained result")),
@@ -223,7 +223,7 @@ async fn none_finished_task_remains_readable_from_get_and_watch() {
         )
         .await
         .unwrap();
-    assert!(storage.get_task_ptr(task.gid()).is_err());
+    assert!(storage.get_task_ptr(task.gid()).await.is_err());
     let history = controller.get_task(ssn_id.clone(), task.id).await.unwrap();
     assert_eq!(history.state, apis::TaskState::Succeed);
     assert_eq!(
@@ -231,7 +231,7 @@ async fn none_finished_task_remains_readable_from_get_and_watch() {
         Some(bytes::Bytes::from_static(b"retained result"))
     );
     assert!(!history.events.is_empty());
-    let session = controller.get_session(ssn_id.clone()).unwrap();
+    let session = controller.get_session(ssn_id.clone()).await.unwrap();
     assert_eq!(session.task_counts.succeed, 1);
     assert!(session.tasks.is_empty());
 
@@ -273,8 +273,8 @@ async fn late_watch_reads_evicted_terminal_result_and_events() {
             .unwrap();
         storage
             .update_task_result(
-                storage.get_session_ptr(ssn_id.clone()).unwrap(),
-                storage.get_task_ptr(task.gid()).unwrap(),
+                storage.get_session_ptr(ssn_id.clone()).await.unwrap(),
+                storage.get_task_ptr(task.gid()).await.unwrap(),
                 TaskResult {
                     state: TaskState::Failed,
                     message: Some("persisted failure".into()),
@@ -283,7 +283,7 @@ async fn late_watch_reads_evicted_terminal_result_and_events() {
             )
             .await
             .unwrap();
-        assert!(storage.get_task_ptr(task.gid()).is_err());
+        assert!(storage.get_task_ptr(task.gid()).await.is_err());
         let (requests_tx, requests) = watch_requests(&ssn_id, task.id);
         let (tx, mut rx) = mpsc::channel(1);
         let watcher = tokio::spawn(watch_task_stream(controller, requests, tx));
@@ -348,12 +348,13 @@ async fn watch_tasks_includes_failed_task_event_message() {
         .create_task(ssn_id.clone(), None, None)
         .await
         .unwrap();
-    let ssn_ptr = storage.get_session_ptr(ssn_id.clone()).unwrap();
+    let ssn_ptr = storage.get_session_ptr(ssn_id.clone()).await.unwrap();
     let task_ptr = storage
         .get_task_ptr(TaskGID {
             ssn_id: ssn_id.clone(),
             task_id: task.id,
         })
+        .await
         .unwrap();
     storage
         .update_task_result(
@@ -1052,7 +1053,7 @@ async fn volume_requests_are_rejected_before_session_side_effects() {
         assert_eq!(error.code(), tonic::Code::Unimplemented);
         assert!(error.message().contains("volume mounts"));
         assert!(matches!(
-            controller.get_session(new_id.clone()),
+            controller.get_session(new_id.clone()).await,
             Err(common::FlameError::NotFound(_))
         ));
 
@@ -1069,10 +1070,10 @@ async fn volume_requests_are_rejected_before_session_side_effects() {
             assert_eq!(error.code(), tonic::Code::Unimplemented);
         }
         assert!(matches!(
-            controller.get_session(new_id),
+            controller.get_session(new_id).await,
             Err(common::FlameError::NotFound(_))
         ));
-        let existing = controller.get_session(existing_id).unwrap();
+        let existing = controller.get_session(existing_id).await.unwrap();
         assert!(existing.volumes.is_empty());
         assert!(existing.is_open());
     }

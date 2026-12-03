@@ -90,7 +90,7 @@ fn idle_retention_expires_after_clock_rollback() {
 async fn shuffle_trims_surplus_without_recipient_and_preserves_minimum() {
     let (controller, ids) = bound_executors(3, 1).await;
     for _ in 0..3 {
-        let mut context = shuffle_context(controller.clone());
+        let mut context = shuffle_context(controller.clone()).await;
         ShuffleAction {}.execute(&mut context).await.unwrap();
         let executors = controller.list_executors(None).await.unwrap();
         assert_eq!(executors.len(), ids.len());
@@ -115,7 +115,7 @@ async fn shuffle_trims_surplus_without_recipient_and_preserves_minimum() {
 async fn shuffle_signals_inflight_tasks_without_blocking_completion() {
     let (controller, ids) = bound_executors(3, 0).await;
     // Snapshot the idle bindings before the worker receives a new task.
-    let mut context = shuffle_context(controller.clone());
+    let mut context = shuffle_context(controller.clone()).await;
     controller
         .create_task("session".into(), None, None)
         .await
@@ -166,24 +166,26 @@ async fn shuffle_completes_a_suspend_no_executor_serves() {
         .await
         .unwrap();
 
-    let mut context = shuffle_context(controller.clone());
+    let mut context = shuffle_context(controller.clone()).await;
     ShuffleAction {}.execute(&mut context).await.unwrap();
 
     assert!(controller
         .get_session("session".into())
+        .await
         .unwrap()
         .is_suspended());
 }
 
 /// One scheduler cycle: a fresh snapshot, then the shuffle action.
 async fn cycle(controller: &crate::controller::ControllerPtr) {
-    let mut context = shuffle_context(controller.clone());
+    let mut context = shuffle_context(controller.clone()).await;
     ShuffleAction {}.execute(&mut context).await.unwrap();
 }
 
-fn state_of(controller: &crate::controller::ControllerPtr) -> SessionState {
+async fn state_of(controller: &crate::controller::ControllerPtr) -> SessionState {
     controller
         .get_session("session".into())
+        .await
         .unwrap()
         .status
         .state
@@ -213,19 +215,19 @@ async fn shuffle_completes_a_suspend_once_the_executor_unbinds() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     // Unbinding still references the session.
     controller.unbind_executor(ids[0].clone()).await.unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     controller
         .unbind_executor_completed(ids[0].clone())
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspended);
+    assert_eq!(state_of(&controller).await, SessionState::Suspended);
 }
 
 #[tokio::test]
@@ -237,7 +239,7 @@ async fn shuffle_completes_a_suspend_after_a_failed_bind() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     controller
         .bind_session_completed(
@@ -254,7 +256,7 @@ async fn shuffle_completes_a_suspend_after_a_failed_bind() {
         ExecutorState::Unbinding
     );
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspended);
+    assert_eq!(state_of(&controller).await, SessionState::Suspended);
 }
 
 #[tokio::test]
@@ -274,14 +276,14 @@ async fn shuffle_completes_a_suspend_after_the_executor_unregisters() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     controller
         .unregister_executor(ids[0].clone())
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspended);
+    assert_eq!(state_of(&controller).await, SessionState::Suspended);
 }
 
 #[tokio::test]
@@ -292,7 +294,7 @@ async fn shuffle_completes_a_suspend_after_node_loss() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     // What the node shutdown does: delete the node's executors.
     let executors = controller.list_executors(None).await.unwrap();
@@ -302,7 +304,7 @@ async fn shuffle_completes_a_suspend_after_node_loss() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspended);
+    assert_eq!(state_of(&controller).await, SessionState::Suspended);
 }
 
 #[tokio::test(start_paused = true)]
@@ -321,7 +323,7 @@ async fn shuffle_keeps_suspending_behind_a_long_task_until_it_unbinds() {
     // Far beyond the former 10 minute deadline: nothing aborts the suspend.
     tokio::time::advance(std::time::Duration::from_secs(24 * 60 * 60)).await;
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
     assert_eq!(
         controller
             .get_task("session".into(), task.id)
@@ -336,11 +338,11 @@ async fn shuffle_keeps_suspending_behind_a_long_task_until_it_unbinds() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspending);
+    assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     unbind(&controller, &ids[0]).await;
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspended);
+    assert_eq!(state_of(&controller).await, SessionState::Suspended);
 }
 
 #[tokio::test]
@@ -352,7 +354,7 @@ async fn shuffle_leaves_a_session_closed_meanwhile_closed() {
         .unwrap();
     controller.close_session("session".into()).await.unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Closed);
+    assert_eq!(state_of(&controller).await, SessionState::Closed);
 
     // Closed between the snapshot and the completion.
     let (controller, _) = bound_executors(0, 0).await;
@@ -360,10 +362,10 @@ async fn shuffle_leaves_a_session_closed_meanwhile_closed() {
         .signal_session("session".into(), Signal::Suspend)
         .await
         .unwrap();
-    let mut context = shuffle_context(controller.clone());
+    let mut context = shuffle_context(controller.clone()).await;
     controller.close_session("session".into()).await.unwrap();
     ShuffleAction {}.execute(&mut context).await.unwrap();
-    assert_eq!(state_of(&controller), SessionState::Closed);
+    assert_eq!(state_of(&controller).await, SessionState::Closed);
 }
 
 #[tokio::test]
@@ -374,14 +376,14 @@ async fn shuffle_leaves_a_resumed_session_open() {
         .await
         .unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Suspended);
+    assert_eq!(state_of(&controller).await, SessionState::Suspended);
 
     controller.resume_session("session".into()).await.unwrap();
     cycle(&controller).await;
-    assert_eq!(state_of(&controller), SessionState::Open);
+    assert_eq!(state_of(&controller).await, SessionState::Open);
 }
 
-fn shuffle_context(controller: crate::controller::ControllerPtr) -> Context {
+async fn shuffle_context(controller: crate::controller::ControllerPtr) -> Context {
     Context::new(
         controller,
         &crate::scheduler::plugins::PluginsOptions {
@@ -389,6 +391,7 @@ fn shuffle_context(controller: crate::controller::ControllerPtr) -> Context {
             ..Default::default()
         },
     )
+    .await
     .unwrap()
 }
 
@@ -532,7 +535,7 @@ async fn shuffle_does_not_treat_disabled_application_as_absent() {
         policies: vec![],
         ..Default::default()
     };
-    let mut context = Context::new(controller.clone(), &options).unwrap();
+    let mut context = Context::new(controller.clone(), &options).await.unwrap();
     ShuffleAction {}.execute(&mut context).await.unwrap();
 
     assert_eq!(

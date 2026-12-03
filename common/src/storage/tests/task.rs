@@ -103,6 +103,7 @@ mod create_task {
         assert_eq!(task.affinity, affinity);
         let session = storage
             .get_session_ptr("task-affinity-ssn".to_string())
+            .await
             .unwrap();
         let session = lock_ptr!(session).unwrap();
         let pending = session
@@ -212,7 +213,7 @@ mod get_task {
             ssn_id: "ptr-task-ssn".to_string(),
             task_id: created_task.id,
         };
-        let task_ptr = storage.get_task_ptr(gid).unwrap();
+        let task_ptr = storage.get_task_ptr(gid).await.unwrap();
         let task = lock_ptr!(task_ptr).unwrap();
 
         assert_eq!(task.id, created_task.id);
@@ -237,12 +238,13 @@ mod update_task_state {
 
         let ssn_ptr = storage
             .get_session_ptr("update-state-ssn".to_string())
+            .await
             .unwrap();
         let gid = crate::apis::TaskGID {
             ssn_id: "update-state-ssn".to_string(),
             task_id: task.id,
         };
-        let task_ptr = storage.get_task_ptr(gid).unwrap();
+        let task_ptr = storage.get_task_ptr(gid).await.unwrap();
 
         storage
             .update_task_state(ssn_ptr, task_ptr, TaskState::Running, None)
@@ -271,12 +273,13 @@ mod update_task_state {
 
         let ssn_ptr = storage
             .get_session_ptr("state-msg-ssn".to_string())
+            .await
             .unwrap();
         let gid = crate::apis::TaskGID {
             ssn_id: "state-msg-ssn".to_string(),
             task_id: task.id,
         };
-        let task_ptr = storage.get_task_ptr(gid).unwrap();
+        let task_ptr = storage.get_task_ptr(gid).await.unwrap();
 
         storage
             .update_task_state(
@@ -312,12 +315,15 @@ mod update_task_result {
             .await
             .unwrap();
 
-        let ssn_ptr = storage.get_session_ptr("result-ssn".to_string()).unwrap();
+        let ssn_ptr = storage
+            .get_session_ptr("result-ssn".to_string())
+            .await
+            .unwrap();
         let gid = crate::apis::TaskGID {
             ssn_id: "result-ssn".to_string(),
             task_id: task.id,
         };
-        let task_ptr = storage.get_task_ptr(gid).unwrap();
+        let task_ptr = storage.get_task_ptr(gid).await.unwrap();
 
         let result = TaskResult {
             state: TaskState::Succeed,
@@ -339,7 +345,7 @@ mod update_task_result {
             completed.output,
             Some(bytes::Bytes::from(vec![42u8, 43, 44]))
         );
-        let session = storage.get_session("result-ssn".to_string()).unwrap();
+        let session = storage.get_session("result-ssn".to_string()).await.unwrap();
         assert_eq!(session.task_counts.succeed, 1);
         assert_eq!(session.task_counts.pending, 0);
         assert!(session.tasks.is_empty());
@@ -361,12 +367,13 @@ mod update_task_result {
 
         let ssn_ptr = storage
             .get_session_ptr("fail-result-ssn".to_string())
+            .await
             .unwrap();
         let gid = crate::apis::TaskGID {
             ssn_id: "fail-result-ssn".to_string(),
             task_id: task.id,
         };
-        let task_ptr = storage.get_task_ptr(gid).unwrap();
+        let task_ptr = storage.get_task_ptr(gid).await.unwrap();
 
         let result = TaskResult {
             state: TaskState::Failed,
@@ -388,7 +395,10 @@ mod update_task_result {
             .events
             .iter()
             .any(|event| event.message.as_deref() == Some("Something went wrong")));
-        let session = storage.get_session("fail-result-ssn".to_string()).unwrap();
+        let session = storage
+            .get_session("fail-result-ssn".to_string())
+            .await
+            .unwrap();
         assert_eq!(session.task_counts.failed, 1);
         assert_eq!(session.task_counts.pending, 0);
         assert!(session.tasks.is_empty());
