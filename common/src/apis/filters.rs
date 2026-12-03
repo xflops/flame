@@ -11,9 +11,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+use std::collections::HashSet;
+
 use super::{
-    ApplicationID, ApplicationState, ExecutorID, ExecutorState, NodeState, Paging, SessionID,
-    SessionState, TaskID, TaskState,
+    normalize_volume_name, ApplicationID, ApplicationState, ExecutorID, ExecutorState, NodeState,
+    Paging, SessionID, SessionState, TaskID, TaskState,
 };
 use crate::FlameError;
 use rpc::flame::v1 as rpc;
@@ -400,6 +402,52 @@ impl TryFrom<rpc::ListApplicationsRequest> for ApplicationFilter {
             state: request.state.map(ApplicationState::try_from).transpose()?,
             paging: Some(Paging::try_from(request.paging)?),
         })
+    }
+}
+
+/// Filter for listing volume metadata.
+#[derive(Clone, Debug)]
+pub struct VolumeFilter {
+    /// Exact volume names, normalized to canonical lowercase before matching.
+    /// `None` matches every name; an empty list matches none. Invalid names
+    /// return an error; duplicate names and case aliases do not duplicate results.
+    pub names: Option<Vec<String>>,
+    /// Selects one page ordered by canonical name ascending.
+    /// `None` returns all matching records.
+    pub paging: Option<Paging>,
+}
+
+impl VolumeFilter {
+    /// Creates a filter that returns every volume without paging.
+    pub const fn new() -> Self {
+        Self {
+            names: None,
+            paging: None,
+        }
+    }
+
+    /// Returns one ordered page of matching volume metadata.
+    pub const fn with_paging(mut self, page: Paging) -> Self {
+        self.paging = Some(page);
+        self
+    }
+
+    pub(crate) fn canonical_names(&self) -> Result<Option<HashSet<String>>, FlameError> {
+        self.names
+            .as_ref()
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|name| normalize_volume_name(name))
+                    .collect::<Result<HashSet<_>, FlameError>>()
+            })
+            .transpose()
+    }
+}
+
+impl Default for VolumeFilter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

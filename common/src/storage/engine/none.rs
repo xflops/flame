@@ -13,6 +13,9 @@ limitations under the License.
 
 //! In-memory storage engine for workloads that do not need restart persistence.
 //!
+//! Volume metadata is lost when this engine is destroyed or the process exits.
+//! External volume resources are not automatically cleaned up when metadata is
+//! lost; this engine stores metadata only and does not manage backend resources.
 //! All task records and payloads remain readable until their session is deleted
 //! or the session-manager process exits. The scheduling cache can evict finished
 //! tasks while this engine retains their history without disk I/O.
@@ -25,7 +28,9 @@ use chrono::Utc;
 
 use stdng::{ensure, lock_ptr, MutexPtr};
 
-use crate::apis::{normalize_volume_mounts, ApplicationFilter, Executor, TaskFilter};
+use crate::apis::{
+    normalize_volume_mounts, ApplicationFilter, Executor, Page, TaskFilter, Volume, VolumeFilter,
+};
 use crate::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationState, ExecutorID, ExecutorState,
     Node, Session, SessionAttributes, SessionID, SessionState, SessionStatus, Task, TaskGID,
@@ -34,6 +39,9 @@ use crate::apis::{
 use crate::FlameError;
 
 use super::{Engine, EnginePtr};
+
+mod volume;
+
 /// Session metadata and task history share one lock for atomic lifecycle changes.
 pub(crate) struct SessionEntry {
     metadata: Session,
@@ -41,10 +49,11 @@ pub(crate) struct SessionEntry {
     next_task_id: TaskID,
 }
 
-/// Stores complete task history in memory without disk persistence.
+/// Stores task history and volume metadata in memory without disk persistence.
 pub struct NoneEngine {
     applications: MutexPtr<HashMap<ApplicationID, Application>>,
     sessions: MutexPtr<HashMap<SessionID, MutexPtr<SessionEntry>>>,
+    volumes: MutexPtr<HashMap<String, Volume>>,
 }
 
 impl NoneEngine {
@@ -53,6 +62,7 @@ impl NoneEngine {
         Ok(Arc::new(Self {
             applications: stdng::new_ptr(HashMap::new()),
             sessions: stdng::new_ptr(HashMap::new()),
+            volumes: stdng::new_ptr(HashMap::new()),
         }))
     }
 
@@ -61,6 +71,7 @@ impl NoneEngine {
         Self {
             applications: stdng::new_ptr(HashMap::new()),
             sessions: stdng::new_ptr(HashMap::new()),
+            volumes: stdng::new_ptr(HashMap::new()),
         }
     }
 
@@ -132,6 +143,55 @@ impl NoneEngine {
 
 #[async_trait]
 impl Engine for NoneEngine {
+    // ========== Volume operations ==========
+
+    async fn create_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
+        self._create_volume(volume)
+    }
+
+    async fn get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError> {
+        self._get_volume(name)
+    }
+
+    async fn find_volume_metadata(
+        &self,
+        filter: Option<&VolumeFilter>,
+    ) -> Result<Page<Volume>, FlameError> {
+        let names = filter
+            .map(VolumeFilter::canonical_names)
+            .transpose()?
+            .flatten();
+        let mut volumes = {
+            let volumes = lock_ptr!(self.volumes)?;
+            volumes.values().cloned().collect::<Vec<_>>()
+        };
+        volumes.retain(|volume| {
+            names
+                .as_ref()
+                .is_none_or(|names| names.contains(volume.name()))
+        });
+        volumes.sort_by(|left, right| left.name().cmp(right.name()));
+        let total = volumes.len() as u64;
+        let paging = filter.and_then(|filter| filter.paging);
+        let offset = paging.map_or(0, |paging| paging.offset());
+        let limit = paging.map_or(usize::MAX, |paging| paging.limit());
+        Ok(Page {
+            items: volumes.into_iter().skip(offset).take(limit).collect(),
+            paging: paging.map_or_else(
+                || crate::apis::Paging::all(total),
+                |paging| paging.with_total(total),
+            ),
+        })
+    }
+
+    async fn update_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
+        self._update_volume(volume)
+    }
+
+    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError> {
+        self._delete_volume(name, id, revision)
+    }
+
     // ========== Application operations ==========
 
     async fn register_application(

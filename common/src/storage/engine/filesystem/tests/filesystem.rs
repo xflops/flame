@@ -2001,7 +2001,10 @@ async fn concurrent_volume_case_aliases_reserve_one_canonical_name() {
     assert_ne!(first.is_ok(), second.is_ok());
     let winner = first.or(second).unwrap();
     assert_eq!(winner.name(), "workspace");
-    assert_eq!(engine.find_volumes().await.unwrap(), vec![winner.clone()]);
+    assert_eq!(
+        engine.find_volume_metadata(None).await.unwrap().items,
+        vec![winner.clone()]
+    );
     assert_eq!(
         fs::read_dir(directory.path().join("volumes"))
             .unwrap()

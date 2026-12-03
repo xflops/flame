@@ -60,7 +60,8 @@ use crate::apis::{
 use crate::{FlameError, FLAME_HOME};
 
 use crate::apis::{
-    normalize_volume_mounts, ApplicationFilter, Executor, SessionFilter, TaskFilter,
+    normalize_volume_mounts, ApplicationFilter, Executor, Page, SessionFilter, TaskFilter, Volume,
+    VolumeFilter,
 };
 
 use crate::storage::engine::{Engine, EnginePtr};
@@ -1065,8 +1066,43 @@ impl Engine for FilesystemEngine {
     async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
         self._get_volume(name).await
     }
-    async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
-        self._find_volumes().await
+    async fn find_volume_metadata(
+        &self,
+        filter: Option<&VolumeFilter>,
+    ) -> Result<Page<Volume>, FlameError> {
+        let names = filter
+            .map(VolumeFilter::canonical_names)
+            .transpose()?
+            .flatten();
+        let record_names = {
+            let volumes = self.volumes.read().map_err(poisoned)?;
+            volumes.keys().cloned().collect::<Vec<_>>()
+        };
+        let mut volumes = Vec::with_capacity(record_names.len());
+        for name in record_names {
+            match self._get_volume(&name).await {
+                Ok(Some(volume)) => volumes.push(volume),
+                Ok(None) | Err(FlameError::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        volumes.retain(|volume| {
+            names
+                .as_ref()
+                .is_none_or(|names| names.contains(volume.name()))
+        });
+        volumes.sort_by(|left, right| left.name().cmp(right.name()));
+        let total = volumes.len() as u64;
+        let paging = filter.and_then(|filter| filter.paging);
+        let offset = paging.map_or(0, |paging| paging.offset());
+        let limit = paging.map_or(usize::MAX, |paging| paging.limit());
+        Ok(Page {
+            items: volumes.into_iter().skip(offset).take(limit).collect(),
+            paging: paging.map_or_else(
+                || crate::apis::Paging::all(total),
+                |paging| paging.with_total(total),
+            ),
+        })
     }
     async fn update_volume(
         &self,
