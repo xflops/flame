@@ -914,31 +914,7 @@ fn session_volume_options_preserve_mount_policy_and_legacy_defaults() {
     assert!(legacy.volumes.is_empty());
 }
 
-#[tokio::test]
-async fn volume_sessions_are_rejected_before_contacting_legacy_servers() {
-    let connection = Connection {
-        channel: Endpoint::from_static("http://127.0.0.1:0").connect_lazy(),
-        watch_managers: Arc::default(),
-    };
-    let attrs = SessionOptions::new("app")
-        .volumes(HashMap::from([(
-            "workspace".into(),
-            VolumeMount {
-                mount_path: "/workspace".into(),
-                read_only: false,
-            },
-        )]))
-        .into_session_attributes()
-        .unwrap();
-    for result in [
-        connection.create_session(&attrs).await,
-        connection.open_session(&attrs.id, Some(&attrs)).await,
-    ] {
-        assert!(
-            matches!(result, Err(FlameError::InvalidConfig(message)) if message == "session volume mounts are not enabled yet")
-        );
-    }
-}
+mod volume_sessions;
 
 #[test]
 fn volume_mount_names_are_canonical_at_fallible_and_serialization_boundaries() {

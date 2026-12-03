@@ -11,6 +11,12 @@ option go_package = "github.com/flame-sh/flame/sdk/go/rpc/v1";
  * e.g. create connection/session/task and so on.
  */
 service Frontend {
+  // Volume management requires a verified client certificate.
+  rpc CreateVolume(CreateVolumeRequest) returns (Volume) {}
+  rpc GetVolume(GetVolumeRequest) returns (Volume) {}
+  rpc ListVolumes(ListVolumesRequest) returns (VolumeList) {}
+  rpc DeleteVolume(DeleteVolumeRequest) returns (Result) {}
+
   rpc RegisterApplication(RegisterApplicationRequest) returns (Result) {}
   rpc UnregisterApplication(UnregisterApplicationRequest) returns (Result) {}
   rpc UpdateApplication(UpdateApplicationRequest) returns (Result) {}
@@ -155,4 +161,22 @@ message ListTasksRequest {
   Paging paging = 2;
   repeated int64 ids = 3;
   repeated TaskState states = 4;
+}
+
+// Repeating the same normalized attributes recovers the original resource.
+message CreateVolumeRequest {
+  VolumeAttributes attributes = 1;
+}
+
+message GetVolumeRequest {
+  string name = 1;
+}
+
+message ListVolumesRequest {
+  repeated string names = 1;
+  Paging paging = 2;
+}
+
+message DeleteVolumeRequest {
+  string name = 1;
 }

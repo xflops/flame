@@ -316,6 +316,7 @@ fn create_test_session(
     state: SessionState,
 ) -> SessionInfoPtr {
     Arc::new(SessionInfo {
+        volumes: Default::default(),
         batch_size: 1,
         id: id.to_string(),
         application: "test-app".to_string(),

@@ -155,7 +155,7 @@ async fn filesystem_default_volume_pages_cover_every_record_once() {
 }
 
 #[tokio::test]
-async fn volume_records_survive_restart_and_reject_stale_updates_and_deletes() {
+async fn volume_records_survive_restart_preserve_deleting_and_reject_replaced_identity() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", directory.path().display());
     let first = connect(&url).await.unwrap();
@@ -163,17 +163,8 @@ async fn volume_records_survive_restart_and_reject_stale_updates_and_deletes() {
     let mut changing = original.clone();
     changing.state = VolumeState::Deleting;
     let updated = first.update_volume(&changing).await.unwrap();
-    assert_eq!(updated.revision, 2);
-    assert!(matches!(
-        first.update_volume(&changing).await,
-        Err(FlameError::VersionMismatch(_))
-    ));
-    assert!(matches!(
-        first
-            .delete_volume(original.name(), &original.id, original.revision)
-            .await,
-        Err(FlameError::VersionMismatch(_))
-    ));
+    assert_eq!(updated.id, original.id);
+    assert_eq!(first.update_volume(&original).await.unwrap(), updated);
     let restarted = connect(&url).await.unwrap();
     assert_eq!(
         restarted.get_volume("workspace").await.unwrap(),
@@ -188,16 +179,14 @@ async fn volume_records_survive_restart_and_reject_stale_updates_and_deletes() {
             .as_slice(),
         std::slice::from_ref(&updated)
     );
-    restarted
-        .delete_volume(updated.name(), &updated.id, updated.revision)
-        .await
-        .unwrap();
+    restarted.delete_volume(&updated.id).await.unwrap();
+    restarted.delete_volume(&updated.id).await.unwrap();
     let replacement = restarted.create_volume(&record("workspace")).await.unwrap();
     assert_ne!(replacement.id, original.id);
+    restarted.delete_volume(&original.id).await.unwrap();
+    restarted.delete_volume("workspace").await.unwrap();
     assert!(matches!(
-        restarted
-            .delete_volume(original.name(), &original.id, replacement.revision)
-            .await,
+        restarted.update_volume(&original).await,
         Err(FlameError::VersionMismatch(_))
     ));
     assert_eq!(
@@ -272,29 +261,14 @@ async fn none_volume_records_support_same_process_lifecycle_but_new_engines_are_
     let mut changing = original.clone();
     changing.state = VolumeState::Deleting;
     let updated = engine.update_volume(&changing).await.unwrap();
-    assert_eq!(updated.revision, 2);
-    assert!(matches!(
-        engine.update_volume(&changing).await,
-        Err(FlameError::VersionMismatch(_))
-    ));
-    assert!(matches!(
-        engine
-            .delete_volume(original.name(), &original.id, original.revision)
-            .await,
-        Err(FlameError::VersionMismatch(_))
-    ));
+    assert_eq!(updated.id, original.id);
+    assert_eq!(engine.update_volume(&original).await.unwrap(), updated);
     assert_eq!(
         engine.find_volume_metadata(None).await.unwrap().items,
         vec![updated.clone()]
     );
-    engine
-        .delete_volume("WORKSPACE", &updated.id, updated.revision)
-        .await
-        .unwrap();
-    engine
-        .delete_volume(updated.name(), &updated.id, updated.revision)
-        .await
-        .unwrap();
+    engine.delete_volume(&updated.id).await.unwrap();
+    engine.delete_volume(&updated.id).await.unwrap();
     assert!(engine.get_volume("workspace").await.unwrap().is_none());
     let replacement = engine.create_volume(&record("workspace")).await.unwrap();
     assert_ne!(replacement.id, original.id);
@@ -302,12 +276,8 @@ async fn none_volume_records_support_same_process_lifecycle_but_new_engines_are_
         engine.update_volume(&original).await,
         Err(FlameError::VersionMismatch(_))
     ));
-    assert!(matches!(
-        engine
-            .delete_volume(original.name(), &original.id, replacement.revision)
-            .await,
-        Err(FlameError::VersionMismatch(_))
-    ));
+    engine.delete_volume(&original.id).await.unwrap();
+    engine.delete_volume("workspace").await.unwrap();
     let restarted = connect("none").await.unwrap();
     assert!(restarted
         .find_volume_metadata(None)
@@ -341,32 +311,30 @@ async fn none_volume_creation_updates_and_deletes_are_atomic() {
     assert_eq!(created.len(), 1);
     let original = created.pop().unwrap();
     let mut updates = Vec::new();
-    for _ in 0..16 {
+    for index in 0..16 {
         let engine = engine.clone();
         let mut volume = original.clone();
-        volume.state = VolumeState::Failed;
+        volume.state = if index == 0 {
+            VolumeState::Deleting
+        } else {
+            VolumeState::Failed
+        };
         updates.push(tokio::spawn(
             async move { engine.update_volume(&volume).await },
         ));
     }
-    let mut updated = Vec::new();
     for update in updates {
-        match update.await.unwrap() {
-            Ok(volume) => updated.push(volume),
-            Err(error) => assert!(matches!(error, FlameError::VersionMismatch(_))),
-        }
+        let updated = update.await.unwrap().unwrap();
+        assert_eq!(updated.id, original.id);
     }
-    assert_eq!(updated.len(), 1);
-    let current = updated.pop().unwrap();
-    assert_eq!(current.revision, 2);
+    let current = engine.get_volume(original.name()).await.unwrap().unwrap();
+    assert_eq!(current.state, VolumeState::Deleting);
     let mut deletes = Vec::new();
     for _ in 0..16 {
         let engine = engine.clone();
         let volume = current.clone();
         deletes.push(tokio::spawn(async move {
-            engine
-                .delete_volume(volume.name(), &volume.id, volume.revision)
-                .await
+            engine.delete_volume(&volume.id).await
         }));
     }
     for delete in deletes {
@@ -376,7 +344,7 @@ async fn none_volume_creation_updates_and_deletes_are_atomic() {
 }
 
 #[tokio::test]
-async fn none_volumes_validate_names_identity_revision_and_backend_immutability() {
+async fn none_volumes_validate_names_identity_and_backend_immutability() {
     let engine = connect("none").await.unwrap();
     for invalid in ["", "../workspace", "/workspace", "a/b", ".hidden", "a\\b"] {
         assert!(matches!(
@@ -387,15 +355,8 @@ async fn none_volumes_validate_names_identity_revision_and_backend_immutability(
             engine.get_volume(invalid).await,
             Err(FlameError::InvalidConfig(_))
         ));
-        assert!(matches!(
-            engine.delete_volume(invalid, "id", 1).await,
-            Err(FlameError::InvalidConfig(_))
-        ));
     }
     let mut invalid = record("workspace");
-    invalid.revision = 2;
-    assert!(engine.create_volume(&invalid).await.is_err());
-    invalid.revision = 1;
     invalid.id.clear();
     assert!(engine.create_volume(&invalid).await.is_err());
     invalid = record("workspace");
@@ -690,6 +651,12 @@ async fn volume_metadata_does_not_persist_or_load_event_history() {
     let mut metadata: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(metadata.get("events").is_none());
+    assert!(metadata.get("revision").is_none());
+    // Legacy revisions are ignored without changing the resource identity.
+    metadata
+        .as_object_mut()
+        .unwrap()
+        .insert("revision".into(), serde_json::json!(42));
     // Legacy embedded history must not become an alternate event source.
     metadata.as_object_mut().unwrap().insert(
         "events".into(),
@@ -699,13 +666,10 @@ async fn volume_metadata_does_not_persist_or_load_event_history() {
     );
     std::fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
     let restarted = connect(&url).await.unwrap();
-    assert!(restarted
-        .get_volume("workspace")
-        .await
-        .unwrap()
-        .unwrap()
-        .events
-        .is_empty());
+    let recovered = restarted.get_volume("workspace").await.unwrap().unwrap();
+    assert_eq!(recovered.id, updated.id);
+    assert_eq!(recovered, updated);
+    assert!(recovered.events.is_empty());
     let metadata = restarted.find_volume_metadata(None).await.unwrap();
     assert_eq!(metadata.len(), 1);
     assert!(metadata[0].events.is_empty());

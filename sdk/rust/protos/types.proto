@@ -313,3 +313,35 @@ message Event {
   optional string message = 2;
   int64 creation_time = 3;  // Unix timestamp in milliseconds
 }
+
+// Named shared filesystem storage, managed independently of sessions.
+message VolumeAttributes {
+  string name = 1;
+  string driver = 2;
+  map<string, string> parameters = 3;
+  optional uint64 capacity_bytes = 4;
+  bool read_only = 5;
+}
+
+enum VolumeState {
+  VOLUME_STATE_PROVISIONING = 0;
+  VOLUME_STATE_READY = 1;
+  VOLUME_STATE_DELETING = 2;
+  VOLUME_STATE_FAILED = 3;
+}
+
+message Volume {
+  string id = 1;
+  VolumeAttributes attributes = 2;
+  VolumeState state = 3;
+  optional string driver_name = 4;
+  optional string volume_handle = 5;
+  map<string, string> volume_context = 6;
+  optional uint64 capacity_bytes = 7;
+  repeated Event events = 8;
+}
+
+message VolumeList {
+  repeated Volume volumes = 1;
+  Paging paging = 2;
+}

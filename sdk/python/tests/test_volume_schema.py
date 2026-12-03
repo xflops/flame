@@ -1,4 +1,4 @@
-"""Phase-one wire and core SDK volume schema compatibility."""
+"""Wire and core SDK volume schema compatibility."""
 
 from flamepy import SessionAttributes, VolumeMount
 from flamepy.core.aio.client import _session_from_proto, _session_spec
@@ -44,24 +44,29 @@ def test_shared_file_header_wire_contract_for_both_directions():
     assert list(header.DESCRIPTOR.fields_by_name) == ["volume_name", "path", "size", "sha256"]
 
 
-def test_volume_sessions_are_rejected_before_contacting_legacy_servers():
+def test_volume_session_requests_forward_canonical_mount_maps():
     import asyncio
     from unittest.mock import AsyncMock
 
-    import pytest
-
     from flamepy.core.aio.client import Connection
-    from flamepy.core.types import FlameError, FlameErrorCode
 
     async def exercise():
         connection = Connection("http://unused", None, None)
-        connection._rpc = AsyncMock(side_effect=AssertionError("unexpected RPC"))
-        attrs = SessionAttributes("app", volumes={"workspace": VolumeMount("/workspace")})
-        for call in (lambda: connection.create_session(attrs), lambda: connection.open_session("s1", attrs)):
-            with pytest.raises(FlameError, match="volume mounts are not enabled") as error:
-                await call()
-            assert error.value.code == FlameErrorCode.INVALID_CONFIG
-        connection._rpc.assert_not_called()
+        response = types_pb2.Session(metadata=types_pb2.Metadata(id="Session-A"), spec=types_pb2.SessionSpec(application="app"), status=types_pb2.SessionStatus(creation_time=1))
+        connection._rpc = AsyncMock(return_value=response)
+        attrs = SessionAttributes("app", id="Session-A", volumes={"WorkSPACE": VolumeMount("/Mixed/Workspace", read_only=True)})
+        for method, call in (
+            ("CreateSession", lambda: connection.create_session(attrs)),
+            ("OpenSession", lambda: connection.open_session("Session-A", attrs)),
+        ):
+            await call()
+            actual_method, request, _ = connection._rpc.await_args.args
+            assert actual_method == method
+            assert request.session_id == "Session-A"
+            assert list(request.session.volumes) == ["workspace"]
+            assert request.session.volumes["workspace"].mount_path == "/Mixed/Workspace"
+            assert request.session.volumes["workspace"].read_only
+        assert connection._rpc.await_count == 2
 
     asyncio.run(exercise())
 
@@ -171,7 +176,7 @@ def test_service_context_decode_rejects_raw_proto_aliases_before_session_hook():
     asyncio.run(exercise())
 
 
-def test_volume_name_aliases_preserve_phase_one_pre_rpc_rejection():
+def test_duplicate_volume_aliases_are_rejected_before_rpc_after_mutation():
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -184,10 +189,6 @@ def test_volume_name_aliases_preserve_phase_one_pre_rpc_rejection():
         connection = Connection("http://unused", None, None)
         connection._rpc = AsyncMock(side_effect=AssertionError("unexpected RPC"))
         attrs = SessionAttributes("app", volumes={"WorkSPACE": VolumeMount("/Work")})
-        for call in (lambda: connection.create_session(attrs), lambda: connection.open_session("Session-A", attrs)):
-            with pytest.raises(FlameError, match="volume mounts are not enabled") as error:
-                await call()
-            assert error.value.code == FlameErrorCode.INVALID_CONFIG
         attrs.volumes["WORKSPACE"] = VolumeMount("/other")
         for call in (lambda: connection.create_session(attrs), lambda: connection.open_session("Session-A", attrs)):
             with pytest.raises(FlameError, match="duplicate volume name") as error:

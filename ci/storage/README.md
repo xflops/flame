@@ -1,0 +1,69 @@
+# Standalone NFS CSI lifecycle acceptance
+
+`NFS CSI Lifecycle E2E` runs on Linux in the main pull-request/push workflow.
+It consumes the native package and does not depend on the container image builds,
+Kubernetes, kubelet, PV/PVC objects, or an external CSI provisioner. Both release
+publication branches require it. A failed package prerequisite makes this job
+fail explicitly rather than report a skipped acceptance check.
+
+The fixture starts a loopback-only kernel NFS export and the official
+`registry.k8s.io/sig-storage/nfsplugin:v4.11.0` container, pinned to its official
+multi-architecture manifest digest in `e2e.sh`. It records the resolved image
+digest and kernel version in its diagnostics. The CSI daemon uses a local
+Unix socket, host networking, explicit privileged mount access, and private bind
+mount propagation: temporary Controller mounts stay inside its namespace. A host
+NFSv4.1 mount/write/unmount preflight is mandatory. Missing NFS modules or mount
+privileges fail the job; there is no emulation or capability skip.
+
+The native Session Manager uses filesystem metadata and the frontend's existing
+TLS configuration. The client verifies the server using the fixture's root CA;
+volume operations share the FE authentication path used by other resources.
+The test covers canonical names, matching retries, conflicting attributes,
+get/list, delete, and recreation with a new internal UUID. Create acknowledges
+persisted intent with `Provisioning`; delete acknowledges persisted `Deleting`.
+The manager alone performs CSI work. The test polls metadata/events for
+completion instead of treating RPC acceptance as backend completion.
+It checks the actual export for the UUID-named directory created and deleted by
+the CSI Controller. Runtime session mounting is implemented in the subsequent
+phase of the same release. The lifecycle fixture does not assert temporary
+feature gates.
+
+For recovery, an in-process gRPC proxy forwards opaque CSI messages to the
+real NFS driver, then deliberately loses the first successful CreateVolume and
+DeleteVolume replies. The accepted RPCs still succeed; CSI failures appear as
+lifecycle events while the volume remains pending. Retries remain blocked
+while the test verifies persisted intent/events and restarts Session Manager.
+Releasing the fault must reconcile with the same identity and leave exactly
+one directory (create), or no directory or metadata (delete). This proxy is
+fault injection, not a mock storage backend.
+
+On a disposable Linux machine with Docker, sudo, NFS packages and a built package:
+
+```sh
+export FLAME_STORAGE_E2E_DIR=/tmp/flame-storage-e2e
+bash ci/storage/e2e.sh setup
+uv run --project sdk/python python ci/storage/lifecycle.py \
+  --binary flame-package/package/bin/flame-session-manager \
+  --state "$FLAME_STORAGE_E2E_DIR"
+bash ci/storage/e2e.sh diagnostics
+bash ci/storage/e2e.sh cleanup
+```
+
+Always run diagnostics and cleanup after failures. CI does this unconditionally
+and uploads only `logs/`, never the fixture's private TLS keys. Cleanup removes
+the CSI container and its temporary mount namespace, unmounts a failed preflight,
+and removes only this fixture's NFS export. Metadata remains local for diagnosis.
+The tests use port 18080 (frontend) and 18081 (backend) and should run without
+another process bound to those ports.
+
+The proxy's own behavior can be checked without NFS:
+
+```sh
+uv run --project sdk/python python -m unittest discover -s ci/storage -p 'test_*.py'
+```
+
+Pinned driver interface references:
+
+- [Official v4.11.0 daemon flags](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.11.0/cmd/nfsplugin/main.go)
+- [Official Controller deployment and image](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.11.0/deploy/csi-nfs-controller.yaml)
+- [Controller directory provisioning/deletion](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.11.0/pkg/nfs/controllerserver.go)

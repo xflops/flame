@@ -54,11 +54,11 @@ Volume names are case-insensitive. Encoded maps and decoded contexts use
 lowercase keys; aliases such as `Workspace` and `workspace` in one map are
 rejected rather than silently overwriting a mount.
 
-This is the foundation phase of [CSI volume support](../../docs/designs/RFE732-flmbox-volumes/IMPLEMENTATION.md).
-Current SDKs reject nonempty mount requests before RPC so older servers cannot
-silently ignore the new field. The current server also rejects them until
-volume lifecycle and runtime mount support are enabled. Volume CRUD and file
-transfer clients are delivered in later phases; no Rust sandbox wrapper is added.
+Volume support is delivered within this release across the phases described in
+[the implementation plan](../../docs/designs/RFE732-flmbox-volumes/IMPLEMENTATION.md).
+SDK requests carry mount maps directly without temporary feature-availability
+checks. Volume CRUD/file helpers and runtime mounting follow in their planned
+implementation phases.
 
 Rust callers using explicit `SessionAttributes`, `Session` or `SessionContext`
 struct literals must initialize the new `volumes` field with `Default::default()`.

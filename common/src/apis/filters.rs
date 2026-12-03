@@ -451,6 +451,22 @@ impl Default for VolumeFilter {
     }
 }
 
+impl TryFrom<rpc::ListVolumesRequest> for VolumeFilter {
+    type Error = FlameError;
+
+    fn try_from(request: rpc::ListVolumesRequest) -> Result<Self, Self::Error> {
+        let names = request
+            .names
+            .iter()
+            .map(|name| super::normalize_volume_name(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            names: (!names.is_empty()).then_some(names),
+            paging: Some(Paging::try_from(request.paging)?),
+        })
+    }
+}
+
 /// Filter for listing nodes. Nodes have no other selectors.
 pub struct NodeFilter {
     /// Exact node names.

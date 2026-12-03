@@ -42,17 +42,6 @@ use common::{apis, FlameError};
 
 use crate::apiserver::Flame;
 
-/// Phase 1 carries mount schemas but cannot safely expose volumes to runtimes.
-/// Reject requests before creating or reopening a session instead of ignoring them.
-fn validate_session_volume_support(spec: &rpc::SessionSpec) -> Result<(), Status> {
-    if !spec.volumes.is_empty() {
-        return Err(Status::unimplemented(
-            "session volume mounts require CSI lifecycle and runtime support, which are not enabled yet",
-        ));
-    }
-    Ok(())
-}
-
 /// Project list metadata without exposing credentials or execution payloads.
 fn application_metadata(app: &apis::Application) -> rpc::Application {
     let mut value = rpc::Application::from(app);
@@ -177,6 +166,95 @@ impl Flame {
 #[async_trait]
 impl Frontend for Flame {
     type WatchTasksStream = Pin<Box<dyn Stream<Item = Result<Task, Status>> + Send>>;
+
+    async fn create_volume(
+        &self,
+        request: Request<rpc::CreateVolumeRequest>,
+    ) -> Result<Response<rpc::Volume>, Status> {
+        trace_fn!("Frontend::create_volume");
+        let attributes = request
+            .into_inner()
+            .attributes
+            .ok_or(FlameError::InvalidConfig(
+                "volume attributes are required".into(),
+            ))?;
+        let attributes = apis::VolumeAttributes::try_from(attributes).map_err(Status::from)?;
+        if attributes
+            .capacity_bytes
+            .is_some_and(|capacity| capacity > i64::MAX as u64)
+        {
+            return Err(FlameError::InvalidConfig(
+                "volume capacity exceeds CSI signed byte range".into(),
+            )
+            .into());
+        }
+        let volume = apis::Volume::new(attributes);
+        volume.validate().map_err(Status::from)?;
+        let volume = self
+            .controller
+            .create_volume(&volume)
+            .await
+            .map_err(Status::from)?;
+        Ok(Response::new((&volume).into()))
+    }
+
+    async fn get_volume(
+        &self,
+        request: Request<rpc::GetVolumeRequest>,
+    ) -> Result<Response<rpc::Volume>, Status> {
+        trace_fn!("Frontend::get_volume");
+        let name = apis::normalize_volume_name(&request.into_inner().name).map_err(Status::from)?;
+        let volume = self
+            .controller
+            .get_volume(&name)
+            .await
+            .map_err(Status::from)?
+            .ok_or_else(|| Status::not_found(format!("volume <{name}> not found")))?;
+        Ok(Response::new((&volume).into()))
+    }
+
+    async fn list_volumes(
+        &self,
+        request: Request<rpc::ListVolumesRequest>,
+    ) -> Result<Response<rpc::VolumeList>, Status> {
+        trace_fn!("Frontend::list_volumes");
+        let request = request.into_inner();
+        let filter = apis::VolumeFilter::try_from(request).map_err(Status::from)?;
+        let volumes = self
+            .controller
+            .list_volumes(Some(&filter))
+            .await
+            .map_err(Status::from)?;
+        let paging = rpc::Paging::from(volumes.paging);
+        Ok(Response::new(rpc::VolumeList {
+            volumes: volumes.iter().map(rpc::Volume::from).collect(),
+            paging: Some(paging),
+        }))
+    }
+
+    async fn delete_volume(
+        &self,
+        request: Request<rpc::DeleteVolumeRequest>,
+    ) -> Result<Response<rpc::Result>, Status> {
+        trace_fn!("Frontend::delete_volume");
+        let name = apis::normalize_volume_name(&request.into_inner().name).map_err(Status::from)?;
+        if let Some(volume) = self
+            .controller
+            .get_volume(&name)
+            .await
+            .map_err(Status::from)?
+        {
+            // Accept deletion intent; reconciliation performs backend cleanup.
+            self.controller
+                .update_volume_state(&volume, apis::VolumeState::Deleting)
+                .await
+                .map_err(Status::from)?;
+        }
+        Ok(Response::new(rpc::Result {
+            return_code: 0,
+            message: None,
+        }))
+    }
 
     async fn watch_tasks(
         &self,
@@ -523,7 +601,6 @@ impl Frontend for Flame {
         let ssn_spec = req
             .session
             .ok_or(Status::invalid_argument("session spec"))?;
-        validate_session_volume_support(&ssn_spec)?;
         let ssn_id = req
             .session_id
             .parse::<apis::SessionID>()
@@ -602,7 +679,6 @@ impl Frontend for Flame {
 
         let spec = match req.session {
             Some(ssn_spec) => {
-                validate_session_volume_support(&ssn_spec)?;
                 let explicit = ssn_spec.resreq.map(apis::ResourceRequirement::from);
                 let resreq = resolve_session_resreq(explicit, self.cluster_default_resreq.as_ref());
 
@@ -833,3 +909,7 @@ impl Frontend for Flame {
         Ok(Response::new(task))
     }
 }
+
+#[cfg(test)]
+#[path = "tests/volumes.rs"]
+mod volume_tests;

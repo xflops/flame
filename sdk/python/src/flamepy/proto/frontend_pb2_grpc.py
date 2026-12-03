@@ -38,6 +38,26 @@ class FrontendStub:
         Args:
             channel: A grpc.Channel.
         """
+        self.CreateVolume = channel.unary_unary(
+                '/flame.v1.Frontend/CreateVolume',
+                request_serializer=frontend__pb2.CreateVolumeRequest.SerializeToString,
+                response_deserializer=types__pb2.Volume.FromString,
+                _registered_method=True)
+        self.GetVolume = channel.unary_unary(
+                '/flame.v1.Frontend/GetVolume',
+                request_serializer=frontend__pb2.GetVolumeRequest.SerializeToString,
+                response_deserializer=types__pb2.Volume.FromString,
+                _registered_method=True)
+        self.ListVolumes = channel.unary_unary(
+                '/flame.v1.Frontend/ListVolumes',
+                request_serializer=frontend__pb2.ListVolumesRequest.SerializeToString,
+                response_deserializer=types__pb2.VolumeList.FromString,
+                _registered_method=True)
+        self.DeleteVolume = channel.unary_unary(
+                '/flame.v1.Frontend/DeleteVolume',
+                request_serializer=frontend__pb2.DeleteVolumeRequest.SerializeToString,
+                response_deserializer=types__pb2.Result.FromString,
+                _registered_method=True)
         self.RegisterApplication = channel.unary_unary(
                 '/flame.v1.Frontend/RegisterApplication',
                 request_serializer=frontend__pb2.RegisterApplicationRequest.SerializeToString,
@@ -150,6 +170,31 @@ class FrontendServicer:
     The frontend service of Flame, which is used to communicate with client sdk,
     e.g. create connection/session/task and so on.
     """
+
+    def CreateVolume(self, request, context):
+        """Volume management requires a verified client certificate.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetVolume(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListVolumes(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DeleteVolume(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
 
     def RegisterApplication(self, request, context):
         """Missing associated documentation comment in .proto file."""
@@ -281,6 +326,26 @@ class FrontendServicer:
 
 def add_FrontendServicer_to_server(servicer, server):
     rpc_method_handlers = {
+            'CreateVolume': grpc.unary_unary_rpc_method_handler(
+                    servicer.CreateVolume,
+                    request_deserializer=frontend__pb2.CreateVolumeRequest.FromString,
+                    response_serializer=types__pb2.Volume.SerializeToString,
+            ),
+            'GetVolume': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetVolume,
+                    request_deserializer=frontend__pb2.GetVolumeRequest.FromString,
+                    response_serializer=types__pb2.Volume.SerializeToString,
+            ),
+            'ListVolumes': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListVolumes,
+                    request_deserializer=frontend__pb2.ListVolumesRequest.FromString,
+                    response_serializer=types__pb2.VolumeList.SerializeToString,
+            ),
+            'DeleteVolume': grpc.unary_unary_rpc_method_handler(
+                    servicer.DeleteVolume,
+                    request_deserializer=frontend__pb2.DeleteVolumeRequest.FromString,
+                    response_serializer=types__pb2.Result.SerializeToString,
+            ),
             'RegisterApplication': grpc.unary_unary_rpc_method_handler(
                     servicer.RegisterApplication,
                     request_deserializer=frontend__pb2.RegisterApplicationRequest.FromString,
@@ -399,6 +464,114 @@ class Frontend:
     The frontend service of Flame, which is used to communicate with client sdk,
     e.g. create connection/session/task and so on.
     """
+
+    @staticmethod
+    def CreateVolume(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/flame.v1.Frontend/CreateVolume',
+            frontend__pb2.CreateVolumeRequest.SerializeToString,
+            types__pb2.Volume.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetVolume(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/flame.v1.Frontend/GetVolume',
+            frontend__pb2.GetVolumeRequest.SerializeToString,
+            types__pb2.Volume.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListVolumes(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/flame.v1.Frontend/ListVolumes',
+            frontend__pb2.ListVolumesRequest.SerializeToString,
+            types__pb2.VolumeList.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DeleteVolume(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/flame.v1.Frontend/DeleteVolume',
+            frontend__pb2.DeleteVolumeRequest.SerializeToString,
+            types__pb2.Result.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
 
     @staticmethod
     def RegisterApplication(request,

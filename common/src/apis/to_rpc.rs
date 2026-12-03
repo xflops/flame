@@ -14,7 +14,7 @@ limitations under the License.
 use rpc::flame::v1 as rpc;
 
 use super::types::*;
-use super::{Volume, VolumeMount};
+use super::{Volume, VolumeAttributes, VolumeMount, VolumeState};
 
 impl From<ResourceRequirement> for rpc::ResourceRequirement {
     fn from(req: ResourceRequirement) -> Self {
@@ -515,6 +515,49 @@ impl From<VolumeMount> for rpc::VolumeMount {
         Self {
             mount_path: mount.mount_path,
             read_only: mount.read_only,
+        }
+    }
+}
+
+impl From<&VolumeAttributes> for rpc::VolumeAttributes {
+    fn from(attributes: &VolumeAttributes) -> Self {
+        Self {
+            name: attributes.name.clone(),
+            driver: attributes.driver.clone(),
+            parameters: attributes.parameters.clone(),
+            capacity_bytes: attributes.capacity_bytes,
+            read_only: attributes.read_only,
+        }
+    }
+}
+
+impl From<VolumeState> for rpc::VolumeState {
+    fn from(state: VolumeState) -> Self {
+        match state {
+            VolumeState::Provisioning => Self::Provisioning,
+            VolumeState::Ready => Self::Ready,
+            VolumeState::Deleting => Self::Deleting,
+            VolumeState::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<&Volume> for rpc::Volume {
+    fn from(volume: &Volume) -> Self {
+        Self {
+            id: volume.id.clone(),
+            attributes: Some((&volume.attributes).into()),
+            state: rpc::VolumeState::from(volume.state) as i32,
+            driver_name: volume.driver_name.clone(),
+            volume_handle: volume.volume_handle.clone(),
+            volume_context: volume.volume_context.clone(),
+            capacity_bytes: volume.capacity_bytes,
+            events: volume
+                .events
+                .iter()
+                .cloned()
+                .map(rpc::Event::from)
+                .collect(),
         }
     }
 }

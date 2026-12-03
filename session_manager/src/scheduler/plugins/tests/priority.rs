@@ -34,6 +34,7 @@ fn create_test_session(id: &str, priority: u32, pending: i32) -> Arc<SessionInfo
         tasks_status.insert(TaskState::Pending, pending);
     }
     Arc::new(SessionInfo {
+        volumes: Default::default(),
         batch_size: 1,
         id: id.to_string(),
         application: "test-app".to_string(),

@@ -13,23 +13,18 @@ limitations under the License.
 
 use stdng::lock_ptr;
 
-use crate::apis::{normalize_volume_name, Volume};
+use crate::apis::{normalize_volume_name, Volume, VolumeState};
 use crate::FlameError;
 
 use super::NoneEngine;
 
 impl NoneEngine {
     // Volume records are small, memory-only snapshots. One map lock makes name
-    // and identity admission, revision checks and replacement atomic.
+    // and identity admission, terminal state checks and replacement atomic.
     pub(super) fn _create_volume(&self, record: &Volume) -> Result<Volume, FlameError> {
         let mut record = record.clone();
         record.attributes.name = normalize_volume_name(record.name())?;
         record.validate()?;
-        if record.revision != 1 {
-            return Err(FlameError::InvalidConfig(
-                "new volume record must start at revision 1".into(),
-            ));
-        }
         record.events.clear();
         let mut volumes = lock_ptr!(self.volumes)?;
         if volumes.contains_key(record.name()) {
@@ -60,9 +55,9 @@ impl NoneEngine {
         let current = volumes.get(candidate.name()).ok_or_else(|| {
             FlameError::NotFound(format!("volume <{}> not found", candidate.name()))
         })?;
-        if current.id != candidate.id || current.revision != candidate.revision {
+        if current.id != candidate.id {
             return Err(FlameError::VersionMismatch(
-                "volume identity or revision changed".into(),
+                "volume identity changed".into(),
             ));
         }
         if current.attributes != candidate.attributes
@@ -83,30 +78,22 @@ impl NoneEngine {
             ));
         }
         candidate.events.clear();
-        candidate.revision = candidate
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| FlameError::InvalidState("volume revision exhausted".into()))?;
+        // Merge late provisioning information without reopening deletion.
+        if current.state == VolumeState::Deleting {
+            candidate.state = VolumeState::Deleting;
+        }
         volumes.insert(candidate.name().into(), candidate.clone());
         Ok(candidate)
     }
 
-    pub(super) fn _delete_volume(
-        &self,
-        name: &str,
-        id: &str,
-        revision: u64,
-    ) -> Result<(), FlameError> {
-        let name = normalize_volume_name(name)?;
+    pub(super) fn _delete_volume(&self, id: &str) -> Result<(), FlameError> {
         let mut volumes = lock_ptr!(self.volumes)?;
-        let Some(current) = volumes.get(&name) else {
+        let Some(name) = volumes
+            .iter()
+            .find_map(|(name, current)| (current.id == id).then(|| name.clone()))
+        else {
             return Ok(());
         };
-        if current.id != id || current.revision != revision {
-            return Err(FlameError::VersionMismatch(
-                "volume identity or revision changed".into(),
-            ));
-        }
         volumes.remove(&name);
         Ok(())
     }
@@ -118,24 +105,28 @@ mod tests {
     use crate::apis::VolumeAttributes;
 
     #[tokio::test]
-    async fn revision_exhaustion_does_not_change_the_record() {
+    async fn stale_update_cannot_revert_deleting_but_can_resolve_backend() {
         let engine = NoneEngine::empty();
-        let mut volume = Volume::new(VolumeAttributes {
+        let volume = Volume::new(VolumeAttributes {
             name: "workspace".into(),
             driver: "nfs".into(),
             parameters: Default::default(),
             capacity_bytes: None,
             read_only: false,
         });
-        volume.revision = u64::MAX;
-        {
-            let mut volumes = lock_ptr!(engine.volumes).unwrap();
-            volumes.insert(volume.name().into(), volume.clone());
-        }
-        assert!(matches!(
-            engine._update_volume(&volume),
-            Err(FlameError::InvalidState(_))
-        ));
-        assert_eq!(engine._get_volume(volume.name()).unwrap(), Some(volume));
+        engine._create_volume(&volume).unwrap();
+        let mut deleting = volume.clone();
+        deleting.state = VolumeState::Deleting;
+        engine._update_volume(&deleting).unwrap();
+        let mut stale = volume.clone();
+        stale.state = VolumeState::Ready;
+        stale.driver_name = Some("nfs.csi.k8s.io".into());
+        stale.volume_handle = Some("opaque".into());
+        stale.volume_context = [("share".into(), "/workspace".into())].into();
+        stale.capacity_bytes = Some(2048);
+        let updated = engine._update_volume(&stale).unwrap();
+        stale.state = VolumeState::Deleting;
+        assert_eq!(updated, stale);
+        assert_eq!(engine._get_volume(volume.name()).unwrap(), Some(updated));
     }
 }

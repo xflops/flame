@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::apis::{normalize_volume_name, validate_volume_name, Volume};
+use crate::apis::{normalize_volume_name, Volume, VolumeState};
 use crate::FlameError;
 
 use super::{poisoned, FilesystemEngine};
@@ -53,7 +53,6 @@ impl FilesystemEngine {
     }
 
     fn volume_entry(&self, name: &str) -> Result<Option<Arc<VolumeEntry>>, FlameError> {
-        validate_volume_name(name)?;
         Ok(self.volumes.read().map_err(poisoned)?.get(name).cloned())
     }
 
@@ -166,11 +165,6 @@ impl FilesystemEngine {
         let mut record = record.clone();
         record.attributes.name = normalize_volume_name(record.name())?;
         record.validate()?;
-        if record.revision != 1 {
-            return Err(FlameError::InvalidConfig(
-                "new volume record must start at revision 1".into(),
-            ));
-        }
         let entry = Arc::new(VolumeEntry::new(&record));
         // A fresh entry is locked before publication, as for other entities.
         let _guard = entry.lock.try_write().map_err(storage_error)?;
@@ -231,9 +225,9 @@ impl FilesystemEngine {
         let current = self.read_volume(candidate.name())?.ok_or_else(|| {
             FlameError::NotFound(format!("volume <{}> not found", candidate.name()))
         })?;
-        if current.id != candidate.id || current.revision != candidate.revision {
+        if current.id != candidate.id {
             return Err(FlameError::VersionMismatch(
-                "volume identity or revision changed".into(),
+                "volume identity changed".into(),
             ));
         }
         if current.attributes != candidate.attributes
@@ -255,32 +249,39 @@ impl FilesystemEngine {
         }
         let mut updated = candidate.clone();
         updated.events.clear();
-        updated.revision = updated
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| FlameError::InvalidState("volume revision exhausted".into()))?;
+        // Provisioning may finish from an older snapshot after deletion starts.
+        // Keep its backend information, but deletion is terminal under this lock.
+        if current.state == VolumeState::Deleting {
+            updated.state = VolumeState::Deleting;
+        }
         self.write_volume(&updated)?;
         Ok(updated)
     }
 
-    pub(super) async fn _delete_volume(
-        &self,
-        name: &str,
-        id: &str,
-        revision: u64,
-    ) -> Result<(), FlameError> {
-        let name = normalize_volume_name(name)?;
-        let entry = self
-            .volume_entry(&name)?
-            .ok_or_else(|| FlameError::NotFound(format!("volume <{name}> not found")))?;
+    pub(super) async fn _delete_volume(&self, id: &str) -> Result<(), FlameError> {
+        let found = {
+            let entries = self.volumes.read().map_err(poisoned)?;
+            entries
+                .iter()
+                .find_map(|(name, entry)| (entry.id == id).then(|| (name.clone(), entry.clone())))
+        };
+        let Some((name, entry)) = found else {
+            return Ok(());
+        };
         let _guard = entry.lock.write().await;
-        self.validate_volume_entry(&name, &entry)?;
+        // A queued delete may outlive this entry and its name may be reused.
+        // Validate the original entry before touching the canonical file path.
+        match self.validate_volume_entry(&name, &entry) {
+            Ok(()) => {}
+            Err(FlameError::NotFound(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        }
         let current = self
             .read_volume(&name)?
             .ok_or_else(|| FlameError::NotFound(format!("volume <{name}> not found")))?;
-        if current.id != id || current.revision != revision {
+        if current.id != id {
             return Err(FlameError::VersionMismatch(
-                "volume identity or revision changed".into(),
+                "volume identity changed".into(),
             ));
         }
         fs::remove_file(self.volume_path(&name)).map_err(storage_error)?;
