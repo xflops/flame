@@ -51,7 +51,7 @@ impl FlameThread for ScheduleRunner {
         let schedule_interval = Duration::from_millis(schedule_interval);
 
         loop {
-            let mut ctx = Context::new(self.controller.clone(), &options)?;
+            let mut ctx = Context::new(self.controller.clone(), &options).await?;
 
             // Same `ctx` (and thus same in-memory `plugins`) is used for every action.
             for action in ctx.actions.clone() {

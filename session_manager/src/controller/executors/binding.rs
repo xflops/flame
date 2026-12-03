@@ -39,7 +39,7 @@ impl BindingState {
                 ))
             })?
         };
-        self.storage.get_session_ptr(ssn_id)?;
+        self.storage.get_session_ptr(ssn_id).await?;
 
         let mut e = lock_ptr!(self.executor)?;
         e.set_state(ExecutorState::Bound);
@@ -69,7 +69,7 @@ impl BindingState {
             FlameError::InvalidState(format!("Executor <{}> has no bound session", executor.id))
         })?;
         let retry_limit = self.storage.session_retry_limits();
-        let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()) {
+        let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()).await {
             Ok(session) => session,
             // A deleted session's late worker response must still complete
             // executor cleanup.

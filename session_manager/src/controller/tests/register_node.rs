@@ -122,12 +122,13 @@ async fn cleanup_ack_fails_interrupted_task_without_retry() {
         .create_task(session.id.clone(), None, None)
         .await
         .unwrap();
-    let session_ptr = storage.get_session_ptr(session.id.clone()).unwrap();
+    let session_ptr = storage.get_session_ptr(session.id.clone()).await.unwrap();
     let task_ptr = storage
         .get_task_ptr(TaskGID {
             ssn_id: session.id.clone(),
             task_id: task.id,
         })
+        .await
         .unwrap();
     storage
         .update_task_state(session_ptr, task_ptr, TaskState::Running, None)

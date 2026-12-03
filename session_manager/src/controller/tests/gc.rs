@@ -53,6 +53,7 @@ async fn closed_history_expires_only_after_cutoff() {
     controller.close_session("closed".into()).await.unwrap();
     let completed = storage
         .get_session("closed".into())
+        .await
         .unwrap()
         .completion_time
         .unwrap();
@@ -60,7 +61,7 @@ async fn closed_history_expires_only_after_cutoff() {
         .collect_history_at(completed + Duration::days(30))
         .await
         .unwrap();
-    assert!(storage.get_session("closed".into()).is_ok());
+    assert!(storage.get_session("closed".into()).await.is_ok());
     controller
         .collect_history_at(completed + Duration::days(30) + Duration::seconds(1))
         .await
@@ -73,7 +74,7 @@ async fn closed_history_retires_without_changing_assigned_executor() {
     let controller = fixture().await;
     let storage = controller.storage();
     create(&controller, "open").await;
-    assert!(storage.get_session("open".into()).unwrap().is_open());
+    assert!(storage.get_session("open".into()).await.unwrap().is_open());
     create(&controller, "closed").await;
     storage
         .register_node(&Node {
@@ -90,14 +91,16 @@ async fn closed_history_retires_without_changing_assigned_executor() {
     executor.state = ExecutorState::Unbinding;
     storage.update_executor(&executor).await.unwrap();
     controller.close_session("closed".into()).await.unwrap();
-    let expected = storage.get_session_ptr("closed".into()).unwrap();
+    let expected = storage.get_session_ptr("closed".into()).await.unwrap();
     assert!(controller.stale_session(&expected).await.unwrap());
-    assert!(storage.get_session("closed".into()).is_err());
-    let retained = storage.get_executor_ptr(executor.id).unwrap();
-    let retained = stdng::lock_ptr!(retained).unwrap();
-    assert_eq!(retained.ssn_id.as_deref(), Some("closed"));
-    assert_eq!(retained.state, ExecutorState::Unbinding);
-    assert!(storage.get_session("open".into()).unwrap().is_open());
+    assert!(storage.get_session("closed".into()).await.is_err());
+    {
+        let retained = storage.get_executor_ptr(executor.id).unwrap();
+        let retained = stdng::lock_ptr!(retained).unwrap();
+        assert_eq!(retained.ssn_id.as_deref(), Some("closed"));
+        assert_eq!(retained.state, ExecutorState::Unbinding);
+    }
+    assert!(storage.get_session("open".into()).await.unwrap().is_open());
 }
 
 #[tokio::test]
@@ -106,33 +109,38 @@ async fn stale_candidate_cannot_delete_recreated_id() {
     let storage = controller.storage();
     create(&controller, "same").await;
     controller.close_session("same".into()).await.unwrap();
-    let observed = storage.get_session("same".into()).unwrap();
-    let expected = storage.get_session_ptr("same".into()).unwrap();
+    let observed = storage.get_session("same".into()).await.unwrap();
+    let expected = storage.get_session_ptr("same".into()).await.unwrap();
     controller.delete_session("same".into()).await.unwrap();
     create(&controller, "same").await;
     controller.close_session("same".into()).await.unwrap();
     // Match the old metadata to exercise the pointer identity check itself.
     {
-        let replacement = storage.get_session_ptr("same".into()).unwrap();
+        let replacement = storage.get_session_ptr("same".into()).await.unwrap();
         let mut session = stdng::lock_ptr!(replacement).unwrap();
         session.version = observed.version;
         session.creation_time = observed.creation_time;
         session.completion_time = observed.completion_time;
     }
     assert!(!controller.stale_session(&expected).await.unwrap());
-    assert!(storage.get_session("same".into()).is_ok());
+    assert!(storage.get_session("same".into()).await.is_ok());
 }
 
 #[tokio::test]
 async fn open_session_cannot_be_staled() {
     let controller = fixture().await;
     create(&controller, "open").await;
-    let expected = controller.storage().get_session_ptr("open".into()).unwrap();
+    let expected = controller
+        .storage()
+        .get_session_ptr("open".into())
+        .await
+        .unwrap();
     assert!(!controller.stale_session(&expected).await.unwrap());
     assert!(controller.delete_session("open".into()).await.is_err());
     assert!(controller
         .storage()
         .get_session("open".into())
+        .await
         .unwrap()
         .is_open());
 }
@@ -145,12 +153,12 @@ async fn closed_retirement_does_not_revalidate_cached_task_counters() {
     for id in ["stale", "manual"] {
         create(&controller, id).await;
         controller.close_session(id.into()).await.unwrap();
-        let shared = storage.get_session_ptr(id.into()).unwrap();
+        let shared = storage.get_session_ptr(id.into()).await.unwrap();
         let mut session = stdng::lock_ptr!(shared).unwrap();
         session.task_counts.pending = 1;
         session.task_counts.running = 1;
     }
-    let expected = storage.get_session_ptr("stale".into()).unwrap();
+    let expected = storage.get_session_ptr("stale".into()).await.unwrap();
     assert!(controller.stale_session(&expected).await.unwrap());
     controller.delete_session("manual".into()).await.unwrap();
     assert!(storage.list_sessions(None).await.unwrap().is_empty());
@@ -164,7 +172,7 @@ async fn busy_session_mutex_does_not_block_other_ids() {
     create(&controller, "first").await;
     create(&controller, "second").await;
     controller.close_session("first".into()).await.unwrap();
-    let expected = storage.get_session_ptr("first".into()).unwrap();
+    let expected = storage.get_session_ptr("first".into()).await.unwrap();
     {
         let _busy = stdng::lock_ptr!(expected).unwrap();
         assert!(!controller
@@ -177,7 +185,11 @@ async fn busy_session_mutex_does_not_block_other_ids() {
         .create_task("second".into(), None, None)
         .await
         .unwrap();
-    assert!(storage.get_session("first".into()).unwrap().is_closed());
+    assert!(storage
+        .get_session("first".into())
+        .await
+        .unwrap()
+        .is_closed());
 }
 
 #[test]
@@ -242,17 +254,24 @@ async fn collection_removes_closed_history_and_preserves_open_session_and_execut
 
     let now = chrono::Utc::now() + chrono::Duration::days(40);
     controller.collect_history_at(now).await.unwrap();
-    assert!(storage.get_session("expired".into()).is_err());
+    assert!(storage.get_session("expired".into()).await.is_err());
     assert_eq!(
-        storage.get_session("open".into()).unwrap().status.state,
+        storage
+            .get_session("open".into())
+            .await
+            .unwrap()
+            .status
+            .state,
         SessionState::Open
     );
-    assert!(storage.get_session("unbinding".into()).is_err());
-    let retained = storage.get_executor_ptr(executor.id).unwrap();
-    let retained = stdng::lock_ptr!(retained).unwrap();
-    assert_eq!(retained.ssn_id.as_deref(), Some("unbinding"));
-    assert_eq!(retained.state, ExecutorState::Unbinding);
-    assert!(storage.get_session("open".into()).unwrap().is_open());
+    assert!(storage.get_session("unbinding".into()).await.is_err());
+    {
+        let retained = storage.get_executor_ptr(executor.id).unwrap();
+        let retained = stdng::lock_ptr!(retained).unwrap();
+        assert_eq!(retained.ssn_id.as_deref(), Some("unbinding"));
+        assert_eq!(retained.state, ExecutorState::Unbinding);
+    }
+    assert!(storage.get_session("open".into()).await.unwrap().is_open());
 }
 
 /// An invalid timestamp defers one candidate without blocking collection or live tasks.
@@ -266,14 +285,14 @@ async fn invalid_timestamp_does_not_block_another_session() {
     storage.close_session("invalid".into()).await.unwrap();
     storage.close_session("expired".into()).await.unwrap();
     let now = chrono::Utc::now() + chrono::Duration::days(40);
-    let invalid = storage.get_session_ptr("invalid".into()).unwrap();
+    let invalid = storage.get_session_ptr("invalid".into()).await.unwrap();
     {
         let mut session = stdng::lock_ptr!(invalid).unwrap();
         session.completion_time = Some(session.creation_time - chrono::Duration::seconds(1));
     }
     controller.collect_history_at(now).await.unwrap();
-    assert!(storage.get_session("invalid".into()).is_ok());
-    assert!(storage.get_session("expired".into()).is_err());
+    assert!(storage.get_session("invalid".into()).await.is_ok());
+    assert!(storage.get_session("expired".into()).await.is_err());
     storage
         .create_task("live".into(), None, None)
         .await
@@ -283,8 +302,8 @@ async fn invalid_timestamp_does_not_block_another_session() {
         session.completion_time = Some(session.creation_time);
     }
     controller.collect_history_at(now).await.unwrap();
-    assert!(storage.get_session("invalid".into()).is_err());
-    assert!(storage.get_session("live".into()).unwrap().is_open());
+    assert!(storage.get_session("invalid".into()).await.is_err());
+    assert!(storage.get_session("live".into()).await.unwrap().is_open());
 }
 
 /// Storage queries include sessions restored before the Controller was initialized.
@@ -311,7 +330,7 @@ async fn controller_collects_history_present_before_initialization() {
         .collect_history_at(chrono::Utc::now() + chrono::Duration::days(40))
         .await
         .unwrap();
-    assert!(storage.get_session("restored".into()).is_err());
+    assert!(storage.get_session("restored".into()).await.is_err());
 }
 
 /// GC applies its completion cutoff after listing Closed session metadata.
@@ -332,13 +351,16 @@ async fn collection_filters_closed_history_by_completion_cutoff() {
         ("recent", now - chrono::Duration::days(1)),
         ("future", now + chrono::Duration::seconds(1)),
     ] {
-        let shared = storage.get_session_ptr(id.into()).unwrap();
+        let shared = storage.get_session_ptr(id.into()).await.unwrap();
         stdng::lock_ptr!(shared).unwrap().completion_time = Some(completed);
     }
     controller.collect_history_at(now).await.unwrap();
-    assert!(storage.get_session("expired".into()).is_err());
+    assert!(storage.get_session("expired".into()).await.is_err());
     for id in ["boundary", "recent", "future", "open"] {
-        assert!(storage.get_session(id.into()).is_ok(), "retained {id}");
+        assert!(
+            storage.get_session(id.into()).await.is_ok(),
+            "retained {id}"
+        );
     }
 }
 
@@ -358,7 +380,7 @@ async fn collection_reaches_later_pages_when_first_page_is_deferred() {
     let page = storage.list_sessions(Some(&filter)).await.unwrap();
     assert_eq!(page.len(), 100);
     for session in page {
-        let shared = storage.get_session_ptr(session.id).unwrap();
+        let shared = storage.get_session_ptr(session.id).await.unwrap();
         let mut session = stdng::lock_ptr!(shared).unwrap();
         session.completion_time = Some(now - chrono::Duration::days(1));
     }
@@ -415,7 +437,7 @@ async fn restart_cleanup_finds_staged_history_and_preserves_reused_live_session(
     storage.create_session(attributes.clone()).await.unwrap();
     storage.close_session("same".into()).await.unwrap();
     storage
-        .stale_session(&storage.get_session_ptr("same".into()).unwrap())
+        .stale_session(&storage.get_session_ptr("same".into()).await.unwrap())
         .await
         .unwrap();
     let history = directory.path().join(".history");
@@ -427,7 +449,11 @@ async fn restart_cleanup_finds_staged_history_and_preserves_reused_live_session(
     let controller = crate::controller::new_ptr(recovered.clone());
     controller.collect_history().await.unwrap();
     assert!(fs::read_dir(&history).unwrap().next().is_none());
-    assert!(recovered.get_session("same".into()).unwrap().is_open());
+    assert!(recovered
+        .get_session("same".into())
+        .await
+        .unwrap()
+        .is_open());
     assert!(directory.path().join("sessions/same/metadata").exists());
 }
 

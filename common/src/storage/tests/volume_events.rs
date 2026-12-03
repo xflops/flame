@@ -188,7 +188,7 @@ async fn volume_deletion_and_name_reuse_do_not_inherit_events_or_remove_session_
         assert_ne!(replacement.id, volume.id);
         assert!(replacement.events.is_empty());
         assert_eq!(
-            storage.get_session(session_id).unwrap().events[0]
+            storage.get_session(session_id).await.unwrap().events[0]
                 .message
                 .as_deref(),
             Some("session event")

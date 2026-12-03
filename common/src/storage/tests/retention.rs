@@ -57,7 +57,7 @@ async fn close_retains_the_same_session_pointer_without_task_indexes() {
         .await
         .unwrap();
     let weak = {
-        let live = storage.get_session_ptr("s".into()).unwrap();
+        let live = storage.get_session_ptr("s".into()).await.unwrap();
         storage.close_session("s".into()).await.unwrap();
         {
             let session = lock_ptr!(live).unwrap();
@@ -71,24 +71,26 @@ async fn close_retains_the_same_session_pointer_without_task_indexes() {
     assert!(weak.upgrade().is_some());
     assert!(Arc::ptr_eq(
         &weak.upgrade().unwrap(),
-        &storage.get_session_ptr("s".into()).unwrap()
+        &storage.get_session_ptr("s".into()).await.unwrap()
     ));
     {
-        let directory = lock_ptr!(storage.sessions).unwrap();
+        let directory = storage.sessions.lock().await;
         assert_eq!(directory.len(), 1);
     }
     let sessions = storage.list_sessions(None).await.unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].task_counts.cancelled, 1);
     assert!(sessions[0].common_data.is_none());
-    let detailed = storage.get_session("s".into()).unwrap();
+    let detailed = storage.get_session("s".into()).await.unwrap();
     assert_eq!(detailed.common_data, Some(Bytes::from_static(b"common")));
-    assert!(lock_ptr!(storage.get_session_ptr("s".into()).unwrap())
-        .unwrap()
-        .tasks_index
-        .is_empty());
+    assert!(
+        lock_ptr!(storage.get_session_ptr("s".into()).await.unwrap())
+            .unwrap()
+            .tasks_index
+            .is_empty()
+    );
     storage
-        .delete_session(&storage.get_session_ptr("s".into()).unwrap())
+        .delete_session(&storage.get_session_ptr("s".into()).await.unwrap())
         .await
         .unwrap();
     assert!(storage.list_sessions(None).await.unwrap().is_empty());
@@ -185,7 +187,7 @@ async fn recovery_keeps_all_sessions_and_skips_closed_task_payloads() {
         sessions.iter().filter(|session| session.is_open()).count(),
         2
     );
-    let closed = recovered.get_session("closed".into()).unwrap();
+    let closed = recovered.get_session("closed".into()).await.unwrap();
     assert_eq!(
         closed.task_counts,
         TaskCounts {
@@ -195,7 +197,7 @@ async fn recovery_keeps_all_sessions_and_skips_closed_task_payloads() {
     );
     assert!(closed.tasks.is_empty());
     assert!(closed.tasks_index.is_empty());
-    assert!(recovered.get_session_ptr("closed".into()).is_ok());
+    assert!(recovered.get_session_ptr("closed".into()).await.is_ok());
     assert!(recovered
         .create_session(attributes("blocked"))
         .await
@@ -314,9 +316,12 @@ async fn resource_pages_preserve_state_priority_and_creation_order() {
         storage.create_session(attributes(id)).await.unwrap();
     }
     {
-        let old_session = storage.get_session_ptr("old-open".into()).unwrap();
+        let old_session = storage.get_session_ptr("old-open".into()).await.unwrap();
         lock_ptr!(old_session).unwrap().creation_time = old;
-        let new_session = storage.get_session_ptr("new-suspended".into()).unwrap();
+        let new_session = storage
+            .get_session_ptr("new-suspended".into())
+            .await
+            .unwrap();
         lock_ptr!(new_session).unwrap().creation_time = new;
     }
     storage

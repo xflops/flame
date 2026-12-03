@@ -108,7 +108,10 @@ mod get_session {
         let attr = create_session_attr("get-test-ssn");
         storage.create_session(attr).await.unwrap();
 
-        let ssn = storage.get_session("get-test-ssn".to_string()).unwrap();
+        let ssn = storage
+            .get_session("get-test-ssn".to_string())
+            .await
+            .unwrap();
         assert_eq!(ssn.id, "get-test-ssn");
     }
 
@@ -117,7 +120,7 @@ mod get_session {
         let ctx = test_context();
         let storage = storage::new_ptr(&ctx).await.unwrap();
 
-        let result = storage.get_session("nonexistent".to_string());
+        let result = storage.get_session("nonexistent".to_string()).await;
         assert!(result.is_err());
     }
 
@@ -129,7 +132,10 @@ mod get_session {
         let attr = create_session_attr("ptr-test-ssn");
         storage.create_session(attr).await.unwrap();
 
-        let ssn_ptr = storage.get_session_ptr("ptr-test-ssn".to_string()).unwrap();
+        let ssn_ptr = storage
+            .get_session_ptr("ptr-test-ssn".to_string())
+            .await
+            .unwrap();
         let ssn = stdng::lock_ptr!(ssn_ptr).unwrap();
         assert_eq!(ssn.id, "ptr-test-ssn");
     }
@@ -153,7 +159,10 @@ mod get_session {
             .await
             .unwrap();
 
-        let ssn = storage.get_session("event-test-ssn".to_string()).unwrap();
+        let ssn = storage
+            .get_session("event-test-ssn".to_string())
+            .await
+            .unwrap();
 
         assert_eq!(ssn.events.len(), 1);
         assert_eq!(ssn.events[0].code, 1001);
@@ -238,7 +247,10 @@ mod close_session {
             .await
             .unwrap();
 
-        let ssn = storage.get_session("verify-close-ssn".to_string()).unwrap();
+        let ssn = storage
+            .get_session("verify-close-ssn".to_string())
+            .await
+            .unwrap();
         assert_eq!(ssn.status.state, SessionState::Closed);
     }
 
@@ -265,6 +277,7 @@ mod close_session {
         assert_eq!(result.unwrap().state, TaskState::Cancelled);
         let closed = storage
             .get_session("close-cancel-pending-ssn".to_string())
+            .await
             .unwrap();
         assert_eq!(closed.task_counts.cancelled, 1);
         assert_eq!(closed.task_counts.pending, 0);
@@ -284,8 +297,9 @@ mod close_session {
             .unwrap();
         let ssn_ptr = storage
             .get_session_ptr("close-running-ssn".to_string())
+            .await
             .unwrap();
-        let task_ptr = storage.get_task_ptr(task.gid()).unwrap();
+        let task_ptr = storage.get_task_ptr(task.gid()).await.unwrap();
         storage
             .update_task_state(ssn_ptr, task_ptr, TaskState::Running, None)
             .await
@@ -296,6 +310,7 @@ mod close_session {
 
         let ssn = storage
             .get_session("close-running-ssn".to_string())
+            .await
             .unwrap();
         assert_eq!(ssn.status.state, SessionState::Open);
     }
@@ -320,13 +335,14 @@ mod delete_session {
             .delete_session(
                 &storage
                     .get_session_ptr("delete-test-ssn".to_string())
+                    .await
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(deleted.id, "delete-test-ssn");
 
-        let result = storage.get_session("delete-test-ssn".to_string());
+        let result = storage.get_session("delete-test-ssn".to_string()).await;
         assert!(result.is_err());
     }
 
@@ -340,7 +356,7 @@ mod delete_session {
             .await
             .unwrap();
         storage.close_session("removed".into()).await.unwrap();
-        let pointer = storage.get_session_ptr("removed".into()).unwrap();
+        let pointer = storage.get_session_ptr("removed".into()).await.unwrap();
         storage.delete_session(&pointer).await.unwrap();
         assert!(storage.delete_session(&pointer).await.is_err());
     }
@@ -363,6 +379,7 @@ mod delete_session {
             .delete_session(
                 &storage
                     .get_session_ptr("list-delete-ssn".to_string())
+                    .await
                     .unwrap(),
             )
             .await
@@ -390,7 +407,10 @@ mod list_sessions {
         storage: &storage::Storage,
         expected: &HashMap<String, VolumeMount>,
     ) {
-        let session = storage.get_session("volume-projection".into()).unwrap();
+        let session = storage
+            .get_session("volume-projection".into())
+            .await
+            .unwrap();
         let listed = storage.list_sessions(None).await.unwrap();
         assert_eq!(session.volumes, *expected);
         assert_eq!(listed.len(), 1);

@@ -246,7 +246,7 @@ async fn missing_active_tasks_allow_executor_cleanup_without_changing_memory_his
         let storage = crate::storage::new_ptr(&config).await.unwrap();
         let (controller, executor_id, task) = completed_task_with_stale_executor_in(storage).await;
         assert!(matches!(
-            controller.storage().get_task_ptr(task.gid()),
+            controller.storage().get_task_ptr(task.gid()).await,
             Err(FlameError::NotFound(_))
         ));
         let before = controller
@@ -302,7 +302,7 @@ async fn missing_active_tasks_allow_executor_cleanup_without_changing_memory_his
         assert_eq!(after.version, before.version);
         assert_eq!(after.output, before.output);
         assert_eq!(after.events.len(), before.events.len());
-        let session = controller.get_session(task.ssn_id).unwrap();
+        let session = controller.get_session(task.ssn_id).await.unwrap();
         assert_eq!(session.task_counts.succeed, 1);
         assert_eq!(session.task_counts.failed, 0);
         assert!(session.tasks.is_empty());
@@ -347,7 +347,7 @@ async fn launch_skips_an_assigned_task_on_cache_miss() {
         .unwrap();
     controller.launch_task(executor_id.clone()).await.unwrap();
     {
-        let session = storage.get_session_ptr(task.ssn_id.clone()).unwrap();
+        let session = storage.get_session_ptr(task.ssn_id.clone()).await.unwrap();
         let mut session = lock_ptr!(session).unwrap();
         session.tasks.remove(&task.id);
         for index in session.tasks_index.values_mut() {
@@ -370,7 +370,7 @@ async fn launch_skips_an_assigned_task_on_cache_miss() {
         TaskState::Running
     );
     assert!(matches!(
-        storage.get_task_ptr(task.gid()),
+        storage.get_task_ptr(task.gid()).await,
         Err(FlameError::NotFound(_))
     ));
 }
@@ -386,7 +386,7 @@ async fn launch_does_not_replay_an_evicted_terminal_task() {
         .is_none());
     assert_eq!(controller.get_executor(executor_id).unwrap().task_id, None);
     assert!(matches!(
-        controller.storage().get_task_ptr(task.gid()),
+        controller.storage().get_task_ptr(task.gid()).await,
         Err(FlameError::NotFound(_))
     ));
     assert_eq!(
@@ -429,7 +429,7 @@ async fn late_completion_keeps_the_committed_terminal_result() {
     assert_eq!(after.output, before.output);
     assert_eq!(after.events.len(), before.events.len());
     assert_eq!(controller.get_executor(executor_id).unwrap().task_id, None);
-    let session = controller.get_session(task.ssn_id).unwrap();
+    let session = controller.get_session(task.ssn_id).await.unwrap();
     assert_eq!(session.task_counts.succeed, 1);
     assert_eq!(session.task_counts.failed, 0);
 }
@@ -499,7 +499,7 @@ async fn unregister_keeps_an_evicted_terminal_task_successful() {
             .state,
         TaskState::Succeed
     );
-    let session = controller.get_session(task.ssn_id).unwrap();
+    let session = controller.get_session(task.ssn_id).await.unwrap();
     assert_eq!(session.task_counts.succeed, 1);
     assert_eq!(session.task_counts.failed, 0);
 }
@@ -690,6 +690,7 @@ async fn interrupt_during_task_launch_preserves_completion_and_stops_next_poll()
     let session = controller
         .storage
         .get_session_ptr("task-wait-session".into())
+        .await
         .unwrap();
     let task_ptr = controller
         .wait_for_task(&session, &executor)
@@ -851,7 +852,7 @@ async fn executor_accumulates_attributes_and_retains_them_on_unbind() {
     assert_eq!(executor.application, "test-app");
     assert_eq!(executor.attributes, expected_attributes);
 
-    let snapshot = controller.snapshot().unwrap();
+    let snapshot = controller.snapshot().await.unwrap();
     let executor = snapshot
         .find_executors(None)
         .unwrap()

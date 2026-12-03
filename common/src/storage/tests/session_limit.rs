@@ -84,9 +84,9 @@ async fn closed_handoff_preserves_history_at_open_limit() {
 
     storage.close_session("ssn-0".to_string()).await.unwrap();
 
-    assert!(storage.get_session_ptr("ssn-0".into()).is_ok());
+    assert!(storage.get_session_ptr("ssn-0".into()).await.is_ok());
     for id in ["ssn-1", "ssn-2"] {
-        assert!(storage.get_session_ptr(id.into()).is_ok());
+        assert!(storage.get_session_ptr(id.into()).await.is_ok());
     }
 
     // Closed history remains in the coordinated in-memory metadata directory.
@@ -153,9 +153,9 @@ async fn closed_handoff_preserves_live_execution_sessions() {
 
     storage.close_session("ssn-1".to_string()).await.unwrap();
 
-    assert!(storage.get_session_ptr("ssn-1".into()).is_ok());
+    assert!(storage.get_session_ptr("ssn-1".into()).await.is_ok());
     for id in ["ssn-0", "ssn-2"] {
-        assert!(storage.get_session_ptr(id.into()).is_ok());
+        assert!(storage.get_session_ptr(id.into()).await.is_ok());
     }
 
     let sessions = storage.list_sessions(None).await.unwrap();

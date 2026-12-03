@@ -73,23 +73,23 @@ async fn open_session_records_session_and_task_events() {
                 .unwrap();
             assert_eq!(events.find_events(scope).unwrap().len(), 1, "{url}");
         }
-        let retained = storage.get_session_ptr(id.clone()).unwrap();
+        let retained = storage.get_session_ptr(id.clone()).await.unwrap();
         let task = storage.create_task(id.clone(), None, None).await.unwrap();
         storage.open_session(id.clone(), None).await.unwrap();
         assert!(Arc::ptr_eq(
             &retained,
-            &storage.get_session_ptr(id.clone()).unwrap()
+            &storage.get_session_ptr(id.clone()).await.unwrap()
         ));
         assert!(lock_ptr!(retained)
             .unwrap()
             .active_task(task.id)
             .unwrap()
             .is_some());
-        let task_ptr = storage.get_task_ptr(task.gid()).unwrap();
+        let task_ptr = storage.get_task_ptr(task.gid()).await.unwrap();
         for state in [TaskState::Running, TaskState::Succeed] {
             storage
                 .update_task_state(
-                    storage.get_session_ptr(id.clone()).unwrap(),
+                    storage.get_session_ptr(id.clone()).await.unwrap(),
                     task_ptr.clone(),
                     state,
                     None,
@@ -139,13 +139,21 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
             .await
             .unwrap();
         storage.open_session(id.clone(), None).await.unwrap();
-        let retained = storage.get_session_ptr(id.clone()).unwrap();
+        let retained = storage.get_session_ptr(id.clone()).await.unwrap();
         let task = storage.create_task(id.clone(), None, None).await.unwrap();
         // Resume publication after another opener has admitted a task.
-        storage.cache_session(snapshot.clone(), None).unwrap();
+        {
+            let mut sessions = storage.sessions.lock().await;
+            let shared = sessions
+                .entry(snapshot.id.clone())
+                .or_insert_with(|| stdng::new_ptr(snapshot.clone()))
+                .clone();
+            let session = lock_ptr!(shared).unwrap();
+            storage.setup_session(&session, None).unwrap();
+        }
         assert!(Arc::ptr_eq(
             &retained,
-            &storage.get_session_ptr(id.clone()).unwrap()
+            &storage.get_session_ptr(id.clone()).await.unwrap()
         ));
         assert!(lock_ptr!(retained)
             .unwrap()
@@ -156,38 +164,41 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
         storage.close_session(id.clone()).await.unwrap();
         assert!(!dir.path().join("session").join(&id).exists());
         // The same stale engine result cannot override Closed or setup events.
-        assert!(matches!(
-            storage.cache_session(snapshot, None),
-            Err(FlameError::InvalidState(_))
-        ));
+        {
+            let mut sessions = storage.sessions.lock().await;
+            let shared = sessions
+                .entry(snapshot.id.clone())
+                .or_insert_with(|| stdng::new_ptr(snapshot.clone()))
+                .clone();
+            let session = lock_ptr!(shared).unwrap();
+            assert!(matches!(
+                storage.setup_session(&session, None),
+                Err(FlameError::InvalidState(_))
+            ));
+        }
         assert!(!dir.path().join("session").join(&id).exists());
         assert_eq!(
-            storage.get_session(id).unwrap().status.state,
+            storage.get_session(id).await.unwrap().status.state,
             SessionState::Closed
         );
     }
 }
 
-/// Checks publication keeps the session locked while setup can access the map.
+/// Checks publication retains the async session map during event setup.
 struct SetupLockCheck {
-    sessions: MutexPtr<HashMap<SessionID, SessionPtr>>,
+    sessions: stdng::AsyncPtr<HashMap<SessionID, SessionPtr>>,
     inner: MemoryEventManager,
     calls: std::sync::atomic::AtomicUsize,
 }
 
 impl EventManager for SetupLockCheck {
-    /// Checks the fresh pointer is published with its mutex already held.
+    /// Checks event setup is serialized with session cache publication.
     fn setup_events(&self, id: EventScope) -> Result<(), FlameError> {
         assert_eq!(id.kind, EventKind::Session);
-        let session_id = &id.name;
-        let ptr = {
-            let sessions = self.sessions.try_lock().expect("map held during event IO");
-            sessions
-                .get(session_id)
-                .expect("session was not published")
-                .clone()
-        };
-        assert!(ptr.try_lock().is_none(), "unlocked session during setup");
+        assert!(
+            self.sessions.try_lock().is_err(),
+            "session map was released during event setup"
+        );
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.setup_events(id)
     }
@@ -213,10 +224,9 @@ impl EventManager for SetupLockCheck {
     }
 }
 
-/// Fresh publication and cached reopen both serialize setup using only
-/// the individual session mutex, leaving unrelated session lookups free.
+/// Fresh publication and cached reopen serialize setup with session map changes.
 #[tokio::test]
-async fn open_session_event_setup_holds_only_its_session_lock() {
+async fn open_session_event_setup_holds_async_session_map() {
     let mut storage = test_storage("none", Arc::new(MemoryEventManager::new())).await;
     let events = Arc::new(SetupLockCheck {
         sessions: storage.sessions.clone(),
@@ -269,6 +279,7 @@ async fn close_removes_session_and_task_events_and_skips_late_writes() {
         assert_eq!(
             storage
                 .get_session(session.id.clone())
+                .await
                 .unwrap()
                 .events
                 .len(),
@@ -280,6 +291,7 @@ async fn close_removes_session_and_task_events_and_skips_late_writes() {
         assert!(closed.events.is_empty());
         assert!(storage
             .get_session(session.id.clone())
+            .await
             .unwrap()
             .events
             .is_empty());
@@ -316,8 +328,8 @@ async fn failed_close_preserves_open_session_events() {
         let task = storage.create_task(id.clone(), None, None).await.unwrap();
         storage
             .update_task_state(
-                storage.get_session_ptr(id.clone()).unwrap(),
-                storage.get_task_ptr(task.gid()).unwrap(),
+                storage.get_session_ptr(id.clone()).await.unwrap(),
+                storage.get_task_ptr(task.gid()).await.unwrap(),
                 TaskState::Running,
                 None,
             )
@@ -330,7 +342,7 @@ async fn failed_close_preserves_open_session_events() {
             .events
             .len();
         assert!(storage.close_session(id.clone()).await.is_err());
-        let session = storage.get_session(id.clone()).unwrap();
+        let session = storage.get_session(id.clone()).await.unwrap();
         assert_eq!(session.status.state, SessionState::Open);
         assert_eq!(session.events[0].message.as_deref(), Some("before"));
         assert_eq!(
@@ -344,7 +356,10 @@ async fn failed_close_preserves_open_session_events() {
         );
         assert!(dir.path().join("session").join(&id).exists());
         storage.record_event(scope, event("after")).await.unwrap();
-        assert_eq!(storage.get_session(id).unwrap().events.len(), previous + 2);
+        assert_eq!(
+            storage.get_session(id).await.unwrap().events.len(),
+            previous + 2
+        );
     }
 }
 
@@ -363,14 +378,14 @@ async fn delete_drops_events_from_writers_with_a_retained_cache_pointer() {
             })
             .await
             .unwrap();
-        let retained = storage.get_session_ptr(id.clone()).unwrap();
+        let retained = storage.get_session_ptr(id.clone()).await.unwrap();
         storage
             .record_event(EventScope::session(id.clone()), event("before"))
             .await
             .unwrap();
         storage.close_session(id.clone()).await.unwrap();
         storage
-            .delete_session(&storage.get_session_ptr(id.clone()).unwrap())
+            .delete_session(&storage.get_session_ptr(id.clone()).await.unwrap())
             .await
             .unwrap();
         assert_eq!(
@@ -417,19 +432,24 @@ async fn recovery_cleans_closed_events_and_keeps_open_events() {
             .await
             .unwrap();
         let recovered = Storage {
-            sessions: stdng::new_ptr(HashMap::new()),
+            sessions: stdng::async_ptr(HashMap::new()),
             event_manager: Arc::new(FsEventManager::new(dir.path().to_str().unwrap()).unwrap()),
             ..storage.clone()
         };
         recovered.load_data().await.unwrap();
         assert!(recovered
             .get_session("closed".to_string())
+            .await
             .unwrap()
             .events
             .is_empty());
         assert!(!dir.path().join("session").join("closed").exists());
         assert_eq!(
-            recovered.get_session("open".to_string()).unwrap().events[0]
+            recovered
+                .get_session("open".to_string())
+                .await
+                .unwrap()
+                .events[0]
                 .message
                 .as_deref(),
             Some("open")
@@ -472,12 +492,17 @@ async fn recovery_preserves_running_task_history_in_closed_sessions() {
     let persisted = storage.engine.get_task(task.gid()).await.unwrap();
     let recovered = Storage {
         engine: engine::connect(&url).await.unwrap(),
-        sessions: stdng::new_ptr(HashMap::new()),
+        sessions: stdng::async_ptr(HashMap::new()),
         ..storage.clone()
     };
     recovered.load_data().await.unwrap();
     assert_eq!(
-        recovered.get_session(id.clone()).unwrap().status.state,
+        recovered
+            .get_session(id.clone())
+            .await
+            .unwrap()
+            .status
+            .state,
         SessionState::Closed
     );
     let history = recovered.get_task_metadata(id, task.id).await.unwrap();
@@ -525,6 +550,7 @@ async fn cleanup_failure_keeps_cached_session_closed() {
     assert_eq!(
         storage
             .get_session("failure".to_string())
+            .await
             .unwrap()
             .status
             .state,
@@ -536,6 +562,7 @@ async fn cleanup_failure_keeps_cached_session_closed() {
         .unwrap();
     assert!(storage
         .get_session("failure".to_string())
+        .await
         .unwrap()
         .events
         .is_empty());

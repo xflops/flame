@@ -107,7 +107,7 @@ async fn create_stored_test_session(storage: &StoragePtr) -> (String, SessionPtr
         })
         .await
         .unwrap();
-    let ssn_ptr = storage.get_session_ptr(ssn_id.clone()).unwrap();
+    let ssn_ptr = storage.get_session_ptr(ssn_id.clone()).await.unwrap();
     (ssn_id, ssn_ptr)
 }
 

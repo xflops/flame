@@ -170,7 +170,7 @@ fn assert_dispatch_reuses_idle_executors(task_counts: &[usize]) -> Result<(), Fl
     }
 
     let options = PluginsOptions::default();
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
 
     let dispatch = DispatchAction::new_ptr();
     tokio_test::block_on(dispatch.execute(&mut ctx))?;
@@ -260,7 +260,7 @@ fn dispatch_binds_the_emptier_executor(both_hold_wanted: bool) -> Result<bool, F
         policies: vec!["priority".to_string(), "drf".to_string(), "das".to_string()],
         ..Default::default()
     };
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
 
     let bound = controller.get_executor(larger_id)?.ssn_id.as_ref() == Some(&session.id);
@@ -322,7 +322,7 @@ fn dispatch_binds_the_executor_idle_longest() -> Result<bool, FlameError> {
         policies: vec!["priority".to_string(), "drf".to_string(), "das".to_string()],
         ..Default::default()
     };
-    let mut ctx = Context::new(controller.clone(), &options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
     Ok(controller.get_executor(larger_id)?.ssn_id.as_ref() == Some(&session.id))
 }
@@ -360,7 +360,8 @@ fn gang_dispatch(batch_size: u32, idle: usize) -> Result<usize, FlameError> {
         tokio_test::block_on(controller.register_executor(&executor))?;
     }
 
-    let mut ctx = Context::new(controller.clone(), &PluginsOptions::default())?;
+    let mut ctx =
+        tokio_test::block_on(Context::new(controller.clone(), &PluginsOptions::default()))?;
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
 
     Ok(tokio_test::block_on(controller.list_executors(None))?
@@ -404,7 +405,8 @@ fn gang_cycles(batch_size: u32, idle: usize, cycles: usize) -> Result<(usize, us
     }
 
     for _ in 0..cycles {
-        let mut ctx = Context::new(controller.clone(), &PluginsOptions::default())?;
+        let mut ctx =
+            tokio_test::block_on(Context::new(controller.clone(), &PluginsOptions::default()))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
         tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
         for executor in tokio_test::block_on(controller.list_executors(None))? {
@@ -459,7 +461,7 @@ fn competing_gangs(policies: &[&str], size: u32, cycles: usize) -> Result<Vec<us
         ..Default::default()
     };
     for _ in 0..cycles {
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
         tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
         for executor in tokio_test::block_on(controller.list_executors(None))? {
@@ -540,7 +542,7 @@ fn node_named(name: &str, state: NodeState) -> Node {
 }
 
 fn cycle(controller: &ControllerPtr, options: &PluginsOptions) -> Result<(), FlameError> {
-    let mut ctx = Context::new(controller.clone(), options)?;
+    let mut ctx = tokio_test::block_on(Context::new(controller.clone(), options))?;
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
     tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
     for executor in tokio_test::block_on(controller.list_executors(None))? {
@@ -635,7 +637,7 @@ fn assert_dispatch_limit_preserves_das(
     ))?;
 
     for _ in 0..3 {
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
         assert_eq!(
             tokio_test::block_on(controller.list_executors(None))?
@@ -688,7 +690,7 @@ fn assert_application_limit_spans_sessions(
         }))?;
     tokio_test::block_on(controller.create_task(second_session.id, None, None))?;
     for cycle in 0..3 {
-        let mut ctx = Context::new(controller.clone(), &options)?;
+        let mut ctx = tokio_test::block_on(Context::new(controller.clone(), &options))?;
         tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
         tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
         let executors = tokio_test::block_on(controller.list_executors(None))?;

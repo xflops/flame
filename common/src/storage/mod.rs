@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use stdng::{ensure, lock_ptr, trace_fn, MutexPtr};
+use stdng::{ensure, lock_ptr, trace_fn, AsyncPtr, MutexPtr};
 
 use crate::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationPtr, ApplicationState, Event,
@@ -77,13 +77,12 @@ fn selected_pointers<T>(
 pub struct Storage {
     context: FlameClusterContext,
     engine: EnginePtr,
-    sessions: MutexPtr<HashMap<SessionID, SessionPtr>>,
+    sessions: AsyncPtr<HashMap<SessionID, SessionPtr>>,
     executors: MutexPtr<HashMap<ExecutorID, ExecutorPtr>>,
     nodes: MutexPtr<HashMap<String, NodePtr>>,
     applications: MutexPtr<HashMap<String, ApplicationPtr>>,
     event_manager: EventManagerPtr,
     max_sessions: Option<usize>,
-    session_admission: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameError> {
@@ -97,13 +96,12 @@ pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameEr
     Ok(Arc::new(Storage {
         context: config.clone(),
         engine: engine::connect(&config.cluster.storage).await?,
-        sessions: stdng::new_ptr(HashMap::new()),
+        sessions: stdng::async_ptr(HashMap::new()),
         executors: stdng::new_ptr(HashMap::new()),
         nodes: stdng::new_ptr(HashMap::new()),
         applications: stdng::new_ptr(HashMap::new()),
         event_manager,
         max_sessions: config.cluster.limits.max_sessions,
-        session_admission: Arc::new(tokio::sync::Mutex::new(())),
     }))
 }
 
@@ -240,14 +238,17 @@ impl Storage {
         self.context.cluster.recovery.session.retry_limits
     }
 
-    pub fn snapshot(&self) -> Result<StorageSnapshot, FlameError> {
+    pub async fn snapshot(&self) -> Result<StorageSnapshot, FlameError> {
         let applications = lock_ptr!(self.applications)?
             .values()
             .map(|ptr| Ok((*lock_ptr!(ptr)?).clone()))
             .collect::<Result<Vec<_>, FlameError>>()?;
         // Closed sessions remain visible to scheduler lifecycle decisions.
         // Suspended execution sessions have no demand and remain omitted.
-        let live = lock_ptr!(self.sessions)?
+        let live = self
+            .sessions
+            .lock()
+            .await
             .values()
             .cloned()
             .collect::<Vec<_>>();
@@ -314,7 +315,7 @@ impl Storage {
                 session.cache_task(&task);
             }
             {
-                let mut directory = lock_ptr!(self.sessions)?;
+                let mut directory = self.sessions.lock().await;
                 directory.insert(session.id.clone(), stdng::new_ptr(session));
             }
         }
@@ -359,8 +360,8 @@ impl Storage {
     }
 
     /// Reject Closed sessions for operations requiring active execution.
-    fn require_live_session(&self, id: &str) -> Result<SessionPtr, FlameError> {
-        let session = self.get_session_ptr(id.to_string())?;
+    async fn require_live_session(&self, id: &str) -> Result<SessionPtr, FlameError> {
+        let session = self.get_session_ptr(id.to_string()).await?;
         ensure!(
             !lock_ptr!(session)?.is_closed(),
             FlameError::InvalidState(format!("Session <{id}> is closed"))
@@ -368,14 +369,17 @@ impl Storage {
         Ok(session)
     }
 
-    /// Call while holding the lifecycle admission gate; no directory lock crosses I/O.
-    fn admit_open_session(&self) -> Result<(), FlameError> {
+    /// Reject when the Open count among cached pointers is already at the limit.
+    /// The caller holds the map.
+    fn ensure_open_capacity<'a>(
+        &self,
+        cached: impl IntoIterator<Item = &'a SessionPtr>,
+    ) -> Result<(), FlameError> {
         let Some(max) = self.max_sessions else {
             return Ok(());
         };
-        let directory = lock_ptr!(self.sessions)?;
         let mut open = 0;
-        for session in directory.values() {
+        for session in cached {
             if lock_ptr!(session)?.is_open() {
                 open += 1;
             }
@@ -587,15 +591,18 @@ impl Storage {
                     ssn_id: ssn_id.clone(),
                     task_id,
                 };
-                let active = self.get_session_ptr(ssn_id.clone()).and_then(|session| {
-                    let ssn = lock_ptr!(session)?;
-                    ssn.active_task(task_id)
-                });
+                let active = self
+                    .get_session_ptr(ssn_id.clone())
+                    .await
+                    .and_then(|session| {
+                        let ssn = lock_ptr!(session)?;
+                        ssn.active_task(task_id)
+                    });
                 if let Ok(Some(_)) = active {
                     match self.engine.retry_task(gid.clone()).await {
                         Ok(task) => {
                             // Update the in-memory session with the retried task
-                            if let Ok(ssn_ptr) = self.get_session_ptr(ssn_id.clone()) {
+                            if let Ok(ssn_ptr) = self.get_session_ptr(ssn_id.clone()).await {
                                 if let Ok(mut ssn) = lock_ptr!(ssn_ptr) {
                                     if ssn.tasks.contains_key(&task.id) {
                                         let _ = ssn.update_task(&task);
@@ -635,35 +642,29 @@ impl Storage {
     }
 
     pub async fn create_session(&self, attr: SessionAttributes) -> Result<Session, FlameError> {
-        let _admission = self.session_admission.lock().await;
-        {
-            let directory = lock_ptr!(self.sessions)?;
-            ensure!(
-                !directory.contains_key(&attr.id),
-                FlameError::AlreadyExist(format!("session <{}>", attr.id))
-            )?;
-        }
-        self.admit_open_session()?;
+        let mut directory = self.sessions.lock().await;
+        ensure!(
+            !directory.contains_key(&attr.id),
+            FlameError::AlreadyExist(format!("session <{}>", attr.id))
+        )?;
+        self.ensure_open_capacity(directory.values())?;
         let session = self.engine.create_session(attr).await?;
         event_result(
             self.event_manager.setup_events(EventScope::from(&session)),
             "create",
             &session.id,
         );
-        lock_ptr!(self.sessions)?.insert(session.id.clone(), stdng::new_ptr(session.clone()));
+        directory.insert(session.id.clone(), stdng::new_ptr(session.clone()));
         Ok(session)
     }
 
     /// Close a session in any non-closed state.
     pub async fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
-        let _admission = self.session_admission.lock().await;
-        let shared = {
-            let directory = lock_ptr!(self.sessions)?;
-            directory
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| FlameError::NotFound(format!("session <{id}>")))?
-        };
+        let directory = self.sessions.lock().await;
+        let shared = directory
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| FlameError::NotFound(format!("session <{id}>")))?;
         {
             let session = lock_ptr!(shared)?;
             if session.is_closed() {
@@ -733,22 +734,24 @@ impl Storage {
             state != SessionState::Closed,
             FlameError::InvalidState("use close_session to close a session".into())
         )?;
-        let _admission = self.session_admission.lock().await;
-
-        let ssn_ptr = self.require_live_session(&id)?;
+        let directory = self.sessions.lock().await;
+        let ssn_ptr = directory
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| FlameError::NotFound(format!("session <{id}>")))?;
+        ensure!(
+            !lock_ptr!(ssn_ptr)?.is_closed(),
+            FlameError::InvalidState(format!("Session <{id}> is closed"))
+        )?;
 
         let was_open = lock_ptr!(ssn_ptr)?.is_open();
         if state == SessionState::Open && !was_open {
-            self.admit_open_session()?;
+            self.ensure_open_capacity(directory.values())?;
         }
         // Pause launches immediately when leaving Open, but never admit work
         // into a resumed session before its underlying state commits.
         let previous = {
             let mut session = lock_ptr!(ssn_ptr)?;
-            ensure!(
-                !session.is_closed(),
-                FlameError::InvalidState(format!("Session <{id}> is closed"))
-            )?;
             let previous = session.status.state;
             if state != SessionState::Open {
                 session.status.state = state;
@@ -778,9 +781,9 @@ impl Storage {
         Ok(session.clone())
     }
 
-    pub fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    pub async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
         let shared = {
-            let directory = lock_ptr!(self.sessions)?;
+            let directory = self.sessions.lock().await;
             directory
                 .get(&id)
                 .cloned()
@@ -796,13 +799,24 @@ impl Storage {
         Ok(session)
     }
 
-    pub fn get_session_ptr(&self, id: SessionID) -> Result<SessionPtr, FlameError> {
-        let ssn_map = lock_ptr!(self.sessions)?;
+    /// Inspect a cached identity atomically with respect to same-ID replacement.
+    /// The callback is synchronous, so the map guard cannot span caller I/O.
+    pub async fn with_session_ptr<R>(
+        &self,
+        id: &str,
+        inspect: impl FnOnce(Option<&SessionPtr>) -> Result<R, FlameError>,
+    ) -> Result<R, FlameError> {
+        let sessions = self.sessions.lock().await;
+        inspect(sessions.get(id))
+    }
 
-        ssn_map
-            .get(&id)
-            .ok_or(FlameError::NotFound(id.to_string()))
-            .cloned()
+    pub async fn get_session_ptr(&self, id: SessionID) -> Result<SessionPtr, FlameError> {
+        self.with_session_ptr(&id, |session| {
+            session
+                .cloned()
+                .ok_or_else(|| FlameError::NotFound(id.clone()))
+        })
+        .await
     }
 
     pub async fn open_session(
@@ -810,51 +824,24 @@ impl Storage {
         id: SessionID,
         spec: Option<SessionAttributes>,
     ) -> Result<Session, FlameError> {
-        let _admission = self.session_admission.lock().await;
-        let cached = {
-            let directory = lock_ptr!(self.sessions)?;
-            directory.get(&id).cloned()
-        };
+        let mut directory = self.sessions.lock().await;
+        let cached = directory.get(&id).cloned();
         if let Some(shared) = cached {
             let session = lock_ptr!(shared)?;
             return self.setup_session(&session, spec.as_ref());
         }
-        self.admit_open_session()?;
+        self.ensure_open_capacity(directory.values())?;
         let session = self.engine.open_session(id, spec.clone()).await?;
-        self.cache_session(session, spec.as_ref())
-    }
-
-    /// Publishes an engine snapshot without replacing an existing session pointer.
-    fn cache_session(
-        &self,
-        ssn: Session,
-        spec: Option<&SessionAttributes>,
-    ) -> Result<Session, FlameError> {
-        let ssn_ptr = {
-            let fresh = SessionPtr::new(ssn.into());
-            // Lock the unpublished pointer first: readers cannot observe it
-            // before event setup, and no existing map entry can wait on it yet.
-            let ssn = lock_ptr!(fresh)?;
-            let published = {
-                let mut ssn_map = lock_ptr!(self.sessions)?;
-                ssn_map
-                    .entry(ssn.id.clone())
-                    .or_insert_with(|| fresh.clone())
-                    .clone()
-            };
-            if Arc::ptr_eq(&fresh, &published) {
-                return self.setup_session(&ssn, spec);
-            }
-            published
-        };
-        // A competing opener owns this pointer. Release the unpublished
-        // candidate's guard before acquiring the existing session's lock.
-        let ssn = lock_ptr!(ssn_ptr)?;
-        self.setup_session(&ssn, spec)
+        let shared = directory
+            .entry(session.id.clone())
+            .or_insert_with(|| stdng::new_ptr(session))
+            .clone();
+        let session = lock_ptr!(shared)?;
+        self.setup_session(&session, spec.as_ref())
     }
 
     /// Validates a locked cached session and initializes events, serializing
-    /// setup with close without holding the global session map.
+    /// setup with close under the session map guard.
     fn setup_session(
         &self,
         ssn: &Session,
@@ -881,8 +868,8 @@ impl Storage {
         Ok(ssn.clone())
     }
 
-    pub fn get_task_ptr(&self, gid: TaskGID) -> Result<TaskPtr, FlameError> {
-        let ssn_map = lock_ptr!(self.sessions)?;
+    pub async fn get_task_ptr(&self, gid: TaskGID) -> Result<TaskPtr, FlameError> {
+        let ssn_map = self.sessions.lock().await;
         let ssn_ptr = ssn_map
             .get(&gid.ssn_id)
             .ok_or(FlameError::NotFound(gid.ssn_id.to_string()))?;
@@ -897,7 +884,17 @@ impl Storage {
     }
 
     pub async fn delete_session(&self, shared: &SessionPtr) -> Result<Session, FlameError> {
-        let _admission = self.session_admission.lock().await;
+        let mut sessions = self.sessions.lock().await;
+        let id = { lock_ptr!(shared)?.id.clone() };
+        {
+            let current = sessions
+                .get(&id)
+                .ok_or_else(|| FlameError::NotFound(format!("Session <{id}> was removed")))?;
+            ensure!(
+                Arc::ptr_eq(current, shared),
+                FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+            )?;
+        }
         let previous = self.session_for_removal(shared)?;
         self.event_manager
             .remove_events(EventScope::from(&previous))?;
@@ -907,11 +904,27 @@ impl Storage {
             Err(error) => return Err(error),
         };
         self.remove_cached_session(shared, &removed.id)?;
+        if sessions
+            .get(&removed.id)
+            .is_some_and(|current| Arc::ptr_eq(current, shared))
+        {
+            sessions.remove(&removed.id);
+        }
         Ok(removed.metadata())
     }
 
     pub async fn stale_session(&self, shared: &SessionPtr) -> Result<(), FlameError> {
-        let _admission = self.session_admission.lock().await;
+        let mut sessions = self.sessions.lock().await;
+        let id = { lock_ptr!(shared)?.id.clone() };
+        {
+            let current = sessions
+                .get(&id)
+                .ok_or_else(|| FlameError::NotFound(format!("Session <{id}> was removed")))?;
+            ensure!(
+                Arc::ptr_eq(current, shared),
+                FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+            )?;
+        }
         let previous = self.session_for_removal(shared)?;
         self.event_manager
             .remove_events(EventScope::from(&previous))?;
@@ -919,17 +932,19 @@ impl Storage {
             Ok(()) | Err(FlameError::NotFound(_)) => {}
             Err(error) => return Err(error),
         }
-        self.remove_cached_session(shared, &previous.id)
+        self.remove_cached_session(shared, &previous.id)?;
+        if sessions
+            .get(&previous.id)
+            .is_some_and(|current| Arc::ptr_eq(current, shared))
+        {
+            sessions.remove(&previous.id);
+        }
+        Ok(())
     }
 
-    /// Call while holding session_admission, which excludes removal and same-ID creation.
+    /// The caller holds the map and has confirmed this pointer is still the entry.
     fn session_for_removal(&self, shared: &SessionPtr) -> Result<Session, FlameError> {
         let session = { lock_ptr!(shared)?.metadata() };
-        let current = self.get_session_ptr(session.id.clone())?;
-        ensure!(
-            Arc::ptr_eq(&current, shared),
-            FlameError::NotFound(format!("Session <{}> was removed or replaced", session.id))
-        )?;
         ensure!(
             session.is_closed(),
             FlameError::InvalidState(format!("session <{}> is not closed", session.id))
@@ -938,21 +953,16 @@ impl Storage {
     }
 
     fn remove_cached_session(&self, shared: &SessionPtr, id: &SessionID) -> Result<(), FlameError> {
-        {
-            let mut session = lock_ptr!(shared)?;
-            session.tasks.clear();
-            session.tasks_index.clear();
-            session.tokens.clear();
-            session.common_data = None;
-            session.events.clear();
-        }
-        let mut sessions = lock_ptr!(self.sessions)?;
-        if sessions
-            .get(id)
-            .is_some_and(|current| Arc::ptr_eq(current, shared))
-        {
-            sessions.remove(id);
-        }
+        let mut session = lock_ptr!(shared)?;
+        ensure!(
+            &session.id == id,
+            FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+        )?;
+        session.tasks.clear();
+        session.tasks_index.clear();
+        session.tokens.clear();
+        session.common_data = None;
+        session.events.clear();
         Ok(())
     }
 
@@ -962,7 +972,7 @@ impl Storage {
         filter: Option<&SessionFilter>,
     ) -> Result<Page<Session>, FlameError> {
         let shared = {
-            let sessions = lock_ptr!(self.sessions)?;
+            let sessions = self.sessions.lock().await;
             selected_pointers(&sessions, filter.and_then(|filter| filter.ids.as_deref()))
         };
         let mut sessions = Vec::with_capacity(shared.len());
@@ -1048,7 +1058,7 @@ impl Storage {
         options: Option<TaskOptions>,
     ) -> Result<Task, FlameError> {
         trace_fn!("Storage::create_task");
-        let ssn = self.require_live_session(&ssn_id)?;
+        let ssn = self.require_live_session(&ssn_id).await?;
         // Check before the engine writes, so a rejected task leaves nothing behind. A
         // suspending or suspended session accepts tasks; they run after the resume.
         {
@@ -1109,7 +1119,7 @@ impl Storage {
             ssn_id,
             task_id: id,
         };
-        let mut task = match self.get_task_ptr(gid.clone()) {
+        let mut task = match self.get_task_ptr(gid.clone()).await {
             Ok(ptr) => lock_ptr!(ptr)?.clone(),
             Err(FlameError::NotFound(_)) => self.engine.get_task(gid).await?,
             Err(error) => return Err(error),
@@ -1135,9 +1145,6 @@ impl Storage {
         let app = self.engine.register_application(name, attr).await?;
 
         let mut app_map = lock_ptr!(self.applications)?;
-        // just lock the sessions to avoid cache mismatch.
-        let _unused = lock_ptr!(self.sessions)?;
-
         app_map.insert(app.name.clone(), stdng::new_ptr(app.clone()));
 
         Ok(())
@@ -1226,7 +1233,7 @@ impl Storage {
     }
 
     pub async fn session_application(&self, id: SessionID) -> Result<ApplicationID, FlameError> {
-        Ok(self.get_session(id)?.application)
+        Ok(self.get_session(id).await?.application)
     }
 
     /// Refresh cached task states after a mutation partially committed before returning an error.
@@ -1374,7 +1381,7 @@ impl Storage {
             self.get_node(&node_name)?.is_some(),
             FlameError::NotFound(format!("node <{node_name}> not found"))
         )?;
-        let ssn = self.get_session_ptr(ssn_id.clone())?;
+        let ssn = self.get_session_ptr(ssn_id.clone()).await?;
 
         let (application, resreq) = {
             let ssn = lock_ptr!(ssn)?;

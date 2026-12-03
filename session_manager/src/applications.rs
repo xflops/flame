@@ -355,10 +355,13 @@ mod tests {
 
         manager.reconcile_once().await.unwrap();
         assert!(matches!(
-            controller.get_session("closed-session".to_string()),
+            controller.get_session("closed-session".to_string()).await,
             Err(FlameError::NotFound(_))
         ));
-        assert!(controller.get_session("open-session".to_string()).is_ok());
+        assert!(controller
+            .get_session("open-session".to_string())
+            .await
+            .is_ok());
         assert_eq!(
             controller
                 .get_application("draining-app".to_string())
@@ -374,7 +377,7 @@ mod tests {
             .unwrap();
         manager.reconcile_once().await.unwrap();
         assert!(matches!(
-            controller.get_session("open-session".to_string()),
+            controller.get_session("open-session".to_string()).await,
             Err(FlameError::NotFound(_))
         ));
         assert!(matches!(

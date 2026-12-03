@@ -74,6 +74,7 @@ async fn returns_empty_snapshot_initially() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
 
     let sessions = lock_ptr!(snapshot.sessions).unwrap();
@@ -101,6 +102,7 @@ async fn includes_all_sessions() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
     let sessions = lock_ptr!(snapshot.sessions).unwrap();
 
@@ -123,6 +125,7 @@ async fn includes_all_nodes() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
     let nodes = lock_ptr!(snapshot.nodes).unwrap();
 
@@ -153,6 +156,7 @@ async fn includes_all_executors() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
     let executors = lock_ptr!(snapshot.executors).unwrap();
 
@@ -176,6 +180,7 @@ async fn includes_all_applications() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
     let applications = lock_ptr!(snapshot.applications).unwrap();
 
@@ -200,6 +205,7 @@ async fn snapshot_reflects_state_changes() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
     let sessions = lock_ptr!(snapshot.sessions).unwrap();
 
@@ -249,13 +255,14 @@ async fn task_index_contains_only_non_terminal_tasks_with_affinity() {
         .unwrap();
     let session = storage
         .get_session_ptr("task-index-ssn".to_string())
+        .await
         .unwrap();
-    let running_ptr = storage.get_task_ptr(running.gid()).unwrap();
+    let running_ptr = storage.get_task_ptr(running.gid()).await.unwrap();
     storage
         .update_task_state(session.clone(), running_ptr, TaskState::Running, None)
         .await
         .unwrap();
-    let finished_ptr = storage.get_task_ptr(finished.gid()).unwrap();
+    let finished_ptr = storage.get_task_ptr(finished.gid()).await.unwrap();
     storage
         .update_task_state(session, finished_ptr, TaskState::Succeed, None)
         .await
@@ -263,6 +270,7 @@ async fn task_index_contains_only_non_terminal_tasks_with_affinity() {
 
     let snapshot = crate::controller::new_ptr(storage.clone())
         .snapshot()
+        .await
         .unwrap();
     let sessions = lock_ptr!(snapshot.sessions).unwrap();
     let session = sessions.get("task-index-ssn").unwrap();

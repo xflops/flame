@@ -65,17 +65,18 @@ async fn assign(controller: &ControllerPtr, ssn_id: &str, bound: bool) -> String
     executor.id
 }
 
-fn state_of(controller: &ControllerPtr, ssn_id: &str) -> SessionState {
+async fn state_of(controller: &ControllerPtr, ssn_id: &str) -> SessionState {
     controller
         .get_session(ssn_id.to_string())
+        .await
         .unwrap()
         .status
         .state
 }
 
 /// The scheduler must never see an executor naming a session it cannot find.
-fn assert_snapshot_consistent(controller: &ControllerPtr) {
-    let snapshot = controller.storage().snapshot().unwrap();
+async fn assert_snapshot_consistent(controller: &ControllerPtr) {
+    let snapshot = controller.storage().snapshot().await.unwrap();
     for executor in &snapshot.executors {
         if let Some(ssn_id) = executor.ssn_id.as_ref() {
             assert!(
@@ -117,19 +118,34 @@ async fn suspend_without_executor_completes_in_suspend_session() {
         .await
         .unwrap();
     assert!(session.is_suspending());
-    assert_eq!(controller.storage().snapshot().unwrap().sessions.len(), 1);
+    assert_eq!(
+        controller
+            .storage()
+            .snapshot()
+            .await
+            .unwrap()
+            .sessions
+            .len(),
+        1
+    );
 
     controller.suspend_session("ssn".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "ssn"), SessionState::Suspended);
-    assert!(controller.storage().snapshot().unwrap().sessions.is_empty());
+    assert_eq!(state_of(&controller, "ssn").await, SessionState::Suspended);
+    assert!(controller
+        .storage()
+        .snapshot()
+        .await
+        .unwrap()
+        .sessions
+        .is_empty());
     // Completing again, or an unknown/open session, changes nothing.
     controller.suspend_session("ssn".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "ssn"), SessionState::Suspended);
+    assert_eq!(state_of(&controller, "ssn").await, SessionState::Suspended);
 
     let session = controller.resume_session("ssn".into()).await.unwrap();
     assert!(session.is_open());
     controller.suspend_session("ssn".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "ssn"), SessionState::Open);
+    assert_eq!(state_of(&controller, "ssn").await, SessionState::Open);
 }
 
 #[tokio::test]
@@ -151,13 +167,13 @@ async fn suspend_unbinds_bound_executor_then_suspends() {
         .unwrap();
     assert!(session.is_suspending());
     assert!(waiting.await.unwrap().unwrap().is_none());
-    assert_snapshot_consistent(&controller);
+    assert_snapshot_consistent(&controller).await;
 
     controller
         .unbind_executor(executor_id.clone())
         .await
         .unwrap();
-    assert_snapshot_consistent(&controller);
+    assert_snapshot_consistent(&controller).await;
 
     controller
         .unbind_executor_completed(executor_id.clone())
@@ -166,7 +182,7 @@ async fn suspend_unbinds_bound_executor_then_suspends() {
     let executor = controller.get_executor(executor_id).unwrap();
     assert_eq!(executor.state, ExecutorState::Idle);
     assert_eq!(executor.ssn_id, None);
-    assert_snapshot_consistent(&controller);
+    assert_snapshot_consistent(&controller).await;
 }
 
 #[tokio::test]
@@ -205,7 +221,7 @@ async fn suspend_lets_running_task_finish() {
         .unwrap()
         .is_none());
     unbind(&controller, &executor_id).await;
-    assert_snapshot_consistent(&controller);
+    assert_snapshot_consistent(&controller).await;
 }
 
 #[tokio::test]
@@ -230,7 +246,7 @@ async fn tasks_submitted_while_suspended_run_after_resume() {
         .is_none());
     unbind(&controller, &executor_id).await;
     controller.suspend_session("ssn".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "ssn"), SessionState::Suspended);
+    assert_eq!(state_of(&controller, "ssn").await, SessionState::Suspended);
 
     // Suspended: accepted, and the session takes no executor.
     let second = controller
@@ -338,7 +354,7 @@ async fn binding_executor_delays_suspend_until_it_unbinds() {
         .await
         .unwrap()
         .is_none());
-    assert_snapshot_consistent(&controller);
+    assert_snapshot_consistent(&controller).await;
 
     controller
         .bind_executor_completed(executor_id.clone(), None, None)
@@ -350,7 +366,7 @@ async fn binding_executor_delays_suspend_until_it_unbinds() {
         .unwrap()
         .is_none());
     unbind(&controller, &executor_id).await;
-    assert_snapshot_consistent(&controller);
+    assert_snapshot_consistent(&controller).await;
 }
 
 #[tokio::test]
@@ -360,7 +376,7 @@ async fn suspend_session_ignores_a_session_that_is_not_suspending() {
     // Resumed or closed after the scheduler's check: nothing to complete.
     open(&controller, "open").await;
     controller.suspend_session("open".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "open"), SessionState::Open);
+    assert_eq!(state_of(&controller, "open").await, SessionState::Open);
 
     open(&controller, "suspended").await;
     controller
@@ -375,12 +391,15 @@ async fn suspend_session_ignores_a_session_that_is_not_suspending() {
         .suspend_session("suspended".into())
         .await
         .unwrap();
-    assert_eq!(state_of(&controller, "suspended"), SessionState::Suspended);
+    assert_eq!(
+        state_of(&controller, "suspended").await,
+        SessionState::Suspended
+    );
 
     open(&controller, "closed").await;
     controller.close_session("closed".into()).await.unwrap();
     controller.suspend_session("closed".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "closed"), SessionState::Closed);
+    assert_eq!(state_of(&controller, "closed").await, SessionState::Closed);
 }
 
 #[tokio::test]
@@ -395,7 +414,7 @@ async fn close_wins_over_suspending() {
 
     controller.close_session("ssn".into()).await.unwrap();
     controller.suspend_session("ssn".into()).await.unwrap();
-    assert_eq!(state_of(&controller, "ssn"), SessionState::Closed);
+    assert_eq!(state_of(&controller, "ssn").await, SessionState::Closed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -415,7 +434,7 @@ async fn snapshot_never_pairs_a_suspended_session_with_its_executor() {
         let done = done.clone();
         tokio::spawn(async move {
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                assert_snapshot_consistent(&controller);
+                assert_snapshot_consistent(&controller).await;
                 tokio::task::yield_now().await;
             }
         })
@@ -428,7 +447,10 @@ async fn snapshot_never_pairs_a_suspended_session_with_its_executor() {
             .unwrap();
         unbind(&controller, &executor_id).await;
         controller.suspend_session(ssn_id.clone()).await.unwrap();
-        assert_eq!(state_of(&controller, &ssn_id), SessionState::Suspended);
+        assert_eq!(
+            state_of(&controller, &ssn_id).await,
+            SessionState::Suspended
+        );
     }
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     reader.await.unwrap();
