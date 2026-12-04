@@ -20,7 +20,7 @@ use crate::apis::{
     Node, Session, SessionAttributes, SessionID, SessionState, Task, TaskGID, TaskInput,
     TaskOptions, TaskResult, TaskState,
 };
-use crate::apis::{ApplicationFilter, Executor, TaskFilter};
+use crate::apis::{ApplicationFilter, Executor, Page, TaskFilter, Volume, VolumeFilter};
 use crate::FlameError;
 
 mod filesystem;
@@ -36,43 +36,24 @@ pub trait Engine: Send + Sync + 'static {
     /// Retire a session from the live namespace.
     async fn stale_session(&self, id: SessionID) -> Result<(), FlameError>;
 
-    // Durable volume metadata only; public provisioning/deletion is Phase 2.
-    async fn create_volume(
+    // Volume metadata only; filesystem is durable, none is memory-only.
+    // Public provisioning/deletion is Phase 2.
+    async fn create_volume(&self, record: &Volume) -> Result<Volume, FlameError>;
+    async fn get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError>;
+    /// Return volume metadata without events, ordered by canonical name ascending, filtering
+    /// before paging. `None` returns every volume without paging. Exact name
+    /// selectors are normalized and validated; an empty list matches none,
+    /// and duplicate names or case aliases do not duplicate records.
+    /// The page total counts all matches before paging, including for an empty
+    /// or out-of-range page. Both memory-only and filesystem engines share this
+    /// contract.
+    async fn find_volume_metadata(
         &self,
-        _record: &crate::apis::Volume,
-    ) -> Result<crate::apis::Volume, FlameError> {
-        Err(FlameError::InvalidConfig(
-            "volumes require durable filesystem storage".into(),
-        ))
-    }
-    async fn get_volume(&self, _name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
-        Err(FlameError::InvalidConfig(
-            "volumes require durable filesystem storage".into(),
-        ))
-    }
-    async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
-        Err(FlameError::InvalidConfig(
-            "volumes require durable filesystem storage".into(),
-        ))
-    }
-    async fn update_volume(
-        &self,
-        _record: &crate::apis::Volume,
-    ) -> Result<crate::apis::Volume, FlameError> {
-        Err(FlameError::InvalidConfig(
-            "volumes require durable filesystem storage".into(),
-        ))
-    }
-    async fn delete_volume(
-        &self,
-        _name: &str,
-        _id: &str,
-        _revision: u64,
-    ) -> Result<(), FlameError> {
-        Err(FlameError::InvalidConfig(
-            "volumes require durable filesystem storage".into(),
-        ))
-    }
+        filter: Option<&VolumeFilter>,
+    ) -> Result<Page<Volume>, FlameError>;
+
+    async fn update_volume(&self, record: &Volume) -> Result<Volume, FlameError>;
+    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError>;
 
     // Application operations
     async fn register_application(

@@ -12,7 +12,7 @@ limitations under the License.
 */
 
 use super::*;
-use crate::apis::{Volume, VolumeAttributes, VolumeMount, VolumeState};
+use crate::apis::{Paging, Volume, VolumeAttributes, VolumeFilter, VolumeMount, VolumeState};
 use std::collections::HashMap;
 
 fn record(name: &str) -> Volume {
@@ -23,6 +23,135 @@ fn record(name: &str) -> Volume {
         capacity_bytes: Some(1024),
         read_only: false,
     })
+}
+
+async fn check_volume_filter_paging(engine: EnginePtr) {
+    for name in ["Zebra", "alpha", "Middle"] {
+        engine.create_volume(&record(name)).await.unwrap();
+    }
+    let all = engine.find_volume_metadata(None).await.unwrap();
+    assert!(all.iter().all(|volume| volume.events.is_empty()));
+    assert_eq!(
+        all.iter().map(|volume| volume.name()).collect::<Vec<_>>(),
+        vec!["alpha", "middle", "zebra"]
+    );
+    assert_eq!(all.paging.total(), Some(3));
+    assert_eq!(
+        engine
+            .find_volume_metadata(Some(&VolumeFilter::new()))
+            .await
+            .unwrap()
+            .items,
+        all.items
+    );
+
+    let filter = VolumeFilter {
+        names: Some(vec![
+            "ZEBRA".into(),
+            "ALPHA".into(),
+            "alpha".into(),
+            "missing".into(),
+        ]),
+        paging: Some(Paging::new().with_limit(1).unwrap().with_number(2).unwrap()),
+    };
+    let page = engine.find_volume_metadata(Some(&filter)).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].name(), "zebra");
+    assert_eq!(page.paging.total(), Some(2));
+    assert_eq!(page.paging.number(), 2);
+    assert_eq!(page.paging.limit(), 1);
+    let beyond = VolumeFilter {
+        paging: Some(Paging::new().with_limit(1).unwrap().with_number(3).unwrap()),
+        ..filter
+    };
+    let page = engine.find_volume_metadata(Some(&beyond)).await.unwrap();
+    assert!(page.is_empty());
+    assert_eq!(page.paging.total(), Some(2));
+    let empty = VolumeFilter {
+        names: Some(Vec::new()),
+        paging: None,
+    };
+    assert_eq!(
+        engine
+            .find_volume_metadata(Some(&empty))
+            .await
+            .unwrap()
+            .paging
+            .total(),
+        Some(0)
+    );
+    for name in ["", "../invalid", "a/b"] {
+        let invalid = VolumeFilter {
+            names: Some(vec![name.into()]),
+            paging: None,
+        };
+        assert!(matches!(
+            engine.find_volume_metadata(Some(&invalid)).await,
+            Err(FlameError::InvalidConfig(_))
+        ));
+    }
+    let defaults = VolumeFilter::default().with_paging(Paging::new().with_total(999));
+    let page = engine.find_volume_metadata(Some(&defaults)).await.unwrap();
+    assert_eq!(page.paging.total(), Some(3));
+    assert_eq!(page.items, all.items);
+    assert_eq!(
+        engine.find_volume_metadata(None).await.unwrap().items,
+        all.items
+    );
+}
+
+#[tokio::test]
+async fn none_volume_filtering_and_paging_preserve_full_list_contract() {
+    check_volume_filter_paging(connect("none").await.unwrap()).await;
+}
+
+#[tokio::test]
+async fn filesystem_volume_filtering_and_paging_preserve_full_list_contract() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!("fs://{}", directory.path().display());
+    check_volume_filter_paging(connect(&url).await.unwrap()).await;
+}
+
+async fn check_complete_volume_pages(engine: EnginePtr) {
+    let count = crate::apis::DEFAULT_LIST_LIMITATION + 5;
+    for index in 0..count {
+        engine
+            .create_volume(&record(&format!("data-{index:03}")))
+            .await
+            .unwrap();
+    }
+    let first = engine
+        .find_volume_metadata(Some(&VolumeFilter::new().with_paging(Paging::new())))
+        .await
+        .unwrap();
+    assert_eq!(first.len(), crate::apis::DEFAULT_LIST_LIMITATION);
+    assert_eq!(first.paging.total(), Some(count as u64));
+    let second = engine
+        .find_volume_metadata(Some(
+            &VolumeFilter::new().with_paging(Paging::new().with_number(2).unwrap()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(second.len(), 5);
+    assert_eq!(second[0].name(), "data-100");
+    assert_eq!(second.paging.total(), Some(count as u64));
+    let all = engine.find_volume_metadata(None).await.unwrap();
+    assert_eq!(all.len(), count);
+    let mut combined = first.items;
+    combined.extend(second.items);
+    assert_eq!(combined, all.items);
+}
+
+#[tokio::test]
+async fn none_default_volume_pages_cover_every_record_once() {
+    check_complete_volume_pages(connect("none").await.unwrap()).await;
+}
+
+#[tokio::test]
+async fn filesystem_default_volume_pages_cover_every_record_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!("fs://{}", directory.path().display());
+    check_complete_volume_pages(connect(&url).await.unwrap()).await;
 }
 
 #[tokio::test]
@@ -51,7 +180,12 @@ async fn volume_records_survive_restart_and_reject_stale_updates_and_deletes() {
         Some(updated.clone())
     );
     assert_eq!(
-        restarted.find_volumes().await.unwrap().as_slice(),
+        restarted
+            .find_volume_metadata(None)
+            .await
+            .unwrap()
+            .items
+            .as_slice(),
         std::slice::from_ref(&updated)
     );
     restarted
@@ -117,33 +251,211 @@ async fn corrupt_volume_record_is_not_silently_treated_as_missing() {
         Err(FlameError::Storage(_))
     ));
     assert!(matches!(
-        engine.find_volumes().await,
+        engine.find_volume_metadata(None).await,
         Err(FlameError::Storage(_))
     ));
 }
 
 #[tokio::test]
-async fn nondurable_engine_rejects_every_volume_record_operation() {
+async fn none_volume_records_support_same_process_lifecycle_but_new_engines_are_empty() {
     let engine = connect("none").await.unwrap();
-    let record = record("workspace");
+    assert!(engine.find_volume_metadata(None).await.unwrap().is_empty());
+    assert!(engine.get_volume("workspace").await.unwrap().is_none());
+    let mut request = record("workspace");
+    request.attributes.name = "WORKSPACE".into();
+    let original = engine.create_volume(&request).await.unwrap();
+    assert_eq!(original.name(), "workspace");
+    assert_eq!(
+        engine.get_volume("WORKSPACE").await.unwrap(),
+        Some(original.clone())
+    );
+    let mut changing = original.clone();
+    changing.state = VolumeState::Deleting;
+    let updated = engine.update_volume(&changing).await.unwrap();
+    assert_eq!(updated.revision, 2);
     assert!(matches!(
-        engine.create_volume(&record).await,
-        Err(FlameError::InvalidConfig(_))
+        engine.update_volume(&changing).await,
+        Err(FlameError::VersionMismatch(_))
     ));
     assert!(matches!(
-        engine.get_volume("workspace").await,
-        Err(FlameError::InvalidConfig(_))
+        engine
+            .delete_volume(original.name(), &original.id, original.revision)
+            .await,
+        Err(FlameError::VersionMismatch(_))
+    ));
+    assert_eq!(
+        engine.find_volume_metadata(None).await.unwrap().items,
+        vec![updated.clone()]
+    );
+    engine
+        .delete_volume("WORKSPACE", &updated.id, updated.revision)
+        .await
+        .unwrap();
+    engine
+        .delete_volume(updated.name(), &updated.id, updated.revision)
+        .await
+        .unwrap();
+    assert!(engine.get_volume("workspace").await.unwrap().is_none());
+    let replacement = engine.create_volume(&record("workspace")).await.unwrap();
+    assert_ne!(replacement.id, original.id);
+    assert!(matches!(
+        engine.update_volume(&original).await,
+        Err(FlameError::VersionMismatch(_))
     ));
     assert!(matches!(
-        engine.find_volumes().await,
-        Err(FlameError::InvalidConfig(_))
+        engine
+            .delete_volume(original.name(), &original.id, replacement.revision)
+            .await,
+        Err(FlameError::VersionMismatch(_))
     ));
+    let restarted = connect("none").await.unwrap();
+    assert!(restarted
+        .find_volume_metadata(None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(restarted.get_volume("workspace").await.unwrap().is_none());
+    assert_eq!(
+        engine.get_volume("workspace").await.unwrap(),
+        Some(replacement)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn none_volume_creation_updates_and_deletes_are_atomic() {
+    let engine = connect("none").await.unwrap();
+    let mut creates = Vec::new();
+    for _ in 0..16 {
+        let engine = engine.clone();
+        creates.push(tokio::spawn(async move {
+            engine.create_volume(&record("workspace")).await
+        }));
+    }
+    let mut created = Vec::new();
+    for create in creates {
+        match create.await.unwrap() {
+            Ok(volume) => created.push(volume),
+            Err(error) => assert!(matches!(error, FlameError::AlreadyExist(_))),
+        }
+    }
+    assert_eq!(created.len(), 1);
+    let original = created.pop().unwrap();
+    let mut updates = Vec::new();
+    for _ in 0..16 {
+        let engine = engine.clone();
+        let mut volume = original.clone();
+        volume.state = VolumeState::Failed;
+        updates.push(tokio::spawn(
+            async move { engine.update_volume(&volume).await },
+        ));
+    }
+    let mut updated = Vec::new();
+    for update in updates {
+        match update.await.unwrap() {
+            Ok(volume) => updated.push(volume),
+            Err(error) => assert!(matches!(error, FlameError::VersionMismatch(_))),
+        }
+    }
+    assert_eq!(updated.len(), 1);
+    let current = updated.pop().unwrap();
+    assert_eq!(current.revision, 2);
+    let mut deletes = Vec::new();
+    for _ in 0..16 {
+        let engine = engine.clone();
+        let volume = current.clone();
+        deletes.push(tokio::spawn(async move {
+            engine
+                .delete_volume(volume.name(), &volume.id, volume.revision)
+                .await
+        }));
+    }
+    for delete in deletes {
+        delete.await.unwrap().unwrap();
+    }
+    assert!(engine.find_volume_metadata(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn none_volumes_validate_names_identity_revision_and_backend_immutability() {
+    let engine = connect("none").await.unwrap();
+    for invalid in ["", "../workspace", "/workspace", "a/b", ".hidden", "a\\b"] {
+        assert!(matches!(
+            engine.create_volume(&record(invalid)).await,
+            Err(FlameError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            engine.get_volume(invalid).await,
+            Err(FlameError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            engine.delete_volume(invalid, "id", 1).await,
+            Err(FlameError::InvalidConfig(_))
+        ));
+    }
+    let mut invalid = record("workspace");
+    invalid.revision = 2;
+    assert!(engine.create_volume(&invalid).await.is_err());
+    invalid.revision = 1;
+    invalid.id.clear();
+    assert!(engine.create_volume(&invalid).await.is_err());
+    invalid = record("workspace");
+    invalid.state = VolumeState::Ready;
+    assert!(engine.create_volume(&invalid).await.is_err());
+    let original = engine.create_volume(&record("workspace")).await.unwrap();
+    let mut duplicate = original.clone();
+    duplicate.attributes.name = "other".into();
     assert!(matches!(
-        engine.update_volume(&record).await,
-        Err(FlameError::InvalidConfig(_))
+        engine.create_volume(&duplicate).await,
+        Err(FlameError::AlreadyExist(_))
     ));
+    let mut resolved = original.clone();
+    resolved.state = VolumeState::Ready;
+    resolved.driver_name = Some("nfs.csi.k8s.io".into());
+    resolved.volume_handle = Some("opaque".into());
+    resolved.volume_context = [("share".into(), "/workspace".into())].into();
+    resolved.capacity_bytes = Some(2048);
+    resolved.events.push(crate::apis::Event {
+        code: 1,
+        message: None,
+        creation_time: chrono::Utc::now(),
+    });
+    let saved = engine.update_volume(&resolved).await.unwrap();
+    assert!(saved.events.is_empty());
+    let metadata = engine.find_volume_metadata(None).await.unwrap();
+    assert_eq!(metadata.len(), 1);
+    assert!(metadata[0].events.is_empty());
+    let mut mutations = Vec::new();
+    let mut changed = saved.clone();
+    changed.attributes.read_only = true;
+    mutations.push(changed);
+    let mut changed = saved.clone();
+    changed.driver_name = None;
+    changed.state = VolumeState::Failed;
+    mutations.push(changed);
+    let mut changed = saved.clone();
+    changed.volume_handle = Some("replacement".into());
+    mutations.push(changed);
+    let mut changed = saved.clone();
+    changed.volume_context.clear();
+    mutations.push(changed);
+    let mut changed = saved.clone();
+    changed.capacity_bytes = Some(4096);
+    mutations.push(changed);
+    for changed in mutations {
+        assert!(matches!(
+            engine.update_volume(&changed).await,
+            Err(FlameError::InvalidConfig(_))
+        ));
+    }
+    assert_eq!(engine.get_volume("workspace").await.unwrap(), Some(saved));
+    let mut missing = record("missing");
     assert!(matches!(
-        engine.delete_volume(record.name(), &record.id, 1).await,
+        engine.update_volume(&missing).await,
+        Err(FlameError::NotFound(_))
+    ));
+    missing.attributes.capacity_bytes = Some(0);
+    assert!(matches!(
+        engine.create_volume(&missing).await,
         Err(FlameError::InvalidConfig(_))
     ));
 }
@@ -386,13 +698,15 @@ async fn volume_metadata_does_not_persist_or_load_event_history() {
         }]),
     );
     std::fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
-    assert!(connect(&url)
-        .await
-        .unwrap()
+    let restarted = connect(&url).await.unwrap();
+    assert!(restarted
         .get_volume("workspace")
         .await
         .unwrap()
         .unwrap()
         .events
         .is_empty());
+    let metadata = restarted.find_volume_metadata(None).await.unwrap();
+    assert_eq!(metadata.len(), 1);
+    assert!(metadata[0].events.is_empty());
 }

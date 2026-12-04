@@ -40,8 +40,11 @@ impl Engine for ControlledEngine {
     async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
         self.inner.get_volume(name).await
     }
-    async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
-        self.inner.find_volumes().await
+    async fn find_volume_metadata(
+        &self,
+        filter: Option<&crate::apis::VolumeFilter>,
+    ) -> Result<crate::apis::Page<crate::apis::Volume>, FlameError> {
+        self.inner.find_volume_metadata(filter).await
     }
     async fn update_volume(
         &self,

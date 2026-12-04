@@ -90,7 +90,23 @@ async fn volume_events_use_event_api_and_metadata_updates_cannot_replace_history
                 .events,
             expected
         );
-        assert_eq!(storage.find_volumes().await.unwrap()[0].events, expected);
+        assert_eq!(
+            storage.find_volumes(None).await.unwrap()[0].events,
+            expected
+        );
+        let filter = crate::apis::VolumeFilter {
+            names: Some(vec!["WORKSPACE".into()]),
+            paging: Some(crate::apis::Paging::new().with_limit(1).unwrap()),
+        };
+        let page = storage.find_volumes(Some(&filter)).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.paging.total(), Some(1));
+        assert_eq!(page[0].events, expected);
+        let metadata_page = storage.find_volume_metadata(Some(&filter)).await.unwrap();
+        assert_eq!(metadata_page.paging, page.paging);
+        assert_eq!(metadata_page.len(), page.len());
+        assert_eq!(metadata_page[0].id, page[0].id);
+        assert!(metadata_page[0].events.is_empty());
         assert_eq!(events.find_events(scope).unwrap(), expected);
         let raw: serde_json::Value = serde_json::from_slice(
             &std::fs::read(metadata.join("volumes/workspace.json")).unwrap(),

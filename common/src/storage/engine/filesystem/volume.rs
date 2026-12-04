@@ -219,26 +219,6 @@ impl FilesystemEngine {
         self.read_volume(&name)
     }
 
-    pub(super) async fn _find_volumes(&self) -> Result<Vec<Volume>, FlameError> {
-        let mut names = self
-            .volumes
-            .read()
-            .map_err(poisoned)?
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        names.sort();
-        let mut volumes = Vec::new();
-        for name in names {
-            match self._get_volume(&name).await {
-                Ok(Some(volume)) => volumes.push(volume),
-                Ok(None) | Err(FlameError::NotFound(_)) => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(volumes)
-    }
-
     pub(super) async fn _update_volume(&self, candidate: &Volume) -> Result<Volume, FlameError> {
         let mut candidate = candidate.clone();
         candidate.attributes.name = normalize_volume_name(candidate.name())?;

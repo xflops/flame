@@ -133,14 +133,29 @@ impl Storage {
             .await?
             .map(|volume| self.volume_with_events(volume)))
     }
-    pub async fn find_volumes(&self) -> Result<Vec<crate::apis::Volume>, FlameError> {
-        Ok(self
-            .engine
-            .find_volumes()
-            .await?
-            .into_iter()
-            .map(|volume| self.volume_with_events(volume))
-            .collect())
+    /// Find volumes including events with canonical-name filtering and optional paging.
+    /// Event enrichment preserves the engine's filtered total and ordering.
+    pub async fn find_volumes(
+        &self,
+        filter: Option<&crate::apis::VolumeFilter>,
+    ) -> Result<Page<crate::apis::Volume>, FlameError> {
+        let page = self.find_volume_metadata(filter).await?;
+        Ok(Page {
+            items: page
+                .items
+                .into_iter()
+                .map(|volume| self.volume_with_events(volume))
+                .collect(),
+            paging: page.paging,
+        })
+    }
+
+    /// Find volume metadata without events, preserving filtering and paging.
+    pub async fn find_volume_metadata(
+        &self,
+        filter: Option<&crate::apis::VolumeFilter>,
+    ) -> Result<Page<crate::apis::Volume>, FlameError> {
+        self.engine.find_volume_metadata(filter).await
     }
 
     async fn setup_volume_events(&self, volume: &crate::apis::Volume) {
@@ -277,7 +292,7 @@ impl Storage {
 
     pub async fn load_data(&self) -> Result<(), FlameError> {
         if self.context.cluster.storage != "none" {
-            for volume in self.engine.find_volumes().await? {
+            for volume in self.find_volume_metadata(None).await? {
                 self.setup_volume_events(&volume).await;
             }
         }
