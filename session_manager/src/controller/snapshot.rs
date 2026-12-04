@@ -21,8 +21,9 @@ use stdng::{lock_ptr, new_ptr, MutexPtr};
 use common::apis::{
     Application, ApplicationFilter, ApplicationState, Executor, ExecutorFilter, ExecutorID,
     ExecutorState, Node, NodeState, ResourceRequirement, Session, SessionFilter, SessionID,
-    SessionPredicate, SessionState, Shim, Signal, Task, TaskID, TaskState, ALL_APPLICATION,
-    ALL_EXECUTOR, BOUND_EXECUTOR, IDLE_EXECUTOR, OPEN_SESSION, READY_SESSION, VOID_EXECUTOR,
+    SessionPredicate, SessionState, Shim, Signal, Task, TaskID, TaskState, Volume, VolumeMount,
+    VolumeState, ALL_APPLICATION, ALL_EXECUTOR, BOUND_EXECUTOR, IDLE_EXECUTOR, OPEN_SESSION,
+    READY_SESSION, VOID_EXECUTOR,
 };
 use common::ctx::DEFAULT_SESSION_RETRY_LIMITS;
 use common::FlameError;
@@ -33,12 +34,14 @@ pub type TaskInfoPtr = Arc<TaskInfo>;
 pub type ExecutorInfoPtr = Arc<ExecutorInfo>;
 pub type NodeInfoPtr = Arc<NodeInfo>;
 pub type AppInfoPtr = Arc<AppInfo>;
+pub type VolumeInfoPtr = Arc<VolumeInfo>;
 
 #[derive(Clone)]
 pub struct SnapShot {
     pub session_retry_limits: u32,
 
     pub applications: MutexPtr<HashMap<String, AppInfoPtr>>,
+    pub volumes: MutexPtr<HashMap<String, VolumeInfoPtr>>,
 
     pub sessions: MutexPtr<HashMap<SessionID, SessionInfoPtr>>,
     pub ssn_index: MutexPtr<HashMap<SessionState, HashMap<SessionID, SessionInfoPtr>>>,
@@ -65,6 +68,7 @@ impl SnapShot {
         SnapShot {
             session_retry_limits,
             applications: new_ptr(HashMap::new()),
+            volumes: new_ptr(HashMap::new()),
             sessions: new_ptr(HashMap::new()),
             ssn_index: new_ptr(HashMap::new()),
             executors: new_ptr(HashMap::new()),
@@ -102,10 +106,37 @@ impl SnapShot {
         Ok(())
     }
 
+    pub fn get_volume(&self, name: &str) -> Result<Option<VolumeInfoPtr>, FlameError> {
+        let volumes = lock_ptr!(self.volumes)?;
+        Ok(volumes.get(name).cloned())
+    }
+
+    pub fn add_volume(&self, volume: VolumeInfoPtr) -> Result<(), FlameError> {
+        lock_ptr!(self.volumes)?.insert(volume.name.clone(), volume);
+        Ok(())
+    }
+
     /// Get the application info for a session by looking up the application name.
     pub fn get_application(&self, app_name: &str) -> Result<Option<AppInfoPtr>, FlameError> {
         let apps = lock_ptr!(self.applications)?;
         Ok(apps.get(app_name).cloned())
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct VolumeInfo {
+    pub id: String,
+    pub name: String,
+    pub state: VolumeState,
+}
+
+impl From<&Volume> for VolumeInfo {
+    fn from(volume: &Volume) -> Self {
+        Self {
+            id: volume.id.clone(),
+            name: volume.name().to_string(),
+            state: volume.state,
+        }
     }
 }
 
@@ -125,6 +156,7 @@ pub struct TaskInfo {
 pub struct SessionInfo {
     pub id: SessionID,
     pub application: String,
+    pub volumes: HashMap<String, VolumeMount>,
 
     pub tasks_status: HashMap<TaskState, i32>,
 
@@ -301,6 +333,7 @@ impl TryFrom<&Session> for SessionInfo {
         Ok(SessionInfo {
             id: ssn.id.clone(),
             application: ssn.application.clone(),
+            volumes: ssn.volumes.clone(),
             tasks_status,
             creation_time: ssn.creation_time,
             completion_time: ssn.completion_time,

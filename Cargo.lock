@@ -1917,6 +1917,7 @@ dependencies = [
  "common",
  "crc32fast",
  "futures",
+ "hyper-util",
  "jsonschema",
  "prost 0.14.6",
  "rand 0.10.3",
@@ -1934,6 +1935,7 @@ dependencies = [
  "tokio-test",
  "tokio-util",
  "tonic",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -4914,6 +4916,7 @@ name = "rpc"
 version = "0.8.0"
 dependencies = [
  "prost 0.14.6",
+ "prost-types 0.14.6",
  "tonic",
  "tonic-build",
  "tonic-prost",

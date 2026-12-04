@@ -18,6 +18,7 @@ mod drf;
 mod minmax;
 mod priority;
 mod shim;
+mod volume;
 
 use crate::model::ExecutorInfo;
 use chrono::Utc;
@@ -126,7 +127,7 @@ fn das_policy_is_configurable_and_composes_before_shim() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        vec!["minmax", "das", "shim"]
+        vec!["minmax", "das", "shim", "volume"]
     );
 }
 

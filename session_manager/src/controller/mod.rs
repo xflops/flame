@@ -34,7 +34,7 @@ use ::rpc::flame::v1 as rpc;
 use crate::model::{
     AppInfo, ConnectionCallbacks, ConnectionState, Executor, ExecutorFilter, ExecutorInfo,
     ExecutorPtr, NodeConnectionPtr, NodeConnectionReceiver, NodeConnectionSender, NodeInfo,
-    NodeInfoPtr, SessionInfo, SessionInfoPtr, SnapShot, SnapShotPtr,
+    NodeInfoPtr, SessionInfo, SessionInfoPtr, SnapShot, SnapShotPtr, VolumeInfo,
 };
 use crate::notify::{NotifyManager, NotifyManagerPtr, TaskSubscription};
 use crate::storage::StoragePtr;
@@ -193,6 +193,47 @@ impl Controller {
     /// Returns a reference to the storage.
     pub fn storage(&self) -> &StoragePtr {
         &self.storage
+    }
+
+    pub async fn create_volume(
+        &self,
+        volume: &common::apis::Volume,
+    ) -> Result<common::apis::Volume, FlameError> {
+        self.storage.create_volume(volume).await
+    }
+
+    pub async fn get_volume(&self, name: &str) -> Result<Option<common::apis::Volume>, FlameError> {
+        self.storage.get_volume(name).await
+    }
+
+    pub async fn list_volumes(
+        &self,
+        filter: Option<&common::apis::VolumeFilter>,
+    ) -> Result<common::apis::Page<common::apis::Volume>, FlameError> {
+        self.storage.list_volumes(filter).await
+    }
+
+    pub async fn find_volumes(&self) -> Result<Vec<common::apis::Volume>, FlameError> {
+        Ok(self.storage.find_volumes(None).await?.items)
+    }
+
+    pub async fn update_volume(
+        &self,
+        volume: &common::apis::Volume,
+    ) -> Result<common::apis::Volume, FlameError> {
+        self.storage.update_volume(volume).await
+    }
+
+    pub async fn update_volume_state(
+        &self,
+        volume: &common::apis::Volume,
+        state: common::apis::VolumeState,
+    ) -> Result<common::apis::Volume, FlameError> {
+        self.storage.update_volume_state(volume, state).await
+    }
+
+    pub async fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
+        self.storage.delete_volume(id).await
     }
 
     pub(crate) async fn wait_for_scheduler_event(&self, interval: tokio::time::Duration) {
@@ -793,6 +834,9 @@ impl Controller {
         }
         for node in &data.nodes {
             snapshot.add_node(Arc::new(NodeInfo::from(node)))?;
+        }
+        for volume in &data.volumes {
+            snapshot.add_volume(Arc::new(VolumeInfo::from(volume)))?;
         }
 
         Ok(snapshot)

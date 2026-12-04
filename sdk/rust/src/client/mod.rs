@@ -976,16 +976,6 @@ fn session_spec(attrs: &SessionAttributes) -> Result<SessionSpec, FlameError> {
     })
 }
 
-/// Keep Phase 1 SDKs safe against older servers that ignore unknown proto fields.
-fn validate_session_volume_support(attrs: &SessionAttributes) -> Result<(), FlameError> {
-    if !attrs.volumes.is_empty() {
-        return Err(FlameError::InvalidConfig(
-            "session volume mounts are not enabled yet".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 impl Connection {
     fn watch_manager(&self, session_id: &SessionID) -> Arc<WatchManager> {
         let mut managers = lock_ptr!(self.watch_managers).expect("watch manager lock poisoned");
@@ -1016,7 +1006,6 @@ impl Connection {
 
     pub async fn create_session(&self, attrs: &SessionAttributes) -> Result<Session, FlameError> {
         trace_fn!("Connection::create_session");
-        validate_session_volume_support(attrs)?;
 
         let create_ssn_req = CreateSessionRequest {
             session_id: attrs.id.clone(),
@@ -1046,9 +1035,6 @@ impl Connection {
         id: &SessionID,
         spec: Option<&SessionAttributes>,
     ) -> Result<Session, FlameError> {
-        if let Some(attrs) = spec {
-            validate_session_volume_support(attrs)?;
-        }
         let session_spec = spec.map(session_spec).transpose()?;
 
         let open_ssn_req = OpenSessionRequest {

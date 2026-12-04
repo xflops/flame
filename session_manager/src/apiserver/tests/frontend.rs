@@ -36,7 +36,7 @@ where
     S: Stream<Item = Result<WatchTaskRequest, Status>> + Unpin + Send + 'static,
 {
     let flame = Flame {
-        controller,
+        controller: controller.clone(),
         cluster_default_resreq: None,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -165,7 +165,7 @@ fn rr(cpu: u64, memory: u64, gpu: i32) -> ResourceRequirement {
 async fn unary_lists_return_the_default_limited_collection() {
     let (_, controller, _) = task_test_controller("none".into()).await;
     let flame = Flame {
-        controller,
+        controller: controller.clone(),
         cluster_default_resreq: None,
     };
     let sessions = Frontend::list_sessions(&flame, Request::new(ListSessionsRequest::default()))
@@ -1019,9 +1019,8 @@ async fn exact_owner_lists_treat_skipped_metadata_as_absent() {
     assert_eq!(sessions.paging.unwrap().total, Some(0));
 }
 
-/// A schema-capable peer must not silently run a session without requested mounts.
 #[tokio::test]
-async fn volume_requests_are_rejected_before_session_side_effects() {
+async fn session_create_and_open_preserve_volume_maps_without_feature_gates() {
     let directory = tempfile::tempdir().unwrap();
     for url in [
         "none".to_string(),
@@ -1031,8 +1030,14 @@ async fn volume_requests_are_rejected_before_session_side_effects() {
         let flame = test_flame(controller.clone());
         let spec = rpc::SessionSpec {
             application: "test-app".into(),
+            resreq: controller
+                .get_session(existing_id.clone())
+                .await
+                .unwrap()
+                .resreq
+                .map(Into::into),
             volumes: std::collections::HashMap::from([(
-                "workspace".into(),
+                "WorkSpace".into(),
                 rpc::VolumeMount {
                     mount_path: "/workspace".into(),
                     read_only: false,
@@ -1041,7 +1046,7 @@ async fn volume_requests_are_rejected_before_session_side_effects() {
             ..Default::default()
         };
         let new_id = format!("volume-request-{}", uuid::Uuid::new_v4());
-        let error = Frontend::create_session(
+        let created = Frontend::create_session(
             &flame,
             Request::new(rpc::CreateSessionRequest {
                 session_id: new_id.clone(),
@@ -1049,30 +1054,41 @@ async fn volume_requests_are_rejected_before_session_side_effects() {
             }),
         )
         .await
-        .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::Unimplemented);
-        assert!(error.message().contains("volume mounts"));
-        assert!(matches!(
-            controller.get_session(new_id.clone()).await,
-            Err(common::FlameError::NotFound(_))
-        ));
-
-        for id in [new_id.clone(), existing_id.clone()] {
-            let error = Frontend::open_session(
+        .unwrap()
+        .into_inner();
+        assert_eq!(
+            created.spec.unwrap().volumes["workspace"].mount_path,
+            "/workspace"
+        );
+        for session in [Some(spec.clone()), None] {
+            let opened = Frontend::open_session(
                 &flame,
                 Request::new(rpc::OpenSessionRequest {
-                    session_id: id,
-                    session: Some(spec.clone()),
+                    session_id: new_id.clone(),
+                    session,
                 }),
             )
             .await
-            .unwrap_err();
-            assert_eq!(error.code(), tonic::Code::Unimplemented);
+            .unwrap()
+            .into_inner();
+            assert_eq!(
+                opened.spec.unwrap().volumes["workspace"].mount_path,
+                "/workspace"
+            );
         }
-        assert!(matches!(
-            controller.get_session(new_id).await,
-            Err(common::FlameError::NotFound(_))
-        ));
+        // Normal session-spec validation remains: reopening cannot replace an
+        // existing session's immutable map with different mount requirements.
+        let mismatch = Frontend::open_session(
+            &flame,
+            Request::new(rpc::OpenSessionRequest {
+                session_id: existing_id.clone(),
+                session: Some(spec),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mismatch.code(), tonic::Code::InvalidArgument);
+        assert!(mismatch.message().contains("volumes differ"));
         let existing = controller.get_session(existing_id).await.unwrap();
         assert!(existing.volumes.is_empty());
         assert!(existing.is_open());

@@ -13,6 +13,7 @@ limitations under the License.
 
 mod data;
 mod object;
+mod volume;
 
 pub use data::DataStorage;
 pub use data::Index;
@@ -32,7 +33,7 @@ use crate::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationPtr, ApplicationState, Event,
     EventScope, ExecutorID, ExecutorState, Node, NodePtr, NodeState, Session, SessionAttributes,
     SessionID, SessionPtr, SessionState, Shim, Task, TaskGID, TaskID, TaskInput, TaskOptions,
-    TaskPtr, TaskResult, TaskState,
+    TaskPtr, TaskResult, TaskState, VolumePtr,
 };
 use crate::ctx::FlameClusterContext;
 use crate::FlameError;
@@ -55,6 +56,7 @@ pub struct StorageSnapshot {
     pub sessions: Vec<Session>,
     pub executors: Vec<Executor>,
     pub nodes: Vec<Node>,
+    pub volumes: Vec<crate::apis::Volume>,
 }
 
 /// Select exact identities directly without scanning the entire cache.
@@ -81,6 +83,7 @@ pub struct Storage {
     executors: MutexPtr<HashMap<ExecutorID, ExecutorPtr>>,
     nodes: MutexPtr<HashMap<String, NodePtr>>,
     applications: MutexPtr<HashMap<String, ApplicationPtr>>,
+    volumes: AsyncPtr<HashMap<String, VolumePtr>>,
     event_manager: EventManagerPtr,
     max_sessions: Option<usize>,
 }
@@ -100,6 +103,7 @@ pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameEr
         executors: stdng::new_ptr(HashMap::new()),
         nodes: stdng::new_ptr(HashMap::new()),
         applications: stdng::new_ptr(HashMap::new()),
+        volumes: stdng::async_ptr(HashMap::new()),
         event_manager,
         max_sessions: config.cluster.limits.max_sessions,
     }))
@@ -117,132 +121,12 @@ fn derive_events_path(_storage_url: &str) -> String {
 }
 
 impl Storage {
-    /// Persist provisioning intent without performing backend side effects.
-    pub async fn create_volume(
-        &self,
-        volume: &crate::apis::Volume,
-    ) -> Result<crate::apis::Volume, FlameError> {
-        let volume = self.engine.create_volume(volume).await?;
-        self.setup_volume_events(&volume).await;
-        Ok(self.volume_with_events(volume))
-    }
-    pub async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
-        Ok(self
-            .engine
-            .get_volume(name)
-            .await?
-            .map(|volume| self.volume_with_events(volume)))
-    }
-    /// Find volumes including events with canonical-name filtering and optional paging.
-    /// Event enrichment preserves the engine's filtered total and ordering.
-    pub async fn find_volumes(
-        &self,
-        filter: Option<&crate::apis::VolumeFilter>,
-    ) -> Result<Page<crate::apis::Volume>, FlameError> {
-        let page = self.find_volume_metadata(filter).await?;
-        Ok(Page {
-            items: page
-                .items
-                .into_iter()
-                .map(|volume| self.volume_with_events(volume))
-                .collect(),
-            paging: page.paging,
-        })
-    }
-
     /// Find volume metadata without events, preserving filtering and paging.
     pub async fn find_volume_metadata(
         &self,
         filter: Option<&crate::apis::VolumeFilter>,
     ) -> Result<Page<crate::apis::Volume>, FlameError> {
         self.engine.find_volume_metadata(filter).await
-    }
-
-    async fn setup_volume_events(&self, volume: &crate::apis::Volume) {
-        let scope = EventScope::from(volume);
-        event_result(
-            self.event_manager.setup_events(scope.clone()),
-            "create",
-            &volume.id,
-        );
-        // Metadata deletion can win before scope setup. Recheck afterwards so
-        // delayed setup cannot leave events for an already deleted resource.
-        match self.engine.get_volume(volume.name()).await {
-            Ok(current)
-                if current
-                    .as_ref()
-                    .is_none_or(|current| current.id != volume.id) =>
-            {
-                event_result(
-                    self.event_manager.remove_events(scope),
-                    "remove",
-                    &volume.id,
-                );
-            }
-            Err(error) => tracing::error!(
-                "Failed to verify event scope for volume <{}>: {error}",
-                volume.id
-            ),
-            Ok(_) => {}
-        }
-    }
-
-    fn volume_with_events(&self, mut volume: crate::apis::Volume) -> crate::apis::Volume {
-        volume.events = event_result(
-            self.event_manager.find_events(EventScope::from(&volume)),
-            "read",
-            &volume.id,
-        );
-        volume
-    }
-
-    /// Compare and update metadata, advancing the revision on success.
-    pub async fn update_volume(
-        &self,
-        volume: &crate::apis::Volume,
-    ) -> Result<crate::apis::Volume, FlameError> {
-        let volume = self.engine.update_volume(volume).await?;
-        Ok(self.volume_with_events(volume))
-    }
-    /// Retire metadata only after a caller has confirmed backend cleanup.
-    pub async fn delete_volume(
-        &self,
-        name: &str,
-        id: &str,
-        revision: u64,
-    ) -> Result<(), FlameError> {
-        // Capture the resource identity rather than trusting a caller's ID:
-        // a rejected request may name another volume's still-live scope.
-        let observed = self.engine.get_volume(name).await.ok().flatten();
-        let result = self.engine.delete_volume(name, id, revision).await;
-        let retired_id = if result.is_ok() {
-            Some(id.to_string())
-        } else if let Some(observed) = observed {
-            // A post-unlink durability error can leave metadata absent even
-            // though deletion returned an error. Retire only an obsolete scope;
-            // an unreadable or unchanged record is not proof of deletion.
-            match self.engine.get_volume(name).await {
-                Ok(current)
-                    if current
-                        .as_ref()
-                        .is_none_or(|current| current.id != observed.id) =>
-                {
-                    Some(observed.id)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(retired_id) = retired_id {
-            event_result(
-                self.event_manager
-                    .remove_events(EventScope::volume(retired_id.clone())),
-                "remove",
-                &retired_id,
-            );
-        }
-        result
     }
 
     pub fn context(&self) -> &FlameClusterContext {
@@ -282,19 +166,29 @@ impl Storage {
             .values()
             .map(|ptr| Ok((*lock_ptr!(ptr)?).clone()))
             .collect::<Result<Vec<_>, FlameError>>()?;
+        let volumes = self
+            .volumes
+            .lock()
+            .await
+            .values()
+            .map(|ptr| Ok((*lock_ptr!(ptr)?).clone()))
+            .collect::<Result<Vec<_>, FlameError>>()?;
         Ok(StorageSnapshot {
             applications,
             sessions,
             executors,
             nodes,
+            volumes,
         })
     }
 
     pub async fn load_data(&self) -> Result<(), FlameError> {
-        if self.context.cluster.storage != "none" {
-            for volume in self.find_volume_metadata(None).await? {
-                self.setup_volume_events(&volume).await;
+        for volume in self.engine.find_volume_metadata(None).await? {
+            {
+                let mut volumes = self.volumes.lock().await;
+                Self::cache_volume(&mut volumes, volume.clone())?;
             }
+            self.setup_volume_events(&volume).await;
         }
         for metadata in self.engine.find_session_metadata().await? {
             let mut session = self.engine.get_session(metadata.id.clone()).await?;
@@ -353,19 +247,20 @@ impl Storage {
             // Binding is a transitional state during the binding handshake.
             // If session manager restarted mid-binding, the binding was never completed,
             // so the executor should return to Idle for re-scheduling.
-            let executor = if executor.state == ExecutorState::Binding {
-                tracing::warn!(
-                    "Executor <{}> was in Binding state during recovery, resetting to Idle",
-                    executor.id
-                );
-                let mut recovered = executor.clone();
-                recovered.set_state(ExecutorState::Idle);
-                recovered.ssn_id = None;
-                self.engine.update_executor(&recovered).await?;
-                recovered
-            } else {
-                executor
-            };
+            let executor =
+                if executor.state == ExecutorState::Binding && executor.volumes.is_empty() {
+                    tracing::warn!(
+                        "Executor <{}> was in Binding state during recovery, resetting to Idle",
+                        executor.id
+                    );
+                    let mut recovered = executor.clone();
+                    recovered.set_state(ExecutorState::Idle);
+                    recovered.ssn_id = None;
+                    self.engine.update_executor(&recovered).await?;
+                    recovered
+                } else {
+                    executor
+                };
 
             let mut exe_map = lock_ptr!(self.executors)?;
             exe_map.insert(executor.id.clone(), ExecutorPtr::new(executor.into()));
@@ -1459,6 +1354,16 @@ impl Storage {
 
     pub async fn update_executor(&self, executor: &Executor) -> Result<(), FlameError> {
         trace_fn!("Storage::update_executor");
+        let _sessions = if executor.volumes.is_empty() {
+            None
+        } else {
+            Some(self.sessions.lock().await)
+        };
+        if !executor.volumes.is_empty() {
+            // A mount update queued behind deletion must not recreate use on
+            // an executor that has already left the authoritative registry.
+            self.get_executor_ptr(executor.id.clone())?;
+        }
         let executor = self.engine.update_executor(executor).await?;
 
         let exe_map = lock_ptr!(self.executors)?;
@@ -1476,6 +1381,24 @@ impl Storage {
 
     pub async fn delete_executor(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Storage::delete_executor");
+        let _sessions = self.sessions.lock().await;
+        let has_mounts = match self.get_executor_ptr(id.clone()) {
+            Ok(current) => !lock_ptr!(current)?.volumes.is_empty(),
+            // Preserve idempotent deletion while checking durable records
+            // that have not been published in the in-memory registry.
+            Err(FlameError::NotFound(_)) => self
+                .engine
+                .get_executor(&id)
+                .await?
+                .is_some_and(|executor| !executor.volumes.is_empty()),
+            Err(error) => return Err(error),
+        };
+        ensure!(
+            !has_mounts,
+            FlameError::InvalidState(format!(
+                "executor <{id}> has unresolved volume mount cleanup"
+            ))
+        )?;
         self.engine.delete_executor(&id).await?;
 
         let mut exe_map = lock_ptr!(self.executors)?;

@@ -34,6 +34,7 @@ fn rr(cpu: u64) -> ResourceRequirement {
 
 fn session() -> SessionInfoPtr {
     Arc::new(SessionInfo {
+        volumes: Default::default(),
         batch_size: 1,
         id: "session-1".to_string(),
         application: "app".to_string(),

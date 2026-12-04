@@ -14,7 +14,7 @@ VERIFY = {"verify-image-publishing", "verify-scripts", "verify-rust", "verify-py
 BUILDS = {f"build-{kind}-{arch}" for kind in ("images", "binaries") for arch in ARCHITECTURES}
 POLICY_JOBS = {f"{kind}-{policy}" for kind in ("rust-e2e", "python-e2e", "python-system") for policy in POLICIES}
 BENCHMARKS = {"host-shim-benchmark", "cri-shim-benchmark"}
-REQUIRED = VERIFY | BUILDS | POLICY_JOBS | BENCHMARKS | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e"}
+REQUIRED = VERIFY | BUILDS | POLICY_JOBS | BENCHMARKS | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e", "storage-lifecycle-e2e"}
 PUBLISHERS = {"publish-images", "publish-package"}
 
 
@@ -63,8 +63,40 @@ class MainPublicationTest(unittest.TestCase):
                 self.assertNotIn("continue-on-error", job)
                 self.assertEqual(job["env"]["SOURCE_SHA"], "${{ github.sha }}")
         for name in REQUIRED:
-            self.assertNotIn("if", self.jobs[name], f"{name} must succeed, not be conditionally skipped")
+            if name == "storage-lifecycle-e2e":
+                self.assertEqual(self.jobs[name]["if"], "always() && !cancelled()")
+                guard = self.jobs[name]["steps"][0]
+                self.assertEqual(guard["env"]["PACKAGE_RESULT"], "${{ needs.build-binaries-amd64.result }}")
+                self.assertEqual(guard["run"], 'test "$PACKAGE_RESULT" = success')
+            else:
+                self.assertNotIn("if", self.jobs[name], f"{name} must succeed, not be conditionally skipped")
             self.assertNotIn("continue-on-error", self.jobs[name])
+
+    def test_storage_lifecycle_uses_real_fixture_with_failure_diagnostics_and_cleanup(self):
+        job = self.jobs["storage-lifecycle-e2e"]
+        self.assertEqual(dependencies(job), ["build-binaries-amd64"])
+        self.assertEqual(job["runs-on"], "ubuntu-26.04")
+        self.assertEqual(job["timeout-minutes"], "15")
+        steps = job["steps"]
+        fixture = next(step for step in steps if step.get("run") == "bash ci/storage/e2e.sh setup")
+        self.assertNotIn("if", fixture)
+        acceptance = next(step for step in steps if "python ci/storage/lifecycle.py" in step.get("run", ""))
+        self.assertNotIn("if", acceptance)
+        self.assertNotIn("continue-on-error", acceptance)
+        for command in ("diagnostics", "cleanup"):
+            step = next(step for step in steps if step.get("run") == f"bash ci/storage/e2e.sh {command}")
+            self.assertEqual(step["if"], "always()")
+        logs = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(logs["if"], "always()")
+        self.assertTrue(logs["with"]["path"].endswith("/logs/"), "never publish fixture TLS keys")
+
+    def test_job_environment_does_not_reference_runner_context(self):
+        # Job env is evaluated before dispatch, when the runner context is not
+        # available. Use step env or shell RUNNER_TEMP instead; invalid contexts
+        # can suppress every check before GitHub creates a workflow run.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("runner.", str(job.get("env", {})))
 
     def test_cutting_any_required_branch_is_detected(self):
         # Exercise the coverage guard against every possible lost prerequisite,
@@ -113,7 +145,7 @@ class MainPublicationTest(unittest.TestCase):
         for policy in POLICIES:
             self.assertEqual(set(dependencies(self.jobs[f"python-system-{policy}"])), expected)
         for name in BENCHMARKS:
-            self.assertEqual(set(dependencies(self.jobs[name])), {f"python-system-{policy}" for policy in POLICIES})
+            self.assertEqual(set(dependencies(self.jobs[name])), {f"python-system-{policy}" for policy in POLICIES} | {"storage-lifecycle-e2e"})
 
     def test_codeql_languages_remain_explicit_and_weekly_scan_is_separate(self):
         weekly = workflow("codeql.yaml")

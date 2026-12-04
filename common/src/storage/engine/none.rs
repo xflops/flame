@@ -188,8 +188,8 @@ impl Engine for NoneEngine {
         self._update_volume(volume)
     }
 
-    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError> {
-        self._delete_volume(name, id, revision)
+    async fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
+        self._delete_volume(id)
     }
 
     // ========== Application operations ==========

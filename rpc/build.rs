@@ -32,6 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "protos/shim.proto",
                 "protos/cache.proto",
                 "protos/volume.proto",
+                "protos/csi.proto",
             ],
             &["protos"],
         )?;

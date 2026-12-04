@@ -1110,8 +1110,8 @@ impl Engine for FilesystemEngine {
     ) -> Result<crate::apis::Volume, FlameError> {
         self._update_volume(record).await
     }
-    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError> {
-        self._delete_volume(name, id, revision).await
+    async fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
+        self._delete_volume(id).await
     }
 
     async fn register_application(

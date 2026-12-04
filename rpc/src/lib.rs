@@ -17,6 +17,13 @@ pub mod flame {
     }
 }
 
+/// Pinned upstream Container Storage Interface protocol, independent of Flame's API.
+pub mod csi {
+    pub mod v1 {
+        tonic::include_proto!("csi.v1");
+    }
+}
+
 #[cfg(test)]
 mod volume_tests {
     use super::flame::v1::*;

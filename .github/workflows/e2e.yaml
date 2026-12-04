@@ -52,6 +52,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Install shellcheck and dash
         run: sudo apt-get update && sudo apt-get install -y shellcheck dash
+      - name: Validate standalone NFS fixture
+        run: bash -n ci/storage/e2e.sh && shellcheck ci/storage/e2e.sh
       - name: Test build.sh, setup.sh and sdk.sh
         working-directory: scripts/tests
         run: python3 -m unittest discover -s . -p 'test_*.py' -v
@@ -115,6 +117,8 @@ jobs:
         run: uv run --extra dev ruff check src tests
       - name: Python unit tests
         run: uv run --extra dev --with numpy pytest tests
+      - name: CSI fault proxy tests
+        run: uv run --extra dev python -m unittest discover -s ../../ci/storage -p 'test_*.py'
       - name: Python build
         run: uv build
 
@@ -275,6 +279,61 @@ jobs:
     env:
       CI_ARCH: arm64
     steps: *build-binaries-steps
+
+  storage-lifecycle-e2e:
+    name: NFS CSI Lifecycle E2E
+    needs:
+      - build-binaries-amd64
+    # Report failure when the package prerequisite failed; a skipped check must
+    # not appear to satisfy the required real-NFS acceptance check.
+    if: always() && !cancelled()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Require the native package
+        env:
+          PACKAGE_RESULT: ${{ needs.build-binaries-amd64.result }}
+        run: test "$PACKAGE_RESULT" = success
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: sdk/python/pyproject.toml
+      - name: Install NFS and TLS test dependencies
+        run: sudo apt-get update && sudo apt-get install -y nfs-kernel-server nfs-common openssl
+      - name: Download the native package
+        uses: actions/download-artifact@v8
+        with:
+          name: flame-package
+      - name: Unpack the native package
+        run: zstd -dc flame-package.tar.zst | tar -xf -
+      - name: Start real NFS and CSI controller
+        run: bash ci/storage/e2e.sh setup
+      - name: Exercise standalone volume lifecycle and recovery
+        timeout-minutes: 8
+        run: |
+          uv run --project sdk/python python ci/storage/lifecycle.py \
+            --binary flame-package/package/bin/flame-session-manager \
+            --state "$RUNNER_TEMP/flame-storage-e2e"
+      - name: Collect NFS and Flame diagnostics
+        if: always()
+        run: bash ci/storage/e2e.sh diagnostics
+      - name: Stop CSI and remove the NFS export
+        if: always()
+        run: bash ci/storage/e2e.sh cleanup
+      - name: Upload lifecycle diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nfs-csi-lifecycle-logs
+          path: ${{ runner.temp }}/flame-storage-e2e/logs/
+          retention-days: 7
 
   rust-e2e-priority:
     name: Rust E2E Test (priority)
@@ -467,6 +526,7 @@ jobs:
   host-shim-benchmark:
     name: Host Shim Benchmark
     needs:
+      - storage-lifecycle-e2e
       - python-system-priority
       - python-system-drf
     runs-on: ubuntu-26.04
@@ -811,6 +871,7 @@ jobs:
   cri-shim-benchmark:
     name: CRI Shim Benchmark
     needs:
+      - storage-lifecycle-e2e
       - python-system-priority
       - python-system-drf
     runs-on: ubuntu-26.04

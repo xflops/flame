@@ -188,10 +188,7 @@ async fn volume_deletion_and_name_reuse_do_not_inherit_events_or_remove_session_
             .record_event(scope.clone(), event("volume event"))
             .await
             .unwrap();
-        storage
-            .delete_volume("workspace", &volume.id, volume.revision)
-            .await
-            .unwrap();
+        storage.delete_volume(&volume.id).await.unwrap();
         storage
             .record_event(scope.clone(), event("late volume event"))
             .await
@@ -229,11 +226,7 @@ async fn delayed_volume_event_setup_does_not_resurrect_deleted_scope() {
             .create_volume(&requested("workspace"))
             .await
             .unwrap();
-        storage
-            .engine
-            .delete_volume(volume.name(), &volume.id, volume.revision)
-            .await
-            .unwrap();
+        storage.engine.delete_volume(&volume.id).await.unwrap();
         // Resume the event setup half of creation after metadata was deleted.
         storage.setup_volume_events(&volume).await;
         let scope = EventScope::volume(volume.id);
@@ -243,7 +236,7 @@ async fn delayed_volume_event_setup_does_not_resurrect_deleted_scope() {
 }
 
 #[tokio::test]
-async fn rejected_volume_deletion_preserves_event_history() {
+async fn deleted_uuid_and_unknown_uuid_preserve_replacement_event_history() {
     for file_backed in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let events: EventManagerPtr = if file_backed {
@@ -258,21 +251,24 @@ async fn rejected_volume_deletion_preserves_event_history() {
             .create_volume(&requested("workspace"))
             .await
             .unwrap();
-        let scope = EventScope::from(&original);
+        storage.delete_volume(&original.id).await.unwrap();
+        let replacement = storage
+            .create_volume(&requested("workspace"))
+            .await
+            .unwrap();
+        assert_ne!(replacement.id, original.id);
+        let scope = EventScope::from(&replacement);
         let expected = event("retry pending");
         storage
             .record_event(scope.clone(), expected.clone())
             .await
             .unwrap();
-        let current = storage.update_volume(&original).await.unwrap();
-        for (id, revision) in [
-            (original.id.clone(), original.revision),
-            (uuid::Uuid::new_v4().to_string(), current.revision),
-        ] {
-            assert!(matches!(
-                storage.delete_volume("workspace", &id, revision).await,
-                Err(FlameError::VersionMismatch(_))
-            ));
+        for id in [original.id.clone(), uuid::Uuid::new_v4().to_string()] {
+            storage.delete_volume(&id).await.unwrap();
+            assert_eq!(
+                storage.get_volume("workspace").await.unwrap().unwrap().id,
+                replacement.id
+            );
             assert_eq!(
                 events.find_events(scope.clone()).unwrap(),
                 vec![expected.clone()]
@@ -312,10 +308,7 @@ async fn post_commit_volume_delete_error_retires_event_scope() {
             .await
             .unwrap();
         storage.engine = super::concurrency::fail_after_volume_delete(storage.engine.clone());
-        let error = storage
-            .delete_volume(volume.name(), &volume.id, volume.revision)
-            .await
-            .unwrap_err();
+        let error = storage.delete_volume(&volume.id).await.unwrap_err();
         assert!(
             matches!(error, FlameError::Storage(message) if message == "injected post-commit volume delete failure")
         );
@@ -330,7 +323,7 @@ async fn post_commit_volume_delete_error_retires_event_scope() {
 }
 
 #[tokio::test]
-async fn rejected_volume_delete_does_not_retire_an_unrelated_callers_scope() {
+async fn missing_uuid_delete_does_not_retire_unrelated_live_scopes() {
     for file_backed in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let events: EventManagerPtr = if file_backed {
@@ -351,17 +344,11 @@ async fn rejected_volume_delete_does_not_retire_an_unrelated_callers_scope() {
                 .unwrap();
         }
         storage.engine = super::concurrency::fail_after_volume_delete(storage.engine.clone());
+        // The injected wrapper reports a post-commit error even for an
+        // idempotent missing-UUID delete. No live scope belongs to that UUID.
         assert!(matches!(
-            storage
-                .delete_volume(target.name(), &other.id, target.revision)
-                .await,
-            Err(FlameError::VersionMismatch(_))
-        ));
-        assert!(matches!(
-            storage
-                .delete_volume("missing", &other.id, other.revision)
-                .await,
-            Err(FlameError::NotFound(_))
+            storage.delete_volume(&uuid::Uuid::new_v4().to_string()).await,
+            Err(FlameError::Storage(message)) if message == "injected post-commit volume delete failure"
         ));
         for volume in [&target, &other] {
             assert!(storage.get_volume(volume.name()).await.unwrap().is_some());
@@ -371,4 +358,37 @@ async fn rejected_volume_delete_does_not_retire_an_unrelated_callers_scope() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn none_missing_volume_delete_preserves_live_events() {
+    let directory = tempfile::tempdir().unwrap();
+    let events: EventManagerPtr = Arc::new(MemoryEventManager::new());
+    let mut storage = storage_at(&directory.path().join("metadata"), events.clone()).await;
+    storage.engine = engine::connect("none").await.unwrap();
+    storage.context.cluster.storage = "none".into();
+    let live = storage.create_volume(&requested("live")).await.unwrap();
+    let expected = event("live scope");
+    storage
+        .record_event(EventScope::from(&live), expected.clone())
+        .await
+        .unwrap();
+    storage
+        .delete_volume(&uuid::Uuid::new_v4().to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.get_volume("live").await.unwrap().unwrap().events,
+        vec![expected.clone()]
+    );
+    assert_eq!(
+        events.find_events(EventScope::from(&live)).unwrap(),
+        vec![expected]
+    );
+    assert_eq!(storage.find_volumes(None).await.unwrap().len(), 1);
+    storage.delete_volume(&live.id).await.unwrap();
+    assert!(events
+        .find_events(EventScope::from(&live))
+        .unwrap()
+        .is_empty());
 }

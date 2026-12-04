@@ -201,12 +201,6 @@ async def connect(addr: str, tls_config: Optional[FlameClientTls] = None) -> "Co
     return await Connection.connect(addr, tls_config)
 
 
-def _validate_session_volume_support(attrs: Optional[SessionAttributes]) -> None:
-    """Do not let an older server silently ignore Phase 1 mount requests."""
-    if attrs is not None and _normalize_volume_mounts(attrs.volumes):
-        raise FlameError(FlameErrorCode.INVALID_CONFIG, "session volume mounts are not enabled yet")
-
-
 class Connection:
     """One frontend gRPC channel owned by the event loop that created it."""
 
@@ -354,7 +348,6 @@ class Connection:
         return _page(response, [_task_from_proto(task, session_id) for task in response.tasks])
 
     async def create_session(self, attrs: SessionAttributes) -> "Session":
-        _validate_session_volume_support(attrs)
         response = await self._rpc("CreateSession", CreateSessionRequest(session_id=attrs.id or short_name(attrs.application), session=_session_spec(attrs)), "failed to create session")
         return _session_from_proto(self, response)
 
@@ -368,7 +361,6 @@ class Connection:
         return _page(response, [_session_from_proto(self, item) for item in response.sessions])
 
     async def open_session(self, session_id: SessionID, spec: Optional[SessionAttributes] = None) -> "Session":
-        _validate_session_volume_support(spec)
         response = await self._rpc("OpenSession", OpenSessionRequest(session_id=session_id, session=_session_spec(spec) if spec is not None else None), "failed to open session")
         return _session_from_proto(self, response)
 

@@ -24,6 +24,7 @@ use crate::scheduler::plugins::drf::DRFPlugin;
 use crate::scheduler::plugins::minmax::MinMaxPlugin;
 use crate::scheduler::plugins::priority::PriorityPlugin;
 use crate::scheduler::plugins::shim::ShimPlugin;
+use crate::scheduler::plugins::volume::VolumePlugin;
 use crate::scheduler::Context;
 
 use common::apis::TaskState;
@@ -35,6 +36,7 @@ mod drf;
 mod minmax;
 mod priority;
 mod shim;
+mod volume;
 
 /// Executors a session needs together before it can run: its `batch_size` while it is a gang
 /// (more than one) with pending tasks, otherwise 0 (nothing waits on a gang). `min_instances` is
@@ -226,6 +228,11 @@ const PLUGIN_REGISTRY: &[PluginInfo] = &[
     PluginInfo {
         name: "shim",
         constructor: ShimPlugin::new_ptr,
+        configurable: false,
+    },
+    PluginInfo {
+        name: "volume",
+        constructor: VolumePlugin::new_ptr,
         configurable: false,
     },
 ];

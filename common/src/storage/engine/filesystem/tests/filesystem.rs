@@ -1870,10 +1870,7 @@ async fn volume_lock_does_not_block_other_volumes() {
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         assert_eq!(engine.get_volume("second").await.unwrap(), Some(second));
         let updated = engine.update_volume(&updated).await.unwrap();
-        engine
-            .delete_volume("second", &updated.id, updated.revision)
-            .await
-            .unwrap();
+        engine.delete_volume(&updated.id).await.unwrap();
         engine.create_volume(&volume("third")).await.unwrap();
     })
     .await
@@ -1900,19 +1897,89 @@ async fn failed_volume_create_releases_name_and_identity_reservations() {
 }
 
 #[tokio::test]
-async fn volume_concurrent_updates_accept_only_one_revision() {
+async fn volume_concurrent_updates_preserve_deleting_and_identity() {
     let (engine, _directory) = create_test_engine().await;
     let original = engine.create_volume(&volume("workspace")).await.unwrap();
     let mut left = original.clone();
     left.state = crate::apis::VolumeState::Deleting;
-    let mut right = original;
+    let mut right = original.clone();
     right.state = crate::apis::VolumeState::Failed;
     let (left, right) = tokio::join!(engine.update_volume(&left), engine.update_volume(&right));
-    assert_ne!(left.is_ok(), right.is_ok());
-    assert!(matches!(
-        left.as_ref().err().or(right.as_ref().err()),
-        Some(FlameError::VersionMismatch(_))
-    ));
+    assert_eq!(left.unwrap().id, original.id);
+    assert_eq!(right.unwrap().id, original.id);
+    assert_eq!(
+        engine.get_volume("workspace").await.unwrap().unwrap().state,
+        crate::apis::VolumeState::Deleting
+    );
+}
+
+#[tokio::test]
+async fn stale_volume_update_cannot_revert_deleting_but_can_resolve_backend() {
+    let (engine, _directory) = create_test_engine().await;
+    let original = engine.create_volume(&volume("workspace")).await.unwrap();
+    let mut deleting = original.clone();
+    deleting.state = crate::apis::VolumeState::Deleting;
+    let mut stale = original;
+    stale.state = crate::apis::VolumeState::Ready;
+    stale.driver_name = Some("nfs.csi.k8s.io".into());
+    stale.volume_handle = Some("opaque".into());
+    stale.volume_context = [("share".into(), "/workspace".into())].into();
+    stale.capacity_bytes = Some(2048);
+    let entry = engine
+        .volumes
+        .read()
+        .unwrap()
+        .get("workspace")
+        .unwrap()
+        .clone();
+    let mut delete_update = Box::pin(engine.update_volume(&deleting));
+    let mut stale_update = Box::pin(engine.update_volume(&stale));
+    {
+        let _held = entry.lock.write().await;
+        assert_waiting(delete_update.as_mut()).await;
+        assert_waiting(stale_update.as_mut()).await;
+    }
+    assert_eq!(
+        delete_update.await.unwrap().state,
+        crate::apis::VolumeState::Deleting
+    );
+    let updated = stale_update.await.unwrap();
+    stale.state = crate::apis::VolumeState::Deleting;
+    assert_eq!(updated, stale);
+    assert_eq!(engine.get_volume("workspace").await.unwrap(), Some(updated));
+}
+
+#[tokio::test]
+async fn waiting_volume_delete_does_not_unlink_same_name_replacement() {
+    let (engine, directory) = create_test_engine().await;
+    let original = engine.create_volume(&volume("workspace")).await.unwrap();
+    let entry = engine
+        .volumes
+        .read()
+        .unwrap()
+        .get("workspace")
+        .unwrap()
+        .clone();
+    let mut first = Box::pin(engine.delete_volume(&original.id));
+    let mut stale = Box::pin(engine.delete_volume(&original.id));
+    {
+        let _held = entry.lock.write().await;
+        assert_waiting(first.as_mut()).await;
+        assert_waiting(stale.as_mut()).await;
+    }
+    first.await.unwrap();
+    let replacement = engine.create_volume(&volume("workspace")).await.unwrap();
+    stale.await.unwrap();
+    engine.delete_volume(&original.id).await.unwrap();
+    engine.delete_volume("workspace").await.unwrap();
+    assert_eq!(
+        engine.get_volume("workspace").await.unwrap(),
+        Some(replacement.clone())
+    );
+    let persisted: crate::apis::Volume =
+        serde_json::from_slice(&fs::read(directory.path().join("volumes/workspace.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted, replacement);
 }
 
 #[tokio::test]
@@ -1926,7 +1993,7 @@ async fn waiting_volume_reader_rejects_deleted_entry_after_name_reuse() {
         .get("workspace")
         .unwrap()
         .clone();
-    let mut deleting = Box::pin(engine.delete_volume("workspace", &original.id, original.revision));
+    let mut deleting = Box::pin(engine.delete_volume(&original.id));
     let mut reading = Box::pin(engine.get_volume("workspace"));
     {
         let _held = entry.lock.write().await;
@@ -1944,7 +2011,7 @@ async fn waiting_volume_reader_rejects_deleted_entry_after_name_reuse() {
 }
 
 #[tokio::test]
-async fn volume_names_are_canonical_across_create_update_lookup_delete_and_restart() {
+async fn volume_names_are_canonical_across_create_update_lookup_and_restart() {
     let (engine, directory) = create_test_engine().await;
     let mut request = volume("Workspace");
     assert_eq!(request.name(), "workspace");
@@ -1974,10 +2041,7 @@ async fn volume_names_are_canonical_across_create_update_lookup_delete_and_resta
         restarted.get_volume("WORKSPACE").await.unwrap(),
         Some(updated.clone())
     );
-    restarted
-        .delete_volume("WoRkSpAcE", &updated.id, updated.revision)
-        .await
-        .unwrap();
+    restarted.delete_volume(&updated.id).await.unwrap();
     assert!(restarted.get_volume("workspace").await.unwrap().is_none());
 }
 

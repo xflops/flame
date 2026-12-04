@@ -707,3 +707,5 @@ fn assert_application_limit_spans_sessions(
 }
 
 mod scheduler;
+
+mod volume;

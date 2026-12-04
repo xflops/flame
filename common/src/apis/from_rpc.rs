@@ -16,8 +16,46 @@ use chrono::{DateTime, Duration, Utc};
 use rpc::flame::v1 as rpc;
 
 use super::types::*;
-use super::{normalize_volume_mounts, VolumeMount};
+use super::{
+    normalize_volume_mounts, normalize_volume_name, validate_volume_name, VolumeAttributes,
+    VolumeMount, VolumeState,
+};
 use crate::FlameError;
+
+impl TryFrom<rpc::VolumeAttributes> for VolumeAttributes {
+    type Error = FlameError;
+
+    fn try_from(attributes: rpc::VolumeAttributes) -> Result<Self, Self::Error> {
+        let name = normalize_volume_name(&attributes.name)?;
+        validate_volume_name(&attributes.driver)?;
+        if attributes.capacity_bytes == Some(0) {
+            return Err(FlameError::InvalidConfig(
+                "volume capacity must be positive".into(),
+            ));
+        }
+        Ok(Self {
+            name,
+            driver: attributes.driver,
+            parameters: attributes.parameters,
+            capacity_bytes: attributes.capacity_bytes,
+            read_only: attributes.read_only,
+        })
+    }
+}
+
+impl TryFrom<i32> for VolumeState {
+    type Error = FlameError;
+
+    fn try_from(state: i32) -> Result<Self, Self::Error> {
+        match rpc::VolumeState::try_from(state) {
+            Ok(rpc::VolumeState::Provisioning) => Ok(Self::Provisioning),
+            Ok(rpc::VolumeState::Ready) => Ok(Self::Ready),
+            Ok(rpc::VolumeState::Deleting) => Ok(Self::Deleting),
+            Ok(rpc::VolumeState::Failed) => Ok(Self::Failed),
+            Err(_) => Err(FlameError::InvalidConfig("invalid volume state".into())),
+        }
+    }
+}
 
 impl From<rpc::ResourceRequirement> for ResourceRequirement {
     fn from(req: rpc::ResourceRequirement) -> Self {
@@ -535,5 +573,89 @@ mod volume_mount_tests {
             ])),
             Err(FlameError::InvalidConfig(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod volume_rpc_tests {
+    use super::*;
+    use crate::apis::Volume;
+
+    fn attributes() -> rpc::VolumeAttributes {
+        rpc::VolumeAttributes {
+            name: "WorkSpace".into(),
+            driver: "DriverAlias".into(),
+            parameters: std::collections::HashMap::from([(
+                "server".into(),
+                "CaseSensitiveServer".into(),
+            )]),
+            capacity_bytes: Some(4096),
+            read_only: true,
+        }
+    }
+
+    #[test]
+    fn volume_attribute_decoding_normalizes_only_name_and_validates_request() {
+        let decoded = VolumeAttributes::try_from(attributes()).unwrap();
+        assert_eq!(decoded.name, "workspace");
+        assert_eq!(decoded.driver, "DriverAlias");
+        assert_eq!(decoded.parameters["server"], "CaseSensitiveServer");
+        assert_eq!(decoded.capacity_bytes, Some(4096));
+        assert!(decoded.read_only);
+        for invalid in [
+            rpc::VolumeAttributes {
+                name: "../bad".into(),
+                ..attributes()
+            },
+            rpc::VolumeAttributes {
+                driver: "".into(),
+                ..attributes()
+            },
+            rpc::VolumeAttributes {
+                capacity_bytes: Some(0),
+                ..attributes()
+            },
+        ] {
+            assert!(VolumeAttributes::try_from(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn volume_wire_view_preserves_backend_state_events_and_rejects_unknown_states() {
+        let mut volume = Volume::new(VolumeAttributes::try_from(attributes()).unwrap());
+        volume.driver_name = Some("nfs.csi.k8s.io".into());
+        volume.volume_handle = Some("opaque-CSI-Handle".into());
+        volume.volume_context =
+            std::collections::HashMap::from([("share".into(), "/CaseSensitive".into())]);
+        volume.capacity_bytes = Some(8192);
+        volume.events.push(Event {
+            code: 42,
+            message: Some("retrying".into()),
+            creation_time: Utc::now(),
+        });
+        for state in [
+            VolumeState::Provisioning,
+            VolumeState::Ready,
+            VolumeState::Deleting,
+            VolumeState::Failed,
+        ] {
+            volume.state = state;
+            let encoded = rpc::Volume::from(&volume);
+            assert_eq!(VolumeState::try_from(encoded.state).unwrap(), state);
+            assert_eq!(encoded.id, volume.id);
+            assert_eq!(
+                encoded.attributes.unwrap(),
+                rpc::VolumeAttributes::from(&volume.attributes)
+            );
+            assert_eq!(encoded.driver_name, volume.driver_name);
+            assert_eq!(encoded.volume_handle, volume.volume_handle);
+            assert_eq!(encoded.volume_context, volume.volume_context);
+            assert_eq!(encoded.capacity_bytes, Some(8192));
+            assert_eq!(encoded.events.len(), 1);
+            assert_eq!(encoded.events[0].code, 42);
+        }
+        for invalid in [-1, 4, i32::MAX] {
+            assert!(VolumeState::try_from(invalid).is_err());
+        }
     }
 }

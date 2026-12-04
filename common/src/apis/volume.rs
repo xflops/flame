@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::apis::Event;
 use crate::FlameError;
 
+pub type VolumePtr = stdng::MutexPtr<Volume>;
+
 /// A session's requested destination for one named volume.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeMount {
@@ -54,8 +56,6 @@ pub enum VolumeState {
 pub struct Volume {
     /// Internal identity prevents stale operations from affecting a recreated name.
     pub id: String,
-    /// Optimistic concurrency version, advanced by the storage engine.
-    pub revision: u64,
     pub attributes: VolumeAttributes,
     pub state: VolumeState,
     #[serde(default)]
@@ -77,7 +77,6 @@ impl Volume {
         attributes.name.make_ascii_lowercase();
         Self {
             id: uuid::Uuid::new_v4().to_string(),
-            revision: 1,
             attributes,
             state: VolumeState::Provisioning,
             driver_name: None,
@@ -100,12 +99,11 @@ impl Volume {
         validate_volume_name(self.name())?;
         validate_volume_name(&self.attributes.driver)?;
         if self.id.is_empty()
-            || self.revision == 0
             || self.attributes.capacity_bytes == Some(0)
             || self.capacity_bytes == Some(0)
         {
             return Err(FlameError::InvalidConfig(
-                "volume requires identity, revision and positive capacity".into(),
+                "volume requires identity and positive capacity".into(),
             ));
         }
         if self.state == VolumeState::Ready

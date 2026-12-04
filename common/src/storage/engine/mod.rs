@@ -53,7 +53,8 @@ pub trait Engine: Send + Sync + 'static {
     ) -> Result<Page<Volume>, FlameError>;
 
     async fn update_volume(&self, record: &Volume) -> Result<Volume, FlameError>;
-    async fn delete_volume(&self, name: &str, id: &str, revision: u64) -> Result<(), FlameError>;
+    /// Delete only the volume with this resource UUID. An absent UUID is a no-op.
+    async fn delete_volume(&self, id: &str) -> Result<(), FlameError>;
 
     // Application operations
     async fn register_application(

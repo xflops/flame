@@ -30,6 +30,7 @@ mod backend;
 mod frontend;
 
 const DEFAULT_PORT: u16 = 8080;
+
 /// Bind to the selected local IP using the endpoint port plus the listener's
 /// shift: zero for frontend, one for backend.
 fn bind_address(ctx: &FlameClusterContext, port_shift: u16) -> Result<SocketAddr, FlameError> {
