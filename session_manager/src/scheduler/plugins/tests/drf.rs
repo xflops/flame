@@ -94,6 +94,8 @@ fn cluster(sessions: &[(SessionInfoPtr, usize)]) -> DRFPlugin {
     let snapshot = SnapShot::new();
     snapshot
         .add_node(Arc::new(crate::model::NodeInfo {
+            os: "linux".into(),
+            volume_drivers: Default::default(),
             name: "node-1".into(),
             allocatable: rr(4),
             state: common::apis::NodeState::Ready,
@@ -243,6 +245,8 @@ fn dispatch_pops_the_session_with_the_smallest_share_first() {
     let snapshot = SnapShot::new();
     snapshot
         .add_node(Arc::new(crate::model::NodeInfo {
+            os: "linux".into(),
+            volume_drivers: Default::default(),
             name: "node-1".into(),
             allocatable: rr(4),
             state: common::apis::NodeState::Ready,
@@ -292,6 +296,8 @@ fn allocation_events_refresh_the_actual_share() {
 fn interrupted_executor_capacity_is_accounted_without_session_share() {
     let snapshot = SnapShot::new();
     let node = Arc::new(crate::model::NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "node-1".into(),
         allocatable: rr(1),
         state: common::apis::NodeState::Ready,
@@ -339,6 +345,8 @@ fn pipeline_reserves_future_share_without_allocating_more_node_capacity() {
     let snapshot = SnapShot::new();
     snapshot
         .add_node(Arc::new(crate::model::NodeInfo {
+            os: "linux".into(),
+            volume_drivers: Default::default(),
             name: "node-1".into(),
             allocatable: rr(4),
             state: common::apis::NodeState::Ready,
@@ -373,6 +381,8 @@ fn pipeline_reserves_future_share_without_allocating_more_node_capacity() {
 fn retained_idle_executor_blocks_cross_application_overcommit() {
     let snapshot = SnapShot::new();
     let node = Arc::new(crate::model::NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "node-1".to_string(),
         allocatable: rr(1),
         state: common::apis::NodeState::Ready,
@@ -412,6 +422,8 @@ fn retained_idle_executor_blocks_cross_application_overcommit() {
 fn pipelining_unowned_unbinding_executor_does_not_double_charge_node() {
     let snapshot = SnapShot::new();
     let node = Arc::new(crate::model::NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "node-1".to_string(),
         allocatable: rr(2),
         state: common::apis::NodeState::Ready,

@@ -233,6 +233,8 @@ fn interrupted_reservations_preserve_capacity_and_session_ceiling() {
         });
         snapshot.add_session(session.clone()).unwrap();
         let node = Arc::new(NodeInfo {
+            os: "linux".into(),
+            volume_drivers: Default::default(),
             name: "node".into(),
             allocatable: request.clone(),
             state: common::apis::NodeState::Ready,
@@ -314,6 +316,8 @@ fn resource_capacity_counts_retained_and_inflight_executors() {
             });
             snapshot.add_executor(retained.clone()).unwrap();
             let node = Arc::new(NodeInfo {
+                os: "linux".into(),
+                volume_drivers: Default::default(),
                 name: "node".into(),
                 allocatable: ResourceRequirement {
                     cpu: request.cpu * 2,
@@ -699,6 +703,8 @@ fn pipeline_callbacks_count_reserved_executors_as_active() {
 fn application_limit_counts_startup_retention_and_release_across_sessions() {
     let session = limited_session(None);
     let node = Arc::new(NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "new-node".to_string(),
         ..Default::default()
     });
@@ -827,10 +833,14 @@ fn enforces_each_nodes_limit_and_ignores_released_records() {
 
     let session = Arc::new(SessionInfo::default());
     let node_a = Arc::new(NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "node-a".to_string(),
         ..Default::default()
     });
     let node_b = Arc::new(NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "node-b".to_string(),
         ..Default::default()
     });
@@ -855,6 +865,8 @@ fn creation_and_pipeline_charge_distinct_capacity_and_session_reservations() {
 
     let session = Arc::new(SessionInfo::default());
     let node = Arc::new(NodeInfo {
+        os: "linux".into(),
+        volume_drivers: Default::default(),
         name: "node".to_string(),
         ..Default::default()
     });

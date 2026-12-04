@@ -80,6 +80,7 @@ impl From<rpc::NodeInfo> for NodeInfo {
                 .map(Into::into)
                 .collect(),
             pci_devices: info.pci_devices.into_iter().map(Into::into).collect(),
+            volume_drivers: info.volume_drivers,
         }
     }
 }

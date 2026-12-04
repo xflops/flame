@@ -46,6 +46,7 @@ impl NodeInfo {
             },
             network_interfaces: network_interfaces(interfaces, sysfs),
             pci_devices: sysfs.map(pci_devices).unwrap_or_default(),
+            volume_drivers: Default::default(),
         }
     }
 }

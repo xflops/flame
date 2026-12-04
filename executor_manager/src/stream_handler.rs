@@ -57,6 +57,7 @@ const RESPONSE_TIMEOUT_SECS: u64 = 10;
 /// - Handling reconnection with exponential backoff
 /// - Processing executor state notifications from the server
 /// - Forwarding executor updates to the manager for action derivation
+#[derive(Clone)]
 pub struct StreamHandler {
     /// A clone of the executor manager: its configuration (what the node reports about it, such
     /// as the shims it runs), its backend client, its devices, and its executors, which are
@@ -148,11 +149,14 @@ impl StreamHandler {
     ) -> Result<(), FlameError> {
         // Get current node state
         // Inventory discovery may read sysfs; keep it off Tokio and outside the node lock.
-        let info = tokio::task::spawn_blocking(NodeInfo::discover)
+        let mut info = tokio::task::spawn_blocking(NodeInfo::discover)
             .await
             .map_err(|error| {
                 FlameError::Internal(format!("Node inventory discovery failed: {error}"))
             })?;
+        // CSI negotiation stays outside node locks.
+        info.volume_drivers =
+            crate::volumes::discover(&self.manager.ctx.cluster.executors.volumes).await;
         let node = {
             let mut node = lock_ptr!(self.node)?;
             node.info = info;
@@ -204,52 +208,10 @@ impl StreamHandler {
             .await
             .map_err(|e| FlameError::Network(format!("Failed to send initial heartbeat: {}", e)))?;
 
-        // Spawn heartbeat task for periodic heartbeats
+        // Refresh node status in the heartbeat task.
+        let handler = self.clone();
         let heartbeat_tx = request_tx.clone();
-        let node_ptr = self.node.clone();
-        let dev_mgr = self.manager.dev_mgr.clone();
-        let shims = self.manager.ctx.cluster.executors.shims.clone();
-        let heartbeat_interval = self.heartbeat_interval;
-        let heartbeat_handle = tokio::spawn(async move {
-            let mut ticker = interval(heartbeat_interval);
-            loop {
-                ticker.tick().await;
-
-                // One awaited collection per tick prevents overlapping hardware scans.
-                let info = match tokio::task::spawn_blocking(NodeInfo::discover).await {
-                    Ok(info) => info,
-                    Err(error) => {
-                        tracing::warn!(%error, "Failed to discover node inventory for heartbeat");
-                        continue;
-                    }
-                };
-                // Refresh and collect current node status
-                let (node_name, status) = match lock_ptr!(node_ptr) {
-                    Ok(mut node) => {
-                        // Discover again, and rebuild the node to get its current resource status
-                        if let Err(error) = dev_mgr.discover() {
-                            tracing::warn!(%error, "Failed to discover devices for heartbeat");
-                            continue;
-                        }
-                        node.info = info;
-                        node.with_shims(&shims).with_capability(dev_mgr.capacity());
-                        let status = proto::NodeStatus::from(&*node);
-                        (node.name.clone(), Some(status))
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to lock node for heartbeat: {}", e);
-                        continue;
-                    }
-                };
-
-                let heartbeat = proto::WatchNodeRequest {
-                    heartbeat: Some(proto::NodeHeartbeat { node_name, status }),
-                };
-                if heartbeat_tx.send(heartbeat).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let heartbeat_handle = tokio::spawn(handler.send_heartbeats(heartbeat_tx));
 
         // Process responses
         let result = self.process_responses(response_stream, executor_tx).await;
@@ -258,6 +220,49 @@ impl StreamHandler {
         heartbeat_handle.abort();
 
         result
+    }
+
+    async fn send_heartbeats(self, heartbeat_tx: mpsc::Sender<proto::WatchNodeRequest>) {
+        let endpoints = &self.manager.ctx.cluster.executors.volumes;
+        let mut ticker = interval(self.heartbeat_interval);
+        loop {
+            ticker.tick().await;
+            // One awaited collection per tick prevents overlapping hardware scans.
+            let mut info = match tokio::task::spawn_blocking(NodeInfo::discover).await {
+                Ok(info) => info,
+                Err(error) => {
+                    tracing::warn!(%error, "Failed to discover node inventory for heartbeat");
+                    continue;
+                }
+            };
+            info.volume_drivers = crate::volumes::discover(endpoints).await;
+            // Refresh and collect current node status
+            let (node_name, status) = match lock_ptr!(self.node) {
+                Ok(mut node) => {
+                    // Discover again, and rebuild the node to get its current resource status
+                    if let Err(error) = self.manager.dev_mgr.discover() {
+                        tracing::warn!(%error, "Failed to discover devices for heartbeat");
+                        continue;
+                    }
+                    node.info = info;
+                    node.with_shims(&self.manager.ctx.cluster.executors.shims)
+                        .with_capability(self.manager.dev_mgr.capacity());
+                    let status = proto::NodeStatus::from(&*node);
+                    (node.name.clone(), Some(status))
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to lock node for heartbeat: {}", e);
+                    continue;
+                }
+            };
+
+            let heartbeat = proto::WatchNodeRequest {
+                heartbeat: Some(proto::NodeHeartbeat { node_name, status }),
+            };
+            if heartbeat_tx.send(heartbeat).await.is_err() {
+                break;
+            }
+        }
     }
 
     /// Processes responses from the server stream.
@@ -540,5 +545,30 @@ mod tests {
         assert_eq!(rpc_executor.spec.as_ref().unwrap().application, "test-app");
         let restored = Executor::try_from(&rpc_executor).unwrap();
         assert_eq!(restored.application, "test-app");
+    }
+    #[tokio::test]
+    async fn heartbeats_refresh_node_status_and_stop_when_the_receiver_closes() {
+        let task = {
+            let manager = ExecutorManager::for_test(
+                context_with_shims(vec![Shim::Host]),
+                Arc::new(DeviceManagers::default()),
+            );
+            let mut handler = StreamHandler::new(manager).unwrap();
+            handler.heartbeat_interval = Duration::from_millis(20);
+            let (tx, mut rx) = mpsc::channel(8);
+            let task = tokio::spawn(handler.send_heartbeats(tx));
+            for _ in 0..3 {
+                let request = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(request.heartbeat.unwrap().status.is_some());
+            }
+            task
+        };
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
