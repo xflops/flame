@@ -603,6 +603,9 @@ pub enum NodeState {
     NotReady = 2,
 }
 
+/// Canonical Linux identifier reported in `NodeInfo::os`.
+pub const OS_LINUX: &str = "linux";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeInfo {
     pub arch: String,
@@ -611,6 +614,7 @@ pub struct NodeInfo {
     pub os_image: String,
     pub network_interfaces: Vec<NodeNetworkInterface>,
     pub pci_devices: Vec<NodePciDevice>,
+    pub volume_drivers: HashMap<String, String>,
 }
 
 /// An interface and its assigned addresses, as observed by the executor manager.

@@ -25,6 +25,7 @@ mod manager;
 mod shims;
 mod states;
 mod stream_handler;
+mod volumes;
 
 #[derive(Parser)]
 #[command(name = "flame-executor-manager")]

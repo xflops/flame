@@ -71,6 +71,8 @@ impl CsiController {
     async fn connect(&self) -> Result<Channel, FlameError> {
         // Failed or cancelled initialization leaves the cell retryable. Channel
         // clones share the transport, which reconnects after connection loss.
+        // Bound each caller's wait here; the transport bounds individual
+        // connection/reconnection attempts separately.
         tokio::time::timeout(
             self.timeout,
             self.channel.get_or_try_init(|| self.open_channel()),
@@ -81,41 +83,34 @@ impl CsiController {
     }
 
     async fn open_channel(&self) -> Result<Channel, FlameError> {
-        let connect = async {
-            if self.endpoint.scheme() == "unix" {
-                #[cfg(unix)]
-                {
-                    use hyper_util::rt::TokioIo;
-                    use tokio::net::UnixStream;
-                    use tower::service_fn;
-                    let path = self.endpoint.path().to_string();
-                    return Endpoint::from_static("http://[::]:50051")
-                        .connect_timeout(self.timeout)
-                        .timeout(self.timeout)
-                        .connect_with_connector(service_fn(move |_| {
-                            let path = path.clone();
-                            async move { UnixStream::connect(path).await.map(TokioIo::new) }
-                        }))
-                        .await
-                        .map_err(network_error);
-                }
-                #[cfg(not(unix))]
-                return Err(FlameError::InvalidConfig(
-                    "CSI Unix sockets require Unix".into(),
-                ));
+        if self.endpoint.scheme() == "unix" {
+            #[cfg(unix)]
+            {
+                use hyper_util::rt::TokioIo;
+                use tokio::net::UnixStream;
+                use tower::service_fn;
+                let path = self.endpoint.path().to_string();
+                return Endpoint::from_static("http://[::]:50051")
+                    .connect_timeout(self.timeout)
+                    .connect_with_connector(service_fn(move |_| {
+                        let path = path.clone();
+                        async move { UnixStream::connect(path).await.map(TokioIo::new) }
+                    }))
+                    .await
+                    .map_err(network_error);
             }
-            let uri = self.endpoint.as_str().replacen("tcp://", "http://", 1);
-            Endpoint::from_shared(uri)
-                .map_err(network_error)?
-                .connect_timeout(self.timeout)
-                .timeout(self.timeout)
-                .connect()
-                .await
-                .map_err(network_error)
-        };
-        tokio::time::timeout(self.timeout, connect)
+            #[cfg(not(unix))]
+            return Err(FlameError::InvalidConfig(
+                "CSI Unix sockets require Unix".into(),
+            ));
+        }
+        let uri = self.endpoint.as_str().replacen("tcp://", "http://", 1);
+        Endpoint::from_shared(uri)
+            .map_err(network_error)?
+            .connect_timeout(self.timeout)
+            .connect()
             .await
-            .map_err(|_| FlameError::Network("CSI connection deadline exceeded".into()))?
+            .map_err(network_error)
     }
 
     fn request<T>(&self, message: T) -> Request<T> {

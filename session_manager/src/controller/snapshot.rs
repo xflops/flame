@@ -217,6 +217,8 @@ impl ExecutorInfo {
 #[derive(Clone, Debug, Default)]
 pub struct NodeInfo {
     pub name: String,
+    pub os: String,
+    pub volume_drivers: HashMap<String, String>,
     pub allocatable: ResourceRequirement,
     pub state: NodeState,
     /// The shims the node's executor manager runs, as it reported them.
@@ -249,6 +251,8 @@ impl From<&Node> for NodeInfo {
     fn from(node: &Node) -> Self {
         NodeInfo {
             name: node.name.clone(),
+            os: node.info.os.clone(),
+            volume_drivers: node.info.volume_drivers.clone(),
             allocatable: node.allocatable.clone(),
             state: node.state,
             shims: node.shims.clone(),

@@ -35,6 +35,7 @@ fn inventory_survives_rpc_and_json_conversion() {
                 address: "192.0.2.10".into(),
             }],
             info: Some(rpc::NodeInfo {
+                volume_drivers: Default::default(),
                 arch: "x86_64".into(),
                 os: "linux".into(),
                 kernel_version: "6.8.0".into(),

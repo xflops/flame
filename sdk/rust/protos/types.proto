@@ -237,6 +237,8 @@ message NodeInfo {
   string os_image = 4;
   repeated NodeNetworkInterface network_interfaces = 5;
   repeated NodePciDevice pci_devices = 6;
+  // Locally negotiated shared CSI Node aliases and immutable plugin names.
+  map<string, string> volume_drivers = 7;
 }
 
 // Network inventory visible to the node's executor manager.
