@@ -29,7 +29,7 @@ use crate::api::{CommandRequest, CommandResult};
 
 use crate::config::FlameSandbox;
 use crate::images::{parse_reference, ImageInfo, ImageRoot, Images, PullPolicy};
-use crate::runtime::{runtime_for, ExecOptions, Runtime, SandboxInfo, SandboxSpec};
+use crate::runtime::{runtime_for, ExecOptions, Runtime, SandboxInfo, SandboxMount, SandboxSpec};
 
 /// Image used when none is named.
 pub const DEFAULT_IMAGE: &str = "ubuntu:26.04";
@@ -100,10 +100,21 @@ impl Sandbox {
     /// sandbox is replaced only after cleanup succeeds. Failed rollback keeps
     /// its metadata available for a later cleanup attempt.
     pub async fn create(&self, id: &str, reference: &str) -> Result<(), FlameError> {
+        self.create_with_mounts(id, reference, &[]).await
+    }
+
+    /// Bind published sources to their requested sandbox destinations.
+    pub async fn create_with_mounts(
+        &self,
+        id: &str,
+        reference: &str,
+        mounts: &[SandboxMount],
+    ) -> Result<(), FlameError> {
         validate_id(id)?;
+        crate::runtime::validate_mounts(mounts)?;
         parse_reference(reference)?;
         self.kill(id).await?;
-        match self.start(id, reference).await {
+        match self.start(id, reference, mounts).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 if let Err(cleanup) = self.kill(id).await {
@@ -114,7 +125,12 @@ impl Sandbox {
         }
     }
 
-    async fn start(&self, id: &str, reference: &str) -> Result<(), FlameError> {
+    async fn start(
+        &self,
+        id: &str,
+        reference: &str,
+        mounts: &[SandboxMount],
+    ) -> Result<(), FlameError> {
         let image = self
             .images
             .pull_image(reference, PullPolicy::IfNotPresent)
@@ -128,6 +144,7 @@ impl Sandbox {
             id,
             dir: &dir,
             image: &image,
+            mounts,
         };
         self.runtime.start(&spec).await
     }

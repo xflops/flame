@@ -349,7 +349,9 @@ impl Shim for GrpcShim {
         }
     }
 
-    async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+    async fn on_session_leave(
+        &mut self,
+    ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError> {
         trace_fn!("GrpcShim::on_session_leave");
 
         if let Some(ref mut client) = self.client {
@@ -369,7 +371,7 @@ impl Shim for GrpcShim {
             )));
         }
 
-        Ok(())
+        Ok(Default::default())
     }
 
     async fn destroy_instance(&mut self) -> Result<(), FlameError> {

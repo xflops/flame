@@ -64,7 +64,10 @@ impl States for VoidState {
         Err(FlameError::InvalidState("Executor is void".to_string()))
     }
 
-    async fn unbind_executor_completed(&self) -> Result<(), FlameError> {
+    async fn unbind_executor_completed(
+        &self,
+        _retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
+    ) -> Result<(), FlameError> {
         trace_fn!("VoidState::unbind_executor_completed");
 
         Err(FlameError::InvalidState("Executor is void".to_string()))

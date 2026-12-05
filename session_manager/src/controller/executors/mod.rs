@@ -74,7 +74,10 @@ pub trait States: Send + Sync + 'static {
     async fn bind_session_completed(&self, result: Option<FlameResult>) -> Result<(), FlameError>;
 
     async fn unbind_executor(&self) -> Result<(), FlameError>;
-    async fn unbind_executor_completed(&self) -> Result<(), FlameError>;
+    async fn unbind_executor_completed(
+        &self,
+        retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
+    ) -> Result<(), FlameError>;
 
     async fn launch_task(&self, ssn: SessionPtr, task: TaskPtr)
         -> Result<Option<Task>, FlameError>;

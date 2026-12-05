@@ -76,7 +76,10 @@ impl States for ReleasingState {
         ))
     }
 
-    async fn unbind_executor_completed(&self) -> Result<(), FlameError> {
+    async fn unbind_executor_completed(
+        &self,
+        _retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
+    ) -> Result<(), FlameError> {
         trace_fn!("ReleasingState::unbind_executor_completed");
 
         Err(FlameError::InvalidState(

@@ -154,5 +154,42 @@ pub fn normalize_volume_mounts(
             )));
         }
     }
+    validate_volume_mounts(&normalized)?;
     Ok(normalized)
+}
+
+/// Validate binding destinations before runtime side effects. Destinations must
+/// be distinct absolute directories without traversal or nested mount ambiguity.
+pub fn validate_volume_mounts(mounts: &HashMap<String, VolumeMount>) -> Result<(), FlameError> {
+    use std::path::{Component, Path};
+    let mut destinations = Vec::new();
+    for mount in mounts.values() {
+        let path = Path::new(&mount.mount_path);
+        if !path.is_absolute()
+            || path == Path::new("/")
+            || path
+                .components()
+                .any(|component| !matches!(component, Component::RootDir | Component::Normal(_)))
+            || mount.mount_path.contains('\0')
+            || mount
+                .mount_path
+                .split('/')
+                .skip(1)
+                .any(|component| matches!(component, "" | "." | ".."))
+        {
+            return Err(FlameError::InvalidConfig(
+                "volume destination must be an absolute directory without traversal".into(),
+            ));
+        }
+        if destinations
+            .iter()
+            .any(|other: &&Path| path.starts_with(other) || other.starts_with(path))
+        {
+            return Err(FlameError::InvalidConfig(
+                "volume destinations must not overlap".into(),
+            ));
+        }
+        destinations.push(path);
+    }
+    Ok(())
 }

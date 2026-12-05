@@ -152,6 +152,8 @@ impl Publisher {
 
 #[derive(Clone)]
 pub struct SessionContext {
+    /// Published volume sources supplied by the executor.
+    pub volume_sources: std::collections::HashMap<String, String>,
     pub volumes: std::collections::HashMap<String, crate::VolumeMount>,
     pub session_id: String,
     pub application: ApplicationContext,
@@ -184,6 +186,7 @@ impl SessionContext {
             common_data,
             tokens: std::collections::HashMap::new(),
             volumes: std::collections::HashMap::new(),
+            volume_sources: std::collections::HashMap::new(),
             batch_size: 1,
         }
     }
@@ -490,6 +493,7 @@ impl TryFrom<rpc::SessionContext> for SessionContext {
             ctx.common_data.map(|data| data.into()),
         );
         session.tokens = ctx.tokens;
+        session.volume_sources = crate::client::normalize_volume_mounts(ctx.volume_sources)?;
         session.volumes = crate::client::normalize_volume_mounts(ctx.volumes)?
             .into_iter()
             .map(|(name, mount)| (name, mount.into()))

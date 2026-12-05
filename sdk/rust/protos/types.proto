@@ -188,6 +188,8 @@ enum ExecutorState {
 message ExecutorStatus {
   ExecutorState state = 1;
   optional string session_id = 2;
+  // Retained until the worker confirms destination and Node cleanup.
+  map<string, VolumeMount> volumes = 3;
 }
 
 message Executor {

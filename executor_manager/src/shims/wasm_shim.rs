@@ -105,6 +105,12 @@ impl Shim for WasmShim {
     ) -> Result<super::SessionEnterResponse, common::FlameError> {
         trace_fn!("WasmShim::on_session_enter");
 
+        if !ctx.volumes.is_empty() {
+            return Err(FlameError::InvalidConfig(
+                "WASM runtime does not support session volumes".into(),
+            ));
+        }
+
         let ssn_ctx = service::SessionContext {
             session_id: ctx.session_id.clone(),
             common_data: ctx.common_data.clone().map(apis::CommonData::into),
@@ -176,7 +182,9 @@ impl Shim for WasmShim {
         }
     }
 
-    async fn on_session_leave(&mut self) -> Result<(), common::FlameError> {
+    async fn on_session_leave(
+        &mut self,
+    ) -> Result<std::collections::HashMap<String, apis::VolumeMount>, common::FlameError> {
         trace_fn!("WasmShim::on_session_leave");
 
         let session_context = self
@@ -202,7 +210,7 @@ impl Shim for WasmShim {
             .map_err(|e| common::FlameError::Internal(e.to_string()))?
             .map_err(|e| common::FlameError::Internal(e.message))?;
 
-        Ok(())
+        Ok(Default::default())
     }
 
     async fn destroy_instance(&mut self) -> Result<(), common::FlameError> {

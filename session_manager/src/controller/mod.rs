@@ -918,6 +918,89 @@ impl Controller {
         Ok(Some((*ssn).clone()))
     }
 
+    /// Resolve a binding only after its pending mount map is durably reserved.
+    /// Deletion checks this map until FEM acknowledges successful cleanup.
+    pub async fn resolved_executor_volumes(
+        &self,
+        id: &str,
+        session: &Session,
+    ) -> Result<Vec<common::apis::Volume>, FlameError> {
+        let executor = self.storage.get_executor_ptr(id.to_string())?;
+        {
+            let executor = lock_ptr!(executor)?;
+            ensure!(
+                matches!(
+                    executor.state,
+                    ExecutorState::Binding | ExecutorState::Bound
+                ) && executor.ssn_id.as_deref() == Some(session.id.as_str())
+                    && executor.volumes == session.volumes,
+                FlameError::InvalidState("executor binding changed".into())
+            )?;
+        }
+        let volumes = self.ready_session_volumes(session).await?;
+        if !volumes.is_empty() {
+            let executor = { lock_ptr!(executor)?.clone() };
+            self.check_mount_runtime(&executor, &volumes)?;
+        }
+        Ok(volumes)
+    }
+
+    fn check_mount_runtime(
+        &self,
+        executor: &Executor,
+        volumes: &[common::apis::Volume],
+    ) -> Result<(), FlameError> {
+        let node = self
+            .storage
+            .get_node(&executor.node)?
+            .ok_or_else(|| FlameError::NotFound(format!("node <{}> not found", executor.node)))?;
+        ensure!(
+            matches!(
+                executor.shim,
+                common::apis::Shim::Host | common::apis::Shim::Cri
+            ) && node.info.os == common::apis::OS_LINUX,
+            FlameError::InvalidState("session volumes require a Linux Host or CRI runtime".into())
+        )?;
+        for volume in volumes {
+            ensure!(
+                node.info.volume_drivers.get(&volume.attributes.driver)
+                    == volume.driver_name.as_ref(),
+                FlameError::InvalidState(format!(
+                    "node lacks matching CSI driver for <{}>",
+                    volume.name()
+                ))
+            )?;
+        }
+        Ok(())
+    }
+
+    async fn ready_session_volumes(
+        &self,
+        session: &Session,
+    ) -> Result<Vec<common::apis::Volume>, FlameError> {
+        let mut resolved = Vec::with_capacity(session.volumes.len());
+        for (name, mount) in &session.volumes {
+            let mut volume = self
+                .storage
+                .get_volume(name)
+                .await?
+                .ok_or_else(|| FlameError::NotFound(format!("volume <{name}> not found")))?;
+            ensure!(
+                volume.state == common::apis::VolumeState::Ready,
+                FlameError::InvalidState(format!("volume <{name}> is not ready"))
+            )?;
+            volume.validate()?;
+            ensure!(
+                !volume.attributes.read_only || mount.read_only,
+                FlameError::InvalidConfig(format!("volume <{name}> requires a read-only mount"))
+            )?;
+            volume.events.clear();
+            resolved.push(volume);
+        }
+        resolved.sort_by(|left, right| left.name().cmp(right.name()));
+        Ok(resolved)
+    }
+
     pub async fn bind_session(&self, id: ExecutorID, ssn_id: SessionID) -> Result<(), FlameError> {
         trace_fn!("Controller::bind_session");
 
@@ -933,6 +1016,12 @@ impl Controller {
             return Err(FlameError::InvalidState(
                 "session is not open for binding".to_string(),
             ));
+        }
+        let session = { lock_ptr!(ssn_ptr)?.clone() };
+        let volumes = self.ready_session_volumes(&session).await?;
+        if !session.volumes.is_empty() {
+            let executor = { lock_ptr!(exe_ptr)?.clone() };
+            self.check_mount_runtime(&executor, &volumes)?;
         }
         state.bind_session(ssn_ptr).await?;
 
@@ -1271,12 +1360,16 @@ impl Controller {
         Ok(())
     }
 
-    pub async fn unbind_executor_completed(&self, id: ExecutorID) -> Result<(), FlameError> {
+    pub async fn unbind_executor_completed(
+        &self,
+        id: ExecutorID,
+        retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
+    ) -> Result<(), FlameError> {
         trace_fn!("Controller::unbind_executor_completed");
         let exe_ptr = self.clone_executor_ptr(id.clone())?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
 
-        state.unbind_executor_completed().await?;
+        state.unbind_executor_completed(retained_volumes).await?;
 
         let executor = {
             let exe = lock_ptr!(exe_ptr)?;
@@ -1379,7 +1472,14 @@ impl Controller {
         let next = stdng::new_ptr(executor.clone());
         let state = executors::from(self.storage.clone(), next.clone())?;
         state.unregister_executor().await?;
-
+        // Unregister is FEM's acknowledgement that its service and journaled
+        // mounts have been cleaned up, including restart recovery.
+        let cleaned = {
+            let mut next = lock_ptr!(next)?;
+            next.volumes.clear();
+            next.clone()
+        };
+        self.storage.update_executor(&cleaned).await?;
         self.storage.delete_executor(id.clone()).await?;
         // Existing waiters can retain the pointer after it leaves the map.
         *lock_ptr!(exe_ptr)? = lock_ptr!(next)?.clone();

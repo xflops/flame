@@ -187,6 +187,7 @@ impl From<TaskContext> for rpc::TaskContext {
 impl From<SessionContext> for rpc::SessionContext {
     fn from(ctx: SessionContext) -> Self {
         Self {
+            volume_sources: ctx.volume_sources,
             session_id: ctx.session_id.clone(),
             application: Some(ctx.application.into()),
             common_data: ctx.common_data.map(|d| d.into()),

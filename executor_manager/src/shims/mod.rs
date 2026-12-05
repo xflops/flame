@@ -38,6 +38,16 @@ use common::apis::{
 use common::{FlameError, FLAME_WORKING_DIRECTORY};
 use rpc::flame::v1::ExecutorAttributes;
 
+/// Quiesce runtime-owned consumers before retiring worker publications.
+pub async fn recover(ctx: &common::ctx::FlameClusterContext) -> Result<(), FlameError> {
+    #[cfg(target_os = "linux")]
+    {
+        host_shim::recover(ctx).await?;
+        cri_shim::recover(ctx).await?;
+    }
+    Ok(())
+}
+
 pub type ShimPtr = AsyncPtr<dyn Shim>;
 pub type ExecutorAttributesPtr = MutexPtr<ExecutorAttributes>;
 
@@ -276,7 +286,10 @@ pub trait Shim: Send + 'static {
     ) -> Result<SessionEnterResponse, FlameError>;
     async fn on_task_invoke(&mut self, ctx: &TaskContext)
         -> Result<TaskInvokeResponse, FlameError>;
-    async fn on_session_leave(&mut self) -> Result<(), FlameError>;
+    /// Finish session cleanup and report resources retained by the runtime.
+    async fn on_session_leave(
+        &mut self,
+    ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError>;
     /// Destroys the application-scoped runtime service when its executor is
     /// released (or when cleaning up that executor after manager restart).
     async fn destroy_instance(&mut self) -> Result<(), FlameError>;

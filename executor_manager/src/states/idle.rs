@@ -84,50 +84,37 @@ impl State for IdleState {
             &ssn.session_id.clone()
         );
 
+        // Retain the session context before creating or entering the service.
+        self.executor.session = Some(ssn.clone());
+        let needs_create = self.executor.shim_instance.is_none();
         let shim_ptr = match self.executor.shim_instance.clone() {
-            Some(shim_ptr) => {
-                tracing::debug!(
-                    "Reuse retained instance for Executor <{}> and application <{}>.",
-                    self.executor.id,
-                    ssn.application.name
-                );
-                shim_ptr
-            }
-            None => {
-                let app_mgr = self.executor.app_mgr.clone().ok_or_else(|| {
-                    FlameError::InvalidState(format!(
-                        "executor <{}> has no application manager",
-                        self.executor.id
-                    ))
-                })?;
-                let shim_ptr = match shims::new_ptr(&self.executor, Some(&ssn.application)) {
-                    Ok(shim_ptr) => shim_ptr,
-                    Err(e) => {
-                        self.bind_executor_failed(format!("shim creation failed: {e}"), &ssn)
-                            .await?;
-                        return Ok(self.executor.clone());
-                    }
-                };
-
-                if let Err(error) = self.create_instance(shim_ptr.clone(), app_mgr).await {
-                    if self.executor.state == ExecutorState::Releasing {
-                        tracing::error!(executor_id = %self.executor.id, %error,
-                            "Service startup cleanup failed; transitioning to Releasing");
-                        if let Err(report_error) =
-                            self.bind_executor_failed(error.to_string(), &ssn).await
-                        {
-                            tracing::error!(executor_id = %self.executor.id, %report_error,
-                                "Failed to report startup failure; retaining runtime for release");
-                        }
-                        return Ok(self.executor.clone());
-                    }
-                    self.bind_executor_failed(error.to_string(), &ssn).await?;
+            Some(shim_ptr) => shim_ptr,
+            None => match shims::new_ptr(&self.executor, Some(&ssn.application)) {
+                Ok(shim_ptr) => shim_ptr,
+                Err(error) => {
+                    self.bind_executor_failed(format!("shim creation failed: {error}"), &ssn)
+                        .await?;
                     return Ok(self.executor.clone());
                 }
-
-                shim_ptr
-            }
+            },
         };
+        self.executor.shim_instance = Some(shim_ptr.clone());
+        if needs_create {
+            let app_mgr = self.executor.app_mgr.clone().ok_or_else(|| {
+                FlameError::InvalidState(format!(
+                    "executor <{}> has no application manager",
+                    self.executor.id
+                ))
+            })?;
+            if let Err(error) = self.create_instance(shim_ptr.clone(), app_mgr).await {
+                if self.executor.state == ExecutorState::Releasing {
+                    tracing::error!(executor_id = %self.executor.id, %error,
+                        "Service startup cleanup failed; transitioning to Releasing");
+                }
+                self.bind_executor_failed(error.to_string(), &ssn).await?;
+                return Ok(self.executor.clone());
+            }
+        }
 
         let enter_result = {
             let mut shim = await_ptr!(shim_ptr);
@@ -136,6 +123,7 @@ impl State for IdleState {
         let response = match enter_result {
             Ok(response) => response,
             Err(e) => {
+                self.executor.state = ExecutorState::Releasing;
                 self.bind_executor_failed(format!("on_session_enter failed: {e}"), &ssn)
                     .await?;
                 return Ok(self.executor.clone());
@@ -159,7 +147,12 @@ impl State for IdleState {
                 }),
             )
             .await;
-        completed?;
+        if let Err(error) = completed {
+            // Keep the local service and mount ownership even when the response
+            // is lost. Unbinding is the only route back to a reusable executor.
+            tracing::warn!(executor_id = %self.executor.id, %error, "bind acknowledgement failed; cleaning up binding");
+            return Ok(self.executor.clone());
+        }
 
         self.executor.state = ExecutorState::Bound;
 
@@ -234,7 +227,9 @@ impl IdleState {
                 None,
             )
             .await;
-        completed?;
+        if let Err(error) = completed {
+            tracing::warn!(executor_id = %self.executor.id, %error, "failed to report bind error; retaining cleanup ownership");
+        }
         Ok(())
     }
 }

@@ -5,13 +5,14 @@ Specification: [FS.md](FS.md).
 
 Implementation is organized into five phases. Phase 1 foundations are
 implemented. Phase 2 adds lifecycle operations and mandatory real-NFS CSI
-E2E coverage; runtime mounts and transfers remain pending. Session Manager owns
+E2E coverage. Phase 3 runtime mounts are implemented locally with acceptance
+coverage added to that job; transfers remain pending. Session Manager owns
 volume lifecycle
 and uses its session/executor state rather than a separate consumer registry.
-The object-cache process hosts VolumeService. FEM mounts/unmounts during session
-bind/unbind while
-retaining service instances. NFS is first; hostPath/node-local storage is out of
-scope. The earlier flmbox-only prototype is superseded.
+The object-cache process hosts VolumeService. FEM publishes sources for session
+execution while retaining service instances. CRI installs container destinations;
+Host forwards published sources for applications such as flmbox. NFS is first;
+hostPath/node-local storage is out of scope. The earlier flmbox-only prototype is superseded.
 
 ## Phase 1: Foundation
 
@@ -208,27 +209,80 @@ open sessions, pending binds and unresolved executor cleanup.
 
 ## Phase 3: Session mounts
 
-**Status:** Pending. Highest architecture risk: runtime mount updates in retained
-service instances.
+**Status:** Implemented locally; Linux real-NFS acceptance is wired into the
+required storage CI job and remains to be executed for this change.
+
+The backend bind reply includes resolved UUID/backend records after authoritative
+executor mount-use reservation. Node registration/heartbeats carry negotiated
+alias-to-driver identities; scheduler hooks use only these snapshots. Shared
+filesystem drivers requiring topology or staging remain unsupported, and volume
+sessions require Linux Host or CRI with the required Node mount privileges.
+WASM sessions with volumes remain unsupported.
+Non-Linux workers remain available for volume-free sessions even when Node
+endpoints are configured; scheduler allocation and executor-reuse filters reject
+volume sessions on them, and they advertise no worker mount capabilities.
+
+Host publishes sources and passes them through the session context without
+creating a mount namespace or installing session destinations. flmbox uses the
+explicit sources for OCI bind mounts and destroys its sandbox before leave
+returns. CRI passes publication targets to the container runtime as mounts during
+container creation; FEM does not enter its mount namespace. Those mounts remain
+for the executor lifetime, so CRI reuse requires an identical volume, destination
+and read-only map, including an empty map. A session requiring different mounts
+receives a different executor. CRI publications retire only after confirmed
+container deletion; Host publications retire after successful session leave.
+Runtime cleanup returns the volume map it still owns. FEM includes that map in
+its unbind acknowledgement; generic executor states validate and apply this
+unchanged subset without selecting cleanup behavior by shim type.
+Publication and cleanup run inside the shims' existing create, enter, leave and
+destroy callbacks. The executor state machine has no separate mount phases.
+Resolved publication metadata stays in the internal session context and is not
+forwarded to the Instance API. Callback failures remain retryable; failed entry
+releases the executor and failed leave keeps cleanup pending.
+
+Worker targets use independent per-executor publications, avoiding cross-executor
+reference counters. Atomic, synced journals under `/var/flame/volumes` (override
+`FLAME_VOLUME_ROOT`) retain UUID, endpoint, source target, destination and access
+mode before any Node RPC. They live outside executor work directories. Empty
+journals mark confirmed cleanup; ambiguous failures retain intent. Publication
+records reuse `Volume` and `VolumeMount`, retaining the original Node endpoint
+and target alongside them. Each executor's journal is a list identified by its
+filename; runtime mounting uses those same records. Separate `host/` and `cri/`
+subdirectories identify the runtime owner. Startup stops journal-owned CRI
+workloads and drains stale executor cgroups before unpublishing journaled sources
+and advertising capacity. Failed recovery stops startup; uncertain consumer
+cleanup must retain publication intent.
+
+CRI destination mounting uses the existing container runtime mount API at
+container creation. No FEM namespace helper or mount utilities are required.
+Kernel/internal publication paths and overlapping or traversing destinations
+are rejected. Applications must quiesce volume users in their leave callback;
+a failed volume leave blocks reuse and metadata deletion. Idle retained CRI
+containers continue reserving their mounts until executor release confirms
+container deletion and Node unpublication.
 
 - Complete runtime mount integration for the existing SDK/server request paths.
   No temporary feature-availability or inter-phase negotiation guards are needed;
   all phases ship in the same release.
 - Extend the existing snapshot-only VolumePlugin readiness checks with topology,
   identity and runtime capabilities. No network or CSI calls inside filter hooks.
-- Add FEM journals and runtime adapters. First prepare the instance/namespace,
-  then publish/install mounts before session entry and task admission. Rebind
-  reuses the instance only after previous mount cleanup is confirmed.
-- Stop tasks, invoke session leave, remove destinations and unpublish last local
-  targets before unbind completion. Failed leave/cleanup stays pending, retaining
-  mount state and blocking reuse/deletion; do not log-and-continue for volumes.
-- Implement Host mount updates and flmbox sandbox exposure; reject unsupported
-  CRI/remote/WASM adapters until their session mount mechanisms are implemented.
-  Service-instance lifetime remains executor scoped.
+- Add FEM journals and runtime adapters. Publish sources before CRI container
+  creation or Host session entry. Retain the service instance across bindings;
+  CRI reuse requires an identical mount map.
+- Stop tasks and invoke session leave before unbind completion. Host retires its
+  sources after successful leave; CRI retains container mounts and their durable
+  use until executor release. Failed leave/cleanup stays pending, retaining mount
+  state and blocking reuse/deletion; do not log-and-continue for volumes.
+- Keep destination mounting in CRI and flmbox sandbox runtimes. Host only
+  forwards published sources; it neither mounts destinations nor rejects
+  supported volume sessions. WASM remains unsupported. Service-instance lifetime
+  remains executor scoped.
 
-**Completion checkpoint:** sessions mount correct destinations/access modes,
-unbind removes mounts while retaining instances, rebind changes volume maps
-safely, and failures/restarts do not clear mount use before cleanup succeeds.
+**Completion checkpoint:** sessions expose correct destinations/access modes;
+Host/flmbox clears sources and sandbox mounts on unbind, while CRI retains
+creation-time mounts until executor release. Identical CRI maps reuse the
+service; different maps use a new executor. Failures/restarts do not clear mount
+use before consumer and publication cleanup succeeds.
 
 ## Phase 4: File transfers and SDKs
 
@@ -310,12 +364,12 @@ mounts through zero-operation GC and restart reconciliation.
 | Create retry | Same name/normalized attributes and internal UUID as CSI name recover one resource after lost replies |
 | Public names | All maps and lookups use names; name-based file handles resolve current volumes; old local mount targets never become replacement resources |
 | Cache replicas | Any replica serves direct/sandbox-exposed file calls through the configured cache endpoint; mounts and zero-operation GC are independent per replica |
-| Session bind | Persist pending use; prepare initial instance/namespace before destinations; all mounts ready before session entry/tasks |
-| Session unbind | Tasks/leave hooks finish; remove destinations and last publications before idle; preserve service instance |
-| Rebind | Same retained instance accepts a different mount map only after previous cleanup |
+| Session bind | Persist pending use; publish before CRI container creation or Host session entry; all mounts ready before tasks |
+| Session unbind | Tasks/leave hooks finish; Host retires sources; CRI retains mounts and use reservations until executor release |
+| Rebind | Host/flmbox can change mount maps after cleanup; CRI reuses a retained container only for an identical map |
 | Bind/unbind failure | Roll back partial bind; preserve failed cleanup; block reuse/delete until confirmed |
 | Failed leave hook | For volume sessions, failed on_session_leave preserves mounts and cleanup-pending state; no successful unbind or new binding until resolved |
-| Runtime support | Host mount helper reviewed; unsupported CRI/remote/WASM mount-update semantics fail explicitly |
+| Runtime support | CRI supplies mounts during container creation; Host forwards sources for flmbox without namespace manipulation; WASM remains unsupported |
 | Session context | Typed name-keyed fields persist/decode consistently; no volume authority in common_data |
 | Sandbox handles | Reconnect restores the volume map; file methods use volume-level permissions independently of session mount flags |
 | Independent handles | Direct put/get work before sandbox creation and after closure |

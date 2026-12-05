@@ -295,7 +295,7 @@ class VolumeMount:
 _VOLUME_NAME_CASE_MAP = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-def _normalize_volume_mounts(volumes: Mapping[str, VolumeMount]) -> Dict[str, VolumeMount]:
+def _normalize_volume_mounts(volumes: Mapping[str, T]) -> Dict[str, T]:
     """Copy mount maps with ASCII case-insensitive names and reject aliases."""
     canonical = {}
     for name, mount in volumes.items():

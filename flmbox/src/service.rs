@@ -65,7 +65,12 @@ impl FlmboxService {
 
     /// Creates and starts the sandbox of `session_id`, replacing any sandbox
     /// of this executor.
-    async fn enter(&self, session_id: &str, config: SandboxConfig) -> Result<(), FlameError> {
+    async fn enter(
+        &self,
+        session_id: &str,
+        config: SandboxConfig,
+        mounts: &[crate::runtime::SandboxMount],
+    ) -> Result<(), FlameError> {
         let reference = config
             .image
             .as_deref()
@@ -74,12 +79,15 @@ impl FlmboxService {
             .unwrap_or(DEFAULT_IMAGE)
             .to_string();
         parse_reference(&reference)?;
+        crate::runtime::validate_mounts(mounts)?;
 
         let id = sandbox_id(&self.executor_id, session_id);
         let mut active = self.active.lock().await;
         self.cleanup_stale().await?;
         *active = None;
-        self.sandbox.create(&id, &reference).await?;
+        self.sandbox
+            .create_with_mounts(&id, &reference, mounts)
+            .await?;
         *active = Some(id);
         Ok(())
     }
@@ -173,7 +181,23 @@ impl FlameService for FlmboxService {
         let start = std::time::Instant::now();
         perf_log!("flmbox_session_enter_begin", executor = %self.executor_id);
         let config = decode_config(ctx.common_data.as_deref())?;
-        let result = self.enter(&ctx.session_id, config).await;
+        let mut mounts: Vec<_> = ctx
+            .volumes
+            .iter()
+            .map(|(name, mount)| crate::runtime::SandboxMount {
+                // Host supplies the published source; CRI installs the destination
+                // in the service's namespace before session entry.
+                source: ctx
+                    .volume_sources
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| mount.mount_path.clone()),
+                path: mount.mount_path.clone(),
+                read_only: mount.read_only,
+            })
+            .collect();
+        mounts.sort_by(|left, right| left.path.cmp(&right.path));
+        let result = self.enter(&ctx.session_id, config, &mounts).await;
         perf_log!("flmbox_session_enter_end",
             executor = %self.executor_id,
             elapsed_ms = start.elapsed().as_secs_f64() * 1e3,

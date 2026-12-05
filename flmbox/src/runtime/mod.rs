@@ -43,6 +43,61 @@ pub struct SandboxSpec<'a> {
     pub dir: &'a Path,
     /// The unpacked image: a read-only root filesystem and the image config.
     pub image: &'a ImageRoot,
+    /// Validated published sources and their sandbox destinations.
+    pub mounts: &'a [SandboxMount],
+}
+
+/// A published source exposed at a session destination inside the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxMount {
+    pub source: String,
+    pub path: String,
+    pub read_only: bool,
+}
+
+/// Validate before replacing an existing sandbox or invoking a runtime.
+pub fn validate_mounts(mounts: &[SandboxMount]) -> Result<(), FlameError> {
+    let reserved = [
+        "/proc",
+        "/sys",
+        "/dev",
+        "/run",
+        "/etc/hosts",
+        "/etc/resolv.conf",
+    ];
+    for (index, mount) in mounts.iter().enumerate() {
+        let source = Path::new(&mount.source);
+        if !source.is_absolute()
+            || mount.source.contains('\0')
+            || mount.source[1..]
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(FlameError::InvalidConfig(format!(
+                "invalid sandbox volume source <{}>",
+                mount.source
+            )));
+        }
+        let path = Path::new(&mount.path);
+        let invalid = !mount.path.starts_with('/')
+            || mount.path.contains('\0')
+            || mount.path[1..]
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..");
+        let overlaps = |other: &Path| path.starts_with(other) || other.starts_with(path);
+        if invalid
+            || reserved.iter().any(|other| overlaps(Path::new(other)))
+            || mounts[..index]
+                .iter()
+                .any(|other| overlaps(Path::new(&other.path)))
+        {
+            return Err(FlameError::InvalidConfig(format!(
+                "invalid or overlapping sandbox volume destination <{}>",
+                mount.path
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A sandbox the runtime knows.

@@ -76,7 +76,9 @@ pub fn write_bundle(
     image: &ImageConfig,
     id: &str,
     network: FlameNetwork,
+    volumes: &[crate::runtime::SandboxMount],
 ) -> Result<(), FlameError> {
+    crate::runtime::validate_mounts(volumes)?;
     let rootfs = std::path::absolute(rootfs)
         .map_err(|e| internal(format!("rootfs path {}: {e}", rootfs.display())))?;
 
@@ -121,6 +123,15 @@ pub fn write_bundle(
                 &["ro", "rbind"],
             )?);
         }
+    }
+    for volume in volumes {
+        let mode = if volume.read_only { "ro" } else { "rw" };
+        mounts.push(mount(
+            &volume.path,
+            "bind",
+            &volume.source,
+            &["bind", mode, "nosuid", "nodev"],
+        )?);
     }
     let mut namespaces = [
         LinuxNamespaceType::Pid,

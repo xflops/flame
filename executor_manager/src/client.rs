@@ -215,11 +215,16 @@ impl BackendClient {
             .map_err(FlameError::from)?;
 
         let resp = resp.into_inner();
-        let ssn = resp.clone().session;
-        let app = resp.clone().application;
-
-        match (app, ssn) {
-            (Some(app), Some(ssn)) => Ok(Some(SessionContext::try_from((app, ssn))?)),
+        match (resp.application, resp.session) {
+            (Some(app), Some(ssn)) => {
+                let mut context = SessionContext::try_from((app, ssn))?;
+                context.resolved_volumes = resp
+                    .volumes
+                    .into_iter()
+                    .map(common::apis::Volume::try_from)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Some(context))
+            }
             _ => Ok(None),
         }
     }
@@ -259,6 +264,11 @@ impl BackendClient {
     pub async fn unbind_executor_completed(&mut self, exe: &Executor) -> Result<(), FlameError> {
         let req = UnbindExecutorCompletedRequest {
             executor_id: exe.id.clone(),
+            retained_volumes: exe
+                .volumes
+                .iter()
+                .map(|(name, mount)| (name.clone(), mount.clone().into()))
+                .collect(),
         };
 
         self.client
