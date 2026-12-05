@@ -61,6 +61,7 @@ fn void_executor(id: &str) -> ExecutorInfoPtr {
         task_id: None,
         signal: None,
         ssn_id: None,
+        volumes: Default::default(),
         creation_time: Utc::now(),
         latest_updated_timestamp: Utc::now(),
         state: ExecutorState::Void,

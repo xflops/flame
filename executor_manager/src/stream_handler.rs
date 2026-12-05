@@ -533,6 +533,7 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volumes: Default::default(),
             state: ExecutorState::Idle,
         };
 

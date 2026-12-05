@@ -212,6 +212,7 @@ pub(crate) fn test_executor(resreq: ResourceRequirement) -> Executor {
         app_mgr: None,
         dev_mgr: None,
         shim_instance: None,
+        volumes: Default::default(),
         state: common::apis::ExecutorState::Idle,
     }
 }

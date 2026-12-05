@@ -329,6 +329,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn volume_bind_rebind_and_leave_follow_sandbox_lifetime() {
+        let f = fixture();
+        let mut first = session("s1", None);
+        first.volumes.insert(
+            "data".into(),
+            flame_rs::VolumeMount {
+                mount_path: "/workspace/data".into(),
+                read_only: true,
+            },
+        );
+        first
+            .volume_sources
+            .insert("data".into(), "/var/flame/published/data".into());
+        f.svc.on_session_enter(first).await.unwrap();
+        let first_dir = f._dirs.0.path().join("sandboxes/flmbox-exec1.s1");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(first_dir.join("bundle/config.json")).unwrap())
+                .unwrap();
+        let mount = config["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mount| mount["destination"] == "/workspace/data")
+            .unwrap();
+        assert_eq!(mount["source"], "/var/flame/published/data");
+        assert!(mount["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option == "ro"));
+        f.svc.on_session_leave().await.unwrap();
+        assert!(!first_dir.exists());
+        let mut second = session("s2", None);
+        second.volumes.insert(
+            "other".into(),
+            flame_rs::VolumeMount {
+                mount_path: "/workspace/other".into(),
+                read_only: false,
+            },
+        );
+        f.svc.on_session_enter(second).await.unwrap();
+        let second_dir = f._dirs.0.path().join("sandboxes/flmbox-exec1.s2");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(second_dir.join("bundle/config.json")).unwrap())
+                .unwrap();
+        let mounts = config["mounts"].as_array().unwrap();
+        assert!(!mounts
+            .iter()
+            .any(|mount| mount["destination"] == "/workspace/data"));
+        let mount = mounts
+            .iter()
+            .find(|mount| mount["destination"] == "/workspace/other")
+            .unwrap();
+        assert!(mount["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option == "rw"));
+        f.svc.on_session_leave().await.unwrap();
+        assert!(!second_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn invalid_volume_destination_does_not_replace_active_sandbox() {
+        let f = fixture();
+        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        let mut invalid = session("s2", None);
+        invalid.volumes.insert(
+            "data".into(),
+            flame_rs::VolumeMount {
+                mount_path: "/proc/data".into(),
+                read_only: false,
+            },
+        );
+        assert!(f.svc.on_session_enter(invalid).await.is_err());
+        assert_eq!(
+            f.svc.active.lock().await.as_deref(),
+            Some("flmbox-exec1.s1")
+        );
+        assert!(f._dirs.0.path().join("sandboxes/flmbox-exec1.s1").exists());
+    }
+
+    #[tokio::test]
     async fn full_flow_through_the_service_trait() {
         let f = fixture();
         f.svc.on_session_enter(session("s1", None)).await.unwrap();

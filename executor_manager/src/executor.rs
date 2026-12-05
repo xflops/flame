@@ -270,7 +270,10 @@ mod tests {
         ) -> Result<TaskInvokeResponse, FlameError> {
             unreachable!()
         }
-        async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+        async fn on_session_leave(
+            &mut self,
+        ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError>
+        {
             unreachable!()
         }
         async fn destroy_instance(&mut self) -> Result<(), FlameError> {
@@ -326,6 +329,7 @@ mod tests {
                 entered: entered.clone(),
                 finish: finish.clone(),
             })),
+            volumes: Default::default(),
             state: ExecutorState::Bound,
         };
         let shim = executor.shim_instance.clone().unwrap();

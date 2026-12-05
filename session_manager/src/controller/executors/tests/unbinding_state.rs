@@ -33,7 +33,7 @@ async fn test_unbind_executor_completed_transitions_to_idle() {
         executor: exe_ptr.clone(),
     };
 
-    let result = state.unbind_executor_completed().await;
+    let result = state.unbind_executor_completed(Default::default()).await;
 
     assert!(result.is_ok());
     assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Idle);
@@ -167,4 +167,78 @@ async fn test_launch_task_returns_none() {
 
     assert!(result.is_ok());
     assert!(result.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn cleanup_acknowledgement_retains_only_reported_volume_ownership() {
+    for shim in [common::apis::Shim::Host, common::apis::Shim::Cri] {
+        let executor = create_test_executor("executor", ExecutorState::Unbinding);
+        let retained = std::collections::HashMap::from([(
+            "retained".into(),
+            common::apis::VolumeMount {
+                mount_path: "/retained".into(),
+                read_only: true,
+            },
+        )]);
+        {
+            let mut executor = lock_ptr!(executor).unwrap();
+            executor.shim = shim;
+            executor.volumes = retained.clone();
+            executor.volumes.insert(
+                "released".into(),
+                common::apis::VolumeMount {
+                    mount_path: "/released".into(),
+                    read_only: false,
+                },
+            );
+        }
+        let state = UnbindingState {
+            storage: create_mock_storage().await,
+            executor: executor.clone(),
+        };
+        state
+            .unbind_executor_completed(retained.clone())
+            .await
+            .unwrap();
+        let executor = lock_ptr!(executor).unwrap();
+        assert_eq!(executor.state, ExecutorState::Idle);
+        assert_eq!(executor.volumes, retained);
+    }
+}
+
+#[tokio::test]
+async fn cleanup_acknowledgement_rejects_unknown_or_changed_mounts() {
+    for (name, path, read_only) in [
+        ("unknown", "/data", false),
+        ("data", "/different", false),
+        ("data", "/data", true),
+    ] {
+        let executor = create_test_executor("executor", ExecutorState::Unbinding);
+        let original = std::collections::HashMap::from([(
+            "data".into(),
+            common::apis::VolumeMount {
+                mount_path: "/data".into(),
+                read_only: false,
+            },
+        )]);
+        lock_ptr!(executor).unwrap().volumes = original.clone();
+        let state = UnbindingState {
+            storage: create_mock_storage().await,
+            executor: executor.clone(),
+        };
+        let acknowledgement = std::collections::HashMap::from([(
+            name.into(),
+            common::apis::VolumeMount {
+                mount_path: path.into(),
+                read_only,
+            },
+        )]);
+        assert!(state
+            .unbind_executor_completed(acknowledgement)
+            .await
+            .is_err());
+        let executor = lock_ptr!(executor).unwrap();
+        assert_eq!(executor.state, ExecutorState::Unbinding);
+        assert_eq!(executor.volumes, original);
+    }
 }

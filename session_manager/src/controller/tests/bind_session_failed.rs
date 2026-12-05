@@ -104,7 +104,7 @@ async fn failed_bind_after_session_close_moves_executor_to_unbinding_without_eve
     assert!(session.events.is_empty());
 
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -128,7 +128,7 @@ async fn records_retry_limit_once_and_allows_count_to_exceed_limit() {
 
     fail_binding(&controller, &executor_id).await.unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     controller
@@ -138,7 +138,7 @@ async fn records_retry_limit_once_and_allows_count_to_exceed_limit() {
 
     fail_binding(&controller, &executor_id).await.unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     controller
@@ -187,7 +187,7 @@ async fn bind_success_keeps_retry_count() {
 
     fail_binding(&controller, &executor_id).await.unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     controller

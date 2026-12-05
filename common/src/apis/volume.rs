@@ -193,3 +193,51 @@ pub fn validate_volume_mounts(mounts: &HashMap<String, VolumeMount>) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    #[test]
+    fn binding_destinations_reject_traversal_root_and_overlaps() {
+        for path in [
+            "relative",
+            "/",
+            "/data/../other",
+            "/data/./other",
+            "/data/",
+            "/data//other",
+            "//data",
+            "/data\0other",
+        ] {
+            let mounts = HashMap::from([(
+                "data".into(),
+                VolumeMount {
+                    mount_path: path.into(),
+                    read_only: false,
+                },
+            )]);
+            assert!(
+                validate_volume_mounts(&mounts).is_err(),
+                "accepted {path:?}"
+            );
+        }
+        let mut mounts = HashMap::from([(
+            "data".into(),
+            VolumeMount {
+                mount_path: "/data".into(),
+                read_only: false,
+            },
+        )]);
+        mounts.insert(
+            "other".into(),
+            VolumeMount {
+                mount_path: "/data/nested".into(),
+                read_only: true,
+            },
+        );
+        assert!(validate_volume_mounts(&mounts).is_err());
+        mounts.get_mut("other").unwrap().mount_path = "/output".into();
+        validate_volume_mounts(&mounts).unwrap();
+    }
+}

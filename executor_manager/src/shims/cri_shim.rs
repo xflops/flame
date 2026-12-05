@@ -928,6 +928,7 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volumes: Default::default(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
@@ -945,6 +946,43 @@ mod tests {
             url: None,
             installer: None,
         }
+    }
+
+    #[tokio::test]
+    async fn cri_entry_uses_initial_session_mounts_and_rejects_changes() {
+        let context = SessionContext {
+            resolved_volumes: Default::default(),
+            volume_sources: Default::default(),
+            volumes: HashMap::from([(
+                "workspace".into(),
+                common::apis::VolumeMount {
+                    mount_path: "/workspace".into(),
+                    read_only: true,
+                },
+            )]),
+            session_id: "session".into(),
+            application: test_app(),
+            common_data: None,
+            tokens: Default::default(),
+            batch_size: 1,
+        };
+        let mut executor = test_executor();
+        assert!(executor.volumes.is_empty());
+        executor.session = Some(context.clone());
+        let shim = CriShim::new_ptr(&executor, Some(&context.application));
+        // Matching the captured session map reaches the normal connection check.
+        let error = await_ptr!(shim)
+            .on_session_enter(&context)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("CRI instance is not created"));
+        let mut changed = context;
+        changed.volumes.get_mut("workspace").unwrap().mount_path = "/other".into();
+        let error = await_ptr!(shim)
+            .on_session_enter(&changed)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("require the same volume mounts"));
     }
 
     fn recovery_status(executor: &Executor) -> cri_rs::WorkloadStatus {
@@ -1154,6 +1192,54 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("invalid executor ID"));
+    }
+
+    fn publication(destination: &str, read_only: bool) -> Publication {
+        let volume = Volume::new(common::apis::VolumeAttributes {
+            name: "workspace".into(),
+            driver: "nfs".into(),
+            parameters: HashMap::new(),
+            capacity_bytes: None,
+            read_only: false,
+        });
+        serde_json::from_value(serde_json::json!({
+            "volume": volume,
+            "endpoint": "unix:///csi/nfs.sock",
+            "target": "/var/flame/volumes/cri/targets/executor-1/workspace",
+            "mount": {"mount_path": destination, "read_only": read_only},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cri_creation_mounts_published_sources_with_requested_access() {
+        for read_only in [false, true] {
+            let publication = publication("/mnt/workspace", read_only);
+            let mut mounts = Vec::new();
+            append_volume_mounts(&mut mounts, std::slice::from_ref(&publication)).unwrap();
+            assert_eq!(
+                mounts,
+                vec![Mount {
+                    host_path: publication.target.to_string_lossy().into_owned(),
+                    container_path: "/mnt/workspace".into(),
+                    readonly: read_only,
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn cri_creation_rejects_volume_overlap_with_runtime_mounts() {
+        for destination in ["/runtime", "/runtime/socket", "/runtime/socket/data"] {
+            let original = vec![Mount {
+                host_path: "/executor".into(),
+                container_path: "/runtime/socket".into(),
+                readonly: false,
+            }];
+            let mut mounts = original.clone();
+            assert!(append_volume_mounts(&mut mounts, &[publication(destination, false)]).is_err());
+            assert_eq!(mounts, original);
+        }
     }
 
     #[test]

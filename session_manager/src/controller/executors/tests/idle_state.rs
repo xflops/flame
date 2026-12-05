@@ -98,7 +98,7 @@ async fn test_bind_session_completed_fails() {
 }
 
 #[tokio::test]
-async fn test_unbind_executor_fails() {
+async fn test_unbind_executor_is_idempotent_when_idle() {
     let exe_ptr = create_test_executor("exe-1", ExecutorState::Idle);
     let state = IdleState {
         storage: create_mock_storage().await,
@@ -107,8 +107,11 @@ async fn test_unbind_executor_fails() {
 
     let result = state.unbind_executor().await;
 
-    assert!(result.is_err());
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
+    assert!(result.is_ok());
+    assert!(state
+        .unbind_executor_completed(Default::default())
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -125,4 +128,27 @@ async fn test_launch_task_fails() {
 
     assert!(result.is_err());
     assert!(matches!(result, Err(FlameError::InvalidState(_))));
+}
+
+#[tokio::test]
+async fn idle_cleanup_retries_require_unchanged_mount_ownership() {
+    let executor = create_test_executor("exe-1", ExecutorState::Idle);
+    lock_ptr!(executor).unwrap().volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    let retained = lock_ptr!(executor).unwrap().volumes.clone();
+    let state = IdleState {
+        storage: create_mock_storage().await,
+        executor,
+    };
+    assert!(state.unbind_executor().await.is_ok());
+    assert!(state
+        .unbind_executor_completed(Default::default())
+        .await
+        .is_err());
+    assert!(state.unbind_executor_completed(retained).await.is_ok());
 }

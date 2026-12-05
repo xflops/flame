@@ -334,6 +334,7 @@ mod tests {
             image,
             id,
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         serde_json::from_slice(&fs::read(bundle.join("config.json")).unwrap()).unwrap()
@@ -367,6 +368,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let spec = Spec::load(dir.path().join("config.json")).unwrap();
@@ -552,6 +554,7 @@ mod tests {
             &ImageConfig::default(),
             "flmbox-e.0123456789abcdef",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let v: Value =
@@ -602,6 +605,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let v: Value =
@@ -618,6 +622,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::Host,
+            &[],
         )
         .unwrap();
         let v: Value =
@@ -657,6 +662,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let v: Value =

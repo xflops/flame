@@ -159,12 +159,14 @@ def test_service_context_decode_rejects_raw_proto_aliases_before_session_hook():
             session_id="Session-A",
             application=shim_pb2.ApplicationContext(name="App-A"),
             volumes={"WorkSPACE": types_pb2.VolumeMount(mount_path="/Mixed/Case", read_only=True)},
+            volume_sources={"WorkSPACE": "/var/flame/published/data"},
         )
         try:
             response = await servicer.OnSessionEnter(request, None)
             assert response.result.return_code == 0
             assert service.contexts[0].volumes == {"workspace": VolumeMount("/Mixed/Case", read_only=True)}
             assert service.contexts[0].session_id == "Session-A"
+            assert service.contexts[0].volume_sources == {"workspace": "/var/flame/published/data"}
             request.volumes["workspace"].mount_path = "/other"
             response = await servicer.OnSessionEnter(request, None)
             assert response.result.return_code != 0

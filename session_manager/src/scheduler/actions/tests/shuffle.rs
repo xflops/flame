@@ -202,7 +202,7 @@ fn succeed() -> common::apis::TaskResult {
 async fn unbind(controller: &crate::controller::ControllerPtr, id: &str) {
     controller.unbind_executor(id.to_string()).await.unwrap();
     controller
-        .unbind_executor_completed(id.to_string())
+        .unbind_executor_completed(id.to_string(), Default::default())
         .await
         .unwrap();
 }
@@ -223,7 +223,7 @@ async fn shuffle_completes_a_suspend_once_the_executor_unbinds() {
     assert_eq!(state_of(&controller).await, SessionState::Suspending);
 
     controller
-        .unbind_executor_completed(ids[0].clone())
+        .unbind_executor_completed(ids[0].clone(), Default::default())
         .await
         .unwrap();
     cycle(&controller).await;
@@ -523,7 +523,7 @@ async fn shuffle_does_not_treat_disabled_application_as_absent() {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor.id.clone())
+        .unbind_executor_completed(executor.id.clone(), Default::default())
         .await
         .unwrap();
     assert_eq!(

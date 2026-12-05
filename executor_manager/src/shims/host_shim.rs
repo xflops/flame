@@ -738,6 +738,7 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volumes: Default::default(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
@@ -1153,6 +1154,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn volume_entry_requires_consumer_tracking_before_publication() {
+        let app = ApplicationContext {
+            name: "test-app".into(),
+            shim: ShimType::Host,
+            image: None,
+            command: None,
+            arguments: Vec::new(),
+            working_directory: None,
+            environments: HashMap::new(),
+            url: None,
+            installer: None,
+        };
+        let context = SessionContext {
+            resolved_volumes: Default::default(),
+            volume_sources: Default::default(),
+            volumes: HashMap::from([(
+                "workspace".into(),
+                common::apis::VolumeMount {
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                },
+            )]),
+            session_id: "session".into(),
+            application: app.clone(),
+            common_data: None,
+            tokens: Default::default(),
+            batch_size: 1,
+        };
+        let mut shim = HostShim {
+            executor: test_executor(),
+            app,
+            instance: None,
+            instance_client: None,
+            work_dir: None,
+            cgroup: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
+        };
+        let error = shim.on_session_enter(&context).await.unwrap_err();
+        assert!(error.to_string().contains("require an executor cgroup"));
+        assert!(shim.volume_manager.is_none());
+        assert!(shim.volume_mounts.is_empty());
+    }
+
+    #[tokio::test]
     async fn create_instance_installs_before_runtime_creation() {
         let app = ApplicationContext {
             name: "test-app".to_string(),
@@ -1172,6 +1218,8 @@ mod tests {
             instance_client: None,
             work_dir: None,
             cgroup: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
         };
 
         let error = shim
@@ -1183,5 +1231,42 @@ mod tests {
         assert!(shim.instance.is_none());
         assert!(shim.instance_client.is_none());
         assert!(shim.work_dir.is_none());
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn non_linux_volume_endpoints_do_not_prevent_volume_free_service_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut executor = test_executor();
+        let mut context = common::ctx::FlameClusterContext::default();
+        context
+            .cluster
+            .executors
+            .volumes
+            .insert("nfs".into(), "unix:///unused/node.sock".into());
+        executor.context = Some(context);
+        let app = ApplicationContext {
+            name: "test-app".into(),
+            shim: ShimType::Host,
+            image: None,
+            command: Some("sh".into()),
+            arguments: vec!["-c".into(), "printf compatible".into()],
+            working_directory: None,
+            environments: HashMap::new(),
+            url: None,
+            installer: None,
+        };
+        let work_dir = ExecutorWorkDir {
+            top_dir: temp.path().to_path_buf(),
+            app_dir: temp.path().join("app"),
+            socket: temp.path().join("instance.sock"),
+            auto_dir: false,
+        };
+        let mut instance =
+            HostShim::launch_instance(&app, &executor, &work_dir, &HashMap::new(), None).unwrap();
+        assert!(instance.child.wait().await.unwrap().success());
+        assert_eq!(
+            fs::read_to_string(temp.path().join("executor-1.out")).unwrap(),
+            "compatible"
+        );
     }
 }

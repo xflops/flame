@@ -288,7 +288,7 @@ jobs:
     # not appear to satisfy the required real-NFS acceptance check.
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Require the native package
         env:
@@ -321,6 +321,33 @@ jobs:
           uv run --project sdk/python python ci/storage/lifecycle.py \
             --binary flame-package/package/bin/flame-session-manager \
             --state "$RUNNER_TEMP/flame-storage-e2e"
+      - name: Exercise real Node publications through retained Host service
+        timeout-minutes: 5
+        run: |
+          python_bin="$(uv run --project sdk/python python -c 'import sys; print(sys.executable)')"
+          sudo env PATH="$PATH" "$python_bin" ci/storage/mounts.py \
+            --binary flame-package/package/bin/flame-session-manager \
+            --worker flame-package/package/bin/flame-executor-manager \
+            --state "$RUNNER_TEMP/flame-storage-e2e"
+      - name: Configure CRI containerd and gVisor
+        run: |
+          bash ci/cri/e2e.sh install-dependencies
+          bash ci/cri/e2e.sh configure-runtime
+      - name: Build and cache the volume service image
+        run: |
+          docker run -d --name flame-storage-registry --label "io.xflops.flame.storage-fixture=$RUNNER_TEMP/flame-storage-e2e" -p 5000:5000 registry:2
+          docker build -f ci/storage/Dockerfile -t localhost:5000/flame-storage-service:ci .
+          docker push localhost:5000/flame-storage-service:ci
+          sudo ctr --namespace k8s.io images pull --plain-http localhost:5000/flame-storage-service:ci
+          sudo ctr --namespace k8s.io images pull registry.k8s.io/pause:3.10.2
+      - name: Exercise CRI container creation mounts and retained reuse
+        timeout-minutes: 5
+        run: |
+          python_bin="$(uv run --project sdk/python python -c 'import sys; print(sys.executable)')"
+          sudo env PATH="$PATH" "$python_bin" ci/storage/mounts.py \
+            --binary flame-package/package/bin/flame-session-manager \
+            --worker flame-package/package/bin/flame-executor-manager \
+            --state "$RUNNER_TEMP/flame-storage-e2e" --shim cri
       - name: Collect NFS and Flame diagnostics
         if: always()
         run: bash ci/storage/e2e.sh diagnostics

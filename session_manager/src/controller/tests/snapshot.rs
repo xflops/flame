@@ -301,6 +301,7 @@ fn create_test_executor(
         application: String::new(),
         task_id: None,
         ssn_id: None,
+        volumes: Default::default(),
         creation_time: Utc::now(),
         latest_updated_timestamp: Utc::now(),
         state,

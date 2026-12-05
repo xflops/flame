@@ -24,6 +24,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+use async_trait::async_trait;
 use common::apis::{
     normalize_volume_name, validate_volume_mounts, validate_volume_name, Volume, VolumeMount,
     VolumeState,
@@ -57,6 +59,8 @@ pub struct VolumeManager {
     endpoints: HashMap<String, String>,
     journals: Mutex<HashMap<String, Arc<AsyncMutex<Journal>>>>,
     nodes: Mutex<HashMap<String, Arc<dyn Node>>>,
+    #[cfg(test)]
+    test_node: Option<Arc<dyn Node>>,
 }
 
 fn storage(error: impl std::fmt::Display) -> FlameError {
@@ -152,6 +156,8 @@ impl VolumeManager {
             endpoints: endpoints.clone(),
             journals: Mutex::new(journals),
             nodes: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_node: None,
         })
     }
 
@@ -200,6 +206,10 @@ impl VolumeManager {
     }
 
     fn node(&self, endpoint: &str) -> Result<Arc<dyn Node>, FlameError> {
+        #[cfg(test)]
+        if let Some(node) = &self.test_node {
+            return Ok(node.clone());
+        }
         let mut nodes = self.nodes.lock().map_err(storage)?;
         if let Some(node) = nodes.get(endpoint) {
             return Ok(node.clone());
@@ -307,3 +317,6 @@ impl VolumeManager {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

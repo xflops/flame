@@ -173,3 +173,64 @@ pub fn runtime_for(cfg: &FlameSandbox) -> Arc<dyn Runtime> {
         }
     }
 }
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    fn mount(path: &str) -> SandboxMount {
+        SandboxMount {
+            source: path.into(),
+            path: path.into(),
+            read_only: false,
+        }
+    }
+
+    #[test]
+    fn published_sources_must_be_clean_absolute_paths() {
+        for source in [
+            "relative",
+            "/",
+            "/data/../secret",
+            "/data//nested",
+            "/data/./nested",
+            "/data\0",
+        ] {
+            let mut volume = mount("/workspace/data");
+            volume.source = source.into();
+            assert!(validate_mounts(&[volume]).is_err(), "{source:?}");
+        }
+        let mut volume = mount("/workspace/data");
+        volume.source = "/var/flame/volumes/targets/executor/data".into();
+        assert!(validate_mounts(&[volume]).is_ok());
+    }
+
+    #[test]
+    fn destinations_are_clean_absolute_nonoverlapping_paths() {
+        assert!(validate_mounts(&[]).is_ok());
+        assert!(validate_mounts(&[mount("/workspace/a"), mount("/workspace/ab")]).is_ok());
+        for invalid in [
+            "",
+            "/",
+            "relative",
+            "/a/../b",
+            "/a/./b",
+            "/a//b",
+            "/a/",
+            "/a\0b",
+            "/proc",
+            "/proc/data",
+            "/sys",
+            "/dev/data",
+            "/run/data",
+            "/etc",
+            "/etc/hosts",
+            "/etc/resolv.conf",
+        ] {
+            assert!(validate_mounts(&[mount(invalid)]).is_err(), "{invalid:?}");
+        }
+        for pair in [["/a", "/a"], ["/a", "/a/b"], ["/a/b", "/a"]] {
+            assert!(validate_mounts(&pair.map(mount)).is_err(), "{pair:?}");
+        }
+    }
+}

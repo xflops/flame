@@ -226,3 +226,29 @@ mod tests {
         assert_eq!(restored.signal, None);
     }
 }
+
+#[cfg(test)]
+mod mount_rpc_tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_mounts_and_binding_survive_rpc_roundtrip() {
+        let executor = Executor {
+            id: "worker".into(),
+            ssn_id: Some("session".into()),
+            state: ExecutorState::Unbinding,
+            volumes: HashMap::from([(
+                "data".into(),
+                VolumeMount {
+                    mount_path: "/workspace".into(),
+                    read_only: true,
+                },
+            )]),
+            ..Default::default()
+        };
+        let decoded = Executor::from(rpc::Executor::from(&executor));
+        assert_eq!(decoded.volumes, executor.volumes);
+        assert_eq!(decoded.ssn_id, executor.ssn_id);
+        assert_eq!(decoded.state, executor.state);
+    }
+}

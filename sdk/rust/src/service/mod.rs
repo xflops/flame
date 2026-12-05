@@ -535,6 +535,10 @@ mod tests {
         let context = rpc::SessionContext {
             session_id: "MixedCaseSession".into(),
             application: Some(rpc::ApplicationContext::default()),
+            volume_sources: std::collections::HashMap::from([(
+                "DaTaSets".into(),
+                "/var/flame/published/data".into(),
+            )]),
             volumes: std::collections::HashMap::from([(
                 "DaTaSets".to_string(),
                 rpc::VolumeMount {
@@ -546,6 +550,10 @@ mod tests {
         };
         let decoded = SessionContext::try_from(context).unwrap();
         assert_eq!(decoded.session_id, "MixedCaseSession");
+        assert_eq!(
+            decoded.volume_sources["datasets"],
+            "/var/flame/published/data"
+        );
         assert_eq!(decoded.volumes["datasets"].mount_path, "/MixedCaseData");
         assert!(decoded.volumes["datasets"].read_only);
         let legacy = SessionContext::new(
@@ -587,6 +595,7 @@ mod tests {
     fn session_context_requires_application() {
         let ctx = rpc::SessionContext {
             volumes: Default::default(),
+            volume_sources: Default::default(),
             session_id: "ssn-1".to_string(),
             application: None,
             common_data: None,
@@ -601,6 +610,7 @@ mod tests {
     fn session_context_receives_tokens() {
         let ctx = rpc::SessionContext {
             volumes: Default::default(),
+            volume_sources: Default::default(),
             session_id: "ssn-1".to_string(),
             application: Some(rpc::ApplicationContext {
                 name: "app".to_string(),
@@ -622,6 +632,7 @@ mod tests {
     fn session_context_receives_batch_size() {
         let ctx = rpc::SessionContext {
             volumes: Default::default(),
+            volume_sources: Default::default(),
             session_id: "ssn-1".to_string(),
             application: Some(rpc::ApplicationContext {
                 name: "app".to_string(),
@@ -976,6 +987,7 @@ mod tests {
             &shim,
             Request::new(rpc::SessionContext {
                 volumes: Default::default(),
+                volume_sources: Default::default(),
                 session_id: "ssn-failed".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),
@@ -1000,6 +1012,7 @@ mod tests {
             &shim,
             Request::new(rpc::SessionContext {
                 volumes: Default::default(),
+                volume_sources: Default::default(),
                 session_id: "ssn-1".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),
@@ -1084,6 +1097,7 @@ mod tests {
             &shim,
             Request::new(rpc::SessionContext {
                 volumes: Default::default(),
+                volume_sources: Default::default(),
                 session_id: "ssn-2".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),
@@ -1113,6 +1127,7 @@ mod tests {
             &shim,
             Request::new(rpc::SessionContext {
                 volumes: Default::default(),
+                volume_sources: Default::default(),
                 session_id: "ssn-3".to_string(),
                 application: Some(rpc::ApplicationContext {
                     name: "test-app".to_string(),

@@ -103,7 +103,7 @@ async fn unbind(controller: &ControllerPtr, executor_id: &str) {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor_id.to_string())
+        .unbind_executor_completed(executor_id.to_string(), Default::default())
         .await
         .unwrap();
 }
@@ -176,7 +176,7 @@ async fn suspend_unbinds_bound_executor_then_suspends() {
     assert_snapshot_consistent(&controller).await;
 
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     let executor = controller.get_executor(executor_id).unwrap();

@@ -795,6 +795,7 @@ fn executor_try_from_preserves_application() {
             application: "app-1".to_string(),
         }),
         status: Some(rpc::ExecutorStatus {
+            volumes: Default::default(),
             state: rpc::ExecutorState::ExecutorIdle as i32,
             session_id: None,
         }),

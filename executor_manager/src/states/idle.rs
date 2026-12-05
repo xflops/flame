@@ -278,7 +278,10 @@ mod tests {
         ) -> Result<TaskInvokeResponse, FlameError> {
             unreachable!()
         }
-        async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+        async fn on_session_leave(
+            &mut self,
+        ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError>
+        {
             unreachable!()
         }
         async fn destroy_instance(&mut self) -> Result<(), FlameError> {
@@ -336,6 +339,7 @@ mod tests {
             dev_mgr: None,
 
             shim_instance: None,
+            volumes: Default::default(),
             state: ExecutorState::Idle,
         };
         let state = IdleState {
@@ -383,6 +387,8 @@ mod tests {
             .await
             .unwrap_err();
         let session = SessionContext {
+            resolved_volumes: Default::default(),
+            volume_sources: Default::default(),
             volumes: Default::default(),
             session_id: "test-session".into(),
             application: ApplicationContext {
@@ -405,7 +411,7 @@ mod tests {
         assert!(state
             .bind_executor_failed(failure.to_string(), &session)
             .await
-            .is_err());
+            .is_ok());
         assert_eq!(state.executor.state, ExecutorState::Releasing);
         assert!(Arc::ptr_eq(
             state.executor.shim_instance.as_ref().unwrap(),
@@ -443,6 +449,8 @@ mod tests {
         let app_mgr = state.executor.app_mgr.clone().unwrap();
         state.create_instance(shim.clone(), app_mgr).await.unwrap();
         let session = SessionContext {
+            resolved_volumes: Default::default(),
+            volume_sources: Default::default(),
             volumes: Default::default(),
             session_id: "test-session".to_string(),
             application: ApplicationContext {
@@ -466,7 +474,7 @@ mod tests {
                 &session
             )
             .await
-            .is_err());
+            .is_ok());
         assert_eq!(destroyed.load(Ordering::SeqCst), 0);
         assert_eq!(state.executor.state, ExecutorState::Unbinding);
         assert_eq!(
