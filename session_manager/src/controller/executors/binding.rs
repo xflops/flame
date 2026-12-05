@@ -213,7 +213,10 @@ impl States for BindingState {
         Ok(())
     }
 
-    async fn unbind_executor_completed(&self) -> Result<(), FlameError> {
+    async fn unbind_executor_completed(
+        &self,
+        retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
+    ) -> Result<(), FlameError> {
         trace_fn!("BindingState::unbind_executor_completed");
 
         let mut e = lock_ptr!(self.executor)?;
@@ -221,6 +224,13 @@ impl States for BindingState {
             "Executor <{}> unbind completed from binding state, returning to idle",
             e.id
         );
+        stdng::ensure!(
+            retained_volumes
+                .iter()
+                .all(|(name, mount)| e.volumes.get(name) == Some(mount)),
+            FlameError::InvalidState("unbind acknowledgement changed volume ownership".into())
+        )?;
+        e.volumes = retained_volumes;
         e.set_state(ExecutorState::Idle);
         e.ssn_id = None;
         e.task_id = None;

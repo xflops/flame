@@ -563,6 +563,10 @@ pub struct TaskContext {
 
 #[derive(Clone)]
 pub struct SessionContext {
+    /// Resolved worker publication metadata; never forwarded to the Instance API.
+    pub resolved_volumes: Vec<super::Volume>,
+    /// Worker-local published sources passed to the application runtime.
+    pub volume_sources: HashMap<String, String>,
     pub volumes: HashMap<String, super::VolumeMount>,
     pub session_id: String,
     pub application: ApplicationContext,

@@ -108,7 +108,7 @@ async fn test_unbind_executor_completed_fails() {
         executor: exe_ptr.clone(),
     };
 
-    let result = state.unbind_executor_completed().await;
+    let result = state.unbind_executor_completed(Default::default()).await;
 
     assert!(result.is_err());
     assert!(matches!(result, Err(FlameError::InvalidState(_))));

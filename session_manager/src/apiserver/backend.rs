@@ -416,9 +416,17 @@ impl Backend for Flame {
             return Ok(Response::new(BindExecutorResponse {
                 application: None,
                 session: None,
+                volumes: Vec::new(),
             }));
         };
 
+        let volumes = self
+            .controller
+            .resolved_executor_volumes(&executor_id, &ssn)
+            .await?
+            .iter()
+            .map(rpc::Volume::from)
+            .collect();
         let app = self
             .controller
             .get_application(ssn.application.clone())
@@ -440,6 +448,7 @@ impl Backend for Flame {
         Ok(Response::new(BindExecutorResponse {
             application,
             session,
+            volumes,
         }))
     }
 
@@ -479,7 +488,15 @@ impl Backend for Flame {
         trace_fn!("Backend::unbind_executor_completed");
         let req = req.into_inner();
         self.controller
-            .unbind_executor_completed(req.executor_id)
+            .unbind_executor_completed(
+                req.executor_id,
+                common::apis::normalize_volume_mounts(
+                    req.retained_volumes
+                        .into_iter()
+                        .map(|(name, mount)| (name, mount.into()))
+                        .collect(),
+                )?,
+            )
             .await?;
 
         Ok(Response::new(rpc::Result::default()))

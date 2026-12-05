@@ -384,6 +384,7 @@ def test_flame_service_abstract_minimal_implementation():
 
     class MockSessionEnterRequest:
         volumes = {}
+        volume_sources = {}
 
         def __init__(self):
             self.session_id = "sess-123"
@@ -451,6 +452,7 @@ def test_on_session_enter_exception_path_returns_error():  # noqa: N802
 
     class MockSessionEnterRequest:
         volumes = {}
+        volume_sources = {}
 
         def __init__(self):
             self.session_id = "sess-1"
@@ -528,6 +530,7 @@ def test_service_preserves_empty_optional_bytes():  # noqa: N802
 
     class MockSessionEnterRequest:
         volumes = {}
+        volume_sources = {}
         session_id = "sess"
         application = MockAppCtx()
         common_data = b""

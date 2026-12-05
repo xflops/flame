@@ -52,6 +52,7 @@ pub struct Executor {
     /// the executor binds to a session.
     pub shim_instance: Option<ShimPtr>,
 
+    pub volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
     pub state: ExecutorState,
 }
 
@@ -97,6 +98,21 @@ impl TryFrom<&rpc::Executor> for Executor {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volumes: common::apis::normalize_volume_mounts(
+                status
+                    .volumes
+                    .iter()
+                    .map(|(name, mount)| {
+                        (
+                            name.clone(),
+                            common::apis::VolumeMount {
+                                mount_path: mount.mount_path.clone(),
+                                read_only: mount.read_only,
+                            },
+                        )
+                    })
+                    .collect(),
+            )?,
             state,
         })
     }
@@ -125,6 +141,19 @@ impl From<&Executor> for rpc::Executor {
         let status = Some(ExecutorStatus {
             state: rpc::ExecutorState::from(e.state).into(),
             session_id: e.session.clone().map(|s| s.session_id),
+            volumes: e
+                .volumes
+                .iter()
+                .map(|(name, mount)| {
+                    (
+                        name.clone(),
+                        rpc::VolumeMount {
+                            mount_path: mount.mount_path.clone(),
+                            read_only: mount.read_only,
+                        },
+                    )
+                })
+                .collect(),
         });
 
         rpc::Executor {
@@ -141,6 +170,7 @@ impl Executor {
         self.shim_instance = None;
         self.session = None;
         self.task = None;
+        self.volumes.clear();
         self.state = ExecutorState::Released;
         Ok(())
     }
@@ -157,6 +187,7 @@ impl Executor {
         self.shim_instance = next.shim_instance.clone();
         self.assignments = next.assignments.clone();
         self.session = next.session.clone();
+        self.volumes = next.volumes.clone();
         self.task = next.task.clone();
     }
 }
@@ -239,7 +270,10 @@ mod tests {
         ) -> Result<TaskInvokeResponse, FlameError> {
             unreachable!()
         }
-        async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+        async fn on_session_leave(
+            &mut self,
+        ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError>
+        {
             unreachable!()
         }
         async fn destroy_instance(&mut self) -> Result<(), FlameError> {
@@ -295,6 +329,7 @@ mod tests {
                 entered: entered.clone(),
                 finish: finish.clone(),
             })),
+            volumes: Default::default(),
             state: ExecutorState::Bound,
         };
         let shim = executor.shim_instance.clone().unwrap();

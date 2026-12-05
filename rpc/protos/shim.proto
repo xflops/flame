@@ -23,6 +23,7 @@ message SessionContext {
     map<string, string> tokens = 4;
     uint32 batch_size = 5;  // Session gang size (1 if the session is not a gang)
     map<string, VolumeMount> volumes = 6; // Instance-visible mount destinations.
+    map<string, string> volume_sources = 7; // Worker-published sources, keyed by volume name.
 }
 
 message TaskContext {

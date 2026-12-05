@@ -154,5 +154,90 @@ pub fn normalize_volume_mounts(
             )));
         }
     }
+    validate_volume_mounts(&normalized)?;
     Ok(normalized)
+}
+
+/// Validate binding destinations before runtime side effects. Destinations must
+/// be distinct absolute directories without traversal or nested mount ambiguity.
+pub fn validate_volume_mounts(mounts: &HashMap<String, VolumeMount>) -> Result<(), FlameError> {
+    use std::path::{Component, Path};
+    let mut destinations = Vec::new();
+    for mount in mounts.values() {
+        let path = Path::new(&mount.mount_path);
+        if !path.is_absolute()
+            || path == Path::new("/")
+            || path
+                .components()
+                .any(|component| !matches!(component, Component::RootDir | Component::Normal(_)))
+            || mount.mount_path.contains('\0')
+            || mount
+                .mount_path
+                .split('/')
+                .skip(1)
+                .any(|component| matches!(component, "" | "." | ".."))
+        {
+            return Err(FlameError::InvalidConfig(
+                "volume destination must be an absolute directory without traversal".into(),
+            ));
+        }
+        if destinations
+            .iter()
+            .any(|other: &&Path| path.starts_with(other) || other.starts_with(path))
+        {
+            return Err(FlameError::InvalidConfig(
+                "volume destinations must not overlap".into(),
+            ));
+        }
+        destinations.push(path);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    #[test]
+    fn binding_destinations_reject_traversal_root_and_overlaps() {
+        for path in [
+            "relative",
+            "/",
+            "/data/../other",
+            "/data/./other",
+            "/data/",
+            "/data//other",
+            "//data",
+            "/data\0other",
+        ] {
+            let mounts = HashMap::from([(
+                "data".into(),
+                VolumeMount {
+                    mount_path: path.into(),
+                    read_only: false,
+                },
+            )]);
+            assert!(
+                validate_volume_mounts(&mounts).is_err(),
+                "accepted {path:?}"
+            );
+        }
+        let mut mounts = HashMap::from([(
+            "data".into(),
+            VolumeMount {
+                mount_path: "/data".into(),
+                read_only: false,
+            },
+        )]);
+        mounts.insert(
+            "other".into(),
+            VolumeMount {
+                mount_path: "/data/nested".into(),
+                read_only: true,
+            },
+        );
+        assert!(validate_volume_mounts(&mounts).is_err());
+        mounts.get_mut("other").unwrap().mount_path = "/output".into();
+        validate_volume_mounts(&mounts).unwrap();
+    }
 }

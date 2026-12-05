@@ -53,6 +53,7 @@ impl States for UnbindingState {
         }
         // A failed bind may have reported its error before runtime cleanup
         // finished. FEM unregisters only after that cleanup and device release.
+        executor.volumes.clear();
         executor.ssn_id = None;
         executor.set_state(ExecutorState::Released);
         Ok(())
@@ -85,10 +86,20 @@ impl States for UnbindingState {
         Ok(())
     }
 
-    async fn unbind_executor_completed(&self) -> Result<(), FlameError> {
+    async fn unbind_executor_completed(
+        &self,
+        retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
+    ) -> Result<(), FlameError> {
         trace_fn!("UnbindingState::unbind_session_completed");
 
         let mut e = lock_ptr!(self.executor)?;
+        stdng::ensure!(
+            retained_volumes
+                .iter()
+                .all(|(name, mount)| e.volumes.get(name) == Some(mount)),
+            FlameError::InvalidState("unbind acknowledgement changed volume ownership".into())
+        )?;
+        e.volumes = retained_volumes;
         e.set_state(ExecutorState::Idle);
         e.ssn_id = None;
         e.task_id = None;

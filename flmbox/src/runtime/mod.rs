@@ -43,6 +43,61 @@ pub struct SandboxSpec<'a> {
     pub dir: &'a Path,
     /// The unpacked image: a read-only root filesystem and the image config.
     pub image: &'a ImageRoot,
+    /// Validated published sources and their sandbox destinations.
+    pub mounts: &'a [SandboxMount],
+}
+
+/// A published source exposed at a session destination inside the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxMount {
+    pub source: String,
+    pub path: String,
+    pub read_only: bool,
+}
+
+/// Validate before replacing an existing sandbox or invoking a runtime.
+pub fn validate_mounts(mounts: &[SandboxMount]) -> Result<(), FlameError> {
+    let reserved = [
+        "/proc",
+        "/sys",
+        "/dev",
+        "/run",
+        "/etc/hosts",
+        "/etc/resolv.conf",
+    ];
+    for (index, mount) in mounts.iter().enumerate() {
+        let source = Path::new(&mount.source);
+        if !source.is_absolute()
+            || mount.source.contains('\0')
+            || mount.source[1..]
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(FlameError::InvalidConfig(format!(
+                "invalid sandbox volume source <{}>",
+                mount.source
+            )));
+        }
+        let path = Path::new(&mount.path);
+        let invalid = !mount.path.starts_with('/')
+            || mount.path.contains('\0')
+            || mount.path[1..]
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..");
+        let overlaps = |other: &Path| path.starts_with(other) || other.starts_with(path);
+        if invalid
+            || reserved.iter().any(|other| overlaps(Path::new(other)))
+            || mounts[..index]
+                .iter()
+                .any(|other| overlaps(Path::new(&other.path)))
+        {
+            return Err(FlameError::InvalidConfig(format!(
+                "invalid or overlapping sandbox volume destination <{}>",
+                mount.path
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A sandbox the runtime knows.
@@ -115,6 +170,67 @@ pub fn runtime_for(cfg: &FlameSandbox) -> Arc<dyn Runtime> {
     match &cfg.runtime {
         FlameRuntime::Runsc(runsc) => {
             Arc::new(runsc::Runsc::new(runsc, &cfg.state_dir, cfg.network))
+        }
+    }
+}
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    fn mount(path: &str) -> SandboxMount {
+        SandboxMount {
+            source: path.into(),
+            path: path.into(),
+            read_only: false,
+        }
+    }
+
+    #[test]
+    fn published_sources_must_be_clean_absolute_paths() {
+        for source in [
+            "relative",
+            "/",
+            "/data/../secret",
+            "/data//nested",
+            "/data/./nested",
+            "/data\0",
+        ] {
+            let mut volume = mount("/workspace/data");
+            volume.source = source.into();
+            assert!(validate_mounts(&[volume]).is_err(), "{source:?}");
+        }
+        let mut volume = mount("/workspace/data");
+        volume.source = "/var/flame/volumes/targets/executor/data".into();
+        assert!(validate_mounts(&[volume]).is_ok());
+    }
+
+    #[test]
+    fn destinations_are_clean_absolute_nonoverlapping_paths() {
+        assert!(validate_mounts(&[]).is_ok());
+        assert!(validate_mounts(&[mount("/workspace/a"), mount("/workspace/ab")]).is_ok());
+        for invalid in [
+            "",
+            "/",
+            "relative",
+            "/a/../b",
+            "/a/./b",
+            "/a//b",
+            "/a/",
+            "/a\0b",
+            "/proc",
+            "/proc/data",
+            "/sys",
+            "/dev/data",
+            "/run/data",
+            "/etc",
+            "/etc/hosts",
+            "/etc/resolv.conf",
+        ] {
+            assert!(validate_mounts(&[mount(invalid)]).is_err(), "{invalid:?}");
+        }
+        for pair in [["/a", "/a"], ["/a", "/a/b"], ["/a/b", "/a"]] {
+            assert!(validate_mounts(&pair.map(mount)).is_err(), "{pair:?}");
         }
     }
 }

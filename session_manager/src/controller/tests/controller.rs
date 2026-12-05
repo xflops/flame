@@ -197,7 +197,7 @@ async fn new_tasks_and_idle_executors_wake_scheduler() {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor.id.clone())
+        .unbind_executor_completed(executor.id.clone(), Default::default())
         .await
         .unwrap();
     tokio::time::timeout(
@@ -667,7 +667,7 @@ async fn scheduler_unbind_wakes_task_wait_and_preserves_pending_work() {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -756,7 +756,7 @@ async fn interrupt_during_task_launch_preserves_completion_and_stops_next_poll()
     assert_eq!(leaving.state, ExecutorState::Unbinding);
     assert!(leaving.is_interrupted());
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     let idle = controller.get_executor(executor_id).unwrap();
@@ -844,7 +844,7 @@ async fn executor_accumulates_attributes_and_retains_them_on_unbind() {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
 
@@ -958,7 +958,7 @@ async fn executor_retracts_attributes_and_keeps_the_rest_on_unbind() {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
     assert_eq!(
@@ -1012,7 +1012,7 @@ async fn unregister_application_only_disables_application() {
         .await
         .unwrap();
     controller
-        .unbind_executor_completed(executor_id.clone())
+        .unbind_executor_completed(executor_id.clone(), Default::default())
         .await
         .unwrap();
 

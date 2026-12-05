@@ -50,6 +50,8 @@ message BindExecutorRequest {
 message BindExecutorResponse {
   optional Application application = 1;
   optional Session session = 2;
+  // Resolved immutable identities reserved by the executor before mount setup.
+  repeated Volume volumes = 3;
 }
 
 message BindExecutorCompletedRequest {
@@ -64,6 +66,8 @@ message UnbindExecutorRequest {
 
 message UnbindExecutorCompletedRequest {
   string executor_id = 1;
+  // Runtime-owned mounts that remain after session cleanup.
+  map<string, VolumeMount> retained_volumes = 2;
 }
 
 message LaunchTaskRequest {

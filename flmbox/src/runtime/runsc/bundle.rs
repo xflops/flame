@@ -76,7 +76,9 @@ pub fn write_bundle(
     image: &ImageConfig,
     id: &str,
     network: FlameNetwork,
+    volumes: &[crate::runtime::SandboxMount],
 ) -> Result<(), FlameError> {
+    crate::runtime::validate_mounts(volumes)?;
     let rootfs = std::path::absolute(rootfs)
         .map_err(|e| internal(format!("rootfs path {}: {e}", rootfs.display())))?;
 
@@ -121,6 +123,15 @@ pub fn write_bundle(
                 &["ro", "rbind"],
             )?);
         }
+    }
+    for volume in volumes {
+        let mode = if volume.read_only { "ro" } else { "rw" };
+        mounts.push(mount(
+            &volume.path,
+            "bind",
+            &volume.source,
+            &["bind", mode, "nosuid", "nodev"],
+        )?);
     }
     let mut namespaces = [
         LinuxNamespaceType::Pid,
@@ -323,6 +334,7 @@ mod tests {
             image,
             id,
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         serde_json::from_slice(&fs::read(bundle.join("config.json")).unwrap()).unwrap()
@@ -356,6 +368,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let spec = Spec::load(dir.path().join("config.json")).unwrap();
@@ -541,6 +554,7 @@ mod tests {
             &ImageConfig::default(),
             "flmbox-e.0123456789abcdef",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let v: Value =
@@ -591,6 +605,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let v: Value =
@@ -607,6 +622,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::Host,
+            &[],
         )
         .unwrap();
         let v: Value =
@@ -646,6 +662,7 @@ mod tests {
             &ImageConfig::default(),
             "id",
             FlameNetwork::None,
+            &[],
         )
         .unwrap();
         let v: Value =

@@ -128,7 +128,7 @@ async fn lifecycle_transitions_are_visible_only_after_persistence() {
     assert_transition_is_staged(
         directory.path(),
         &shared,
-        || controller.unbind_executor_completed(executor.id.clone()),
+        || controller.unbind_executor_completed(executor.id.clone(), Default::default()),
         ExecutorState::Idle,
     )
     .await;

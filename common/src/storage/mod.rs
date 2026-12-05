@@ -1293,7 +1293,7 @@ impl Storage {
         )?;
         let ssn = self.get_session_ptr(ssn_id.clone()).await?;
 
-        let (application, resreq) = {
+        let (application, resreq, mounts) = {
             let ssn = lock_ptr!(ssn)?;
             let resreq = ssn.resreq.clone().ok_or_else(|| {
                 FlameError::InvalidState(format!(
@@ -1301,7 +1301,7 @@ impl Storage {
                     ssn_id
                 ))
             })?;
-            (ssn.application.clone(), resreq)
+            (ssn.application.clone(), resreq, ssn.volumes.clone())
         };
         let shim = {
             let applications = lock_ptr!(self.applications)?;
@@ -1317,9 +1317,27 @@ impl Storage {
             }
         };
 
+        // Reserve the requested volume map before publishing this allocation.
+        // Runtime cleanup later reports which ownership remains after unbind.
+        let _sessions = if mounts.is_empty() {
+            None
+        } else {
+            Some(self.sessions.lock().await)
+        };
+        if !mounts.is_empty() {
+            let volumes = self.volumes.lock().await;
+            for name in mounts.keys() {
+                if let Some(volume) = volumes.get(name) {
+                    ensure!(
+                        lock_ptr!(volume)?.state != crate::apis::VolumeState::Deleting,
+                        FlameError::InvalidState(format!("volume <{name}> is deleting"))
+                    )?;
+                }
+            }
+        }
         let now = Utc::now();
         let e = Executor {
-            volumes: Default::default(),
+            volumes: mounts,
             id: Uuid::new_v4().to_string(),
             node: node_name.clone(),
             resreq,
@@ -1362,7 +1380,30 @@ impl Storage {
         if !executor.volumes.is_empty() {
             // A mount update queued behind deletion must not recreate use on
             // an executor that has already left the authoritative registry.
-            self.get_executor_ptr(executor.id.clone())?;
+            let existing = self.get_executor_ptr(executor.id.clone())?;
+            let retained = { lock_ptr!(existing)?.volumes.clone() };
+            // Deletion uses the same sessions guard. Reserve mount use before
+            // it can accept deletion, including when a session closes mid-bind.
+            let volumes = self.volumes.lock().await;
+            for (name, mount) in &executor.volumes {
+                if retained.get(name) == Some(mount)
+                    && matches!(
+                        executor.state,
+                        ExecutorState::Idle
+                            | ExecutorState::Unbinding
+                            | ExecutorState::Releasing
+                            | ExecutorState::Released
+                    )
+                {
+                    continue;
+                }
+                if let Some(current) = volumes.get(name) {
+                    ensure!(
+                        lock_ptr!(current)?.state != crate::apis::VolumeState::Deleting,
+                        FlameError::InvalidState(format!("volume <{name}> is deleting"))
+                    )?;
+                }
+            }
         }
         let executor = self.engine.update_executor(executor).await?;
 

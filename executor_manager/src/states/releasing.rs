@@ -102,7 +102,10 @@ mod tests {
             unreachable!()
         }
 
-        async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+        async fn on_session_leave(
+            &mut self,
+        ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError>
+        {
             unreachable!()
         }
 
@@ -190,6 +193,7 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim),
+            volumes: Default::default(),
             state: ExecutorState::Releasing,
         };
         let mut state = ReleasingState {

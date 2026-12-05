@@ -40,7 +40,7 @@ impl State for UnbindingState {
         }
 
         self.client.unbind_executor(&self.executor.clone()).await?;
-        self.leave_session().await;
+        self.leave_session().await?;
 
         self.client
             .unbind_executor_completed(&self.executor.clone())
@@ -53,22 +53,17 @@ impl State for UnbindingState {
 }
 
 impl UnbindingState {
-    async fn leave_session(&self) {
-        if let Some(shim_ptr) = self.executor.shim_instance.clone() {
-            let mut shim = await_ptr!(shim_ptr);
-            if let Err(error) = shim.on_session_leave().await {
-                tracing::warn!(
-                    "Executor <{}> session leave failed; completing unbind and retaining the application service: {}",
-                    self.executor.id,
-                    error
-                );
-            }
+    async fn leave_session(&mut self) -> Result<(), FlameError> {
+        self.executor.volumes = if let Some(shim_ptr) = self.executor.shim_instance.clone() {
+            await_ptr!(shim_ptr).on_session_leave().await?
         } else {
             tracing::debug!(
                 "Executor <{}> has no shim instance during unbinding; skip on_session_leave",
                 self.executor.id
             );
-        }
+            Default::default()
+        };
+        Ok(())
     }
 
     fn unbind_completed(&mut self) {
@@ -92,6 +87,7 @@ mod tests {
 
     struct TestShim {
         fail_leave: bool,
+        retained_volumes: std::collections::HashMap<String, common::apis::VolumeMount>,
     }
 
     #[async_trait]
@@ -117,13 +113,14 @@ mod tests {
             unreachable!()
         }
 
-        async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+        async fn on_session_leave(
+            &mut self,
+        ) -> Result<std::collections::HashMap<String, common::apis::VolumeMount>, FlameError>
+        {
             if self.fail_leave {
-                Err(FlameError::Internal(
-                    "session was never entered".to_string(),
-                ))
+                Err(FlameError::Internal("session cleanup failed".to_string()))
             } else {
-                Ok(())
+                Ok(self.retained_volumes.clone())
             }
         }
 
@@ -139,7 +136,10 @@ mod tests {
             .with_workdir(gpu_workdir.path())
             .with_inventory(vec!["GPU-a".to_string()])
             .unwrap();
-        let shim: ShimPtr = async_ptr(TestShim { fail_leave: false });
+        let shim: ShimPtr = async_ptr(TestShim {
+            fail_leave: false,
+            retained_volumes: Default::default(),
+        });
         let executor = Executor {
             id: "executor-1".to_string(),
             application: "test-app".to_string(),
@@ -167,6 +167,7 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim.clone()),
+            volumes: Default::default(),
             state: ExecutorState::Unbinding,
         };
         let mut state = UnbindingState {
@@ -202,8 +203,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_session_leave_does_not_destroy_application_instance() {
-        let shim: ShimPtr = async_ptr(TestShim { fail_leave: true });
+    async fn failed_session_leave_preserves_instance_for_retry() {
+        let shim: ShimPtr = async_ptr(TestShim {
+            fail_leave: true,
+            retained_volumes: Default::default(),
+        });
         let executor = Executor {
             id: "executor-1".to_string(),
             application: "test-app".to_string(),
@@ -217,18 +221,105 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim.clone()),
+            volumes: Default::default(),
             state: ExecutorState::Unbinding,
         };
-        let state = UnbindingState {
+        let mut state = UnbindingState {
             client: BackendClient::default(),
             executor,
         };
 
-        state.leave_session().await;
+        assert!(state.leave_session().await.is_err());
 
         assert!(Arc::ptr_eq(
             state.executor.shim_instance.as_ref().unwrap(),
             &shim
         ));
+    }
+    #[tokio::test]
+    async fn volume_leave_failure_preserves_binding_and_blocks_cleanup_acknowledgement() {
+        let shim: ShimPtr = async_ptr(TestShim {
+            fail_leave: true,
+            retained_volumes: Default::default(),
+        });
+        let executor = Executor {
+            id: "executor-volume".into(),
+            application: "test-app".into(),
+            resreq: ResourceRequirement::default(),
+            assignments: Default::default(),
+            node: "node-1".into(),
+            shim: ShimType::Host,
+            session: None,
+            task: None,
+            context: None,
+            app_mgr: None,
+            dev_mgr: None,
+            shim_instance: Some(shim.clone()),
+            state: ExecutorState::Unbinding,
+            volumes: [(
+                "workspace".into(),
+                common::apis::VolumeMount {
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                },
+            )]
+            .into(),
+        };
+        let mut state = UnbindingState {
+            client: BackendClient::default(),
+            executor,
+        };
+        assert!(state.leave_session().await.is_err());
+        assert_eq!(state.executor.state, ExecutorState::Unbinding);
+        assert!(state.executor.volumes.contains_key("workspace"));
+        assert!(Arc::ptr_eq(
+            state.executor.shim_instance.as_ref().unwrap(),
+            &shim
+        ));
+    }
+    #[tokio::test]
+    async fn runtime_cleanup_decides_remaining_ownership_for_every_shim() {
+        let mounts = std::collections::HashMap::from([(
+            "workspace".into(),
+            common::apis::VolumeMount {
+                mount_path: "/workspace".into(),
+                read_only: false,
+            },
+        )]);
+        for shim_type in [ShimType::Host, ShimType::Cri] {
+            for retained in [std::collections::HashMap::new(), mounts.clone()] {
+                let shim: ShimPtr = async_ptr(TestShim {
+                    fail_leave: false,
+                    retained_volumes: retained.clone(),
+                });
+                let mut state = UnbindingState {
+                    client: BackendClient::default(),
+                    executor: Executor {
+                        id: "executor-ownership".into(),
+                        application: "app".into(),
+                        resreq: Default::default(),
+                        assignments: Default::default(),
+                        app_mgr: None,
+                        dev_mgr: None,
+                        node: "node".into(),
+                        shim: shim_type,
+                        session: None,
+                        task: None,
+                        context: None,
+                        shim_instance: Some(shim.clone()),
+                        volumes: mounts.clone(),
+                        state: ExecutorState::Unbinding,
+                    },
+                };
+                state.leave_session().await.unwrap();
+                state.unbind_completed();
+                assert_eq!(state.executor.volumes, retained);
+                assert_eq!(state.executor.state, ExecutorState::Idle);
+                assert!(Arc::ptr_eq(
+                    state.executor.shim_instance.as_ref().unwrap(),
+                    &shim
+                ));
+            }
+        }
     }
 }

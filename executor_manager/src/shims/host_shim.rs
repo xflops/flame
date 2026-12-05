@@ -40,6 +40,38 @@ use common::{
     FLAME_INSTANCE_ENDPOINT, FLAME_LOG, FLAME_PYTHON_VERSION_ENV,
 };
 
+fn volume_root() -> PathBuf {
+    crate::volumes::root().join("host")
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn recover(ctx: &common::ctx::FlameClusterContext) -> Result<(), FlameError> {
+    let root = volume_root();
+    // No executor is running in this manager yet; every old Host group is stale.
+    if let Err(error) = CgroupRoot::system().cleanup_stale(&HashSet::new()).await {
+        if (ctx
+            .cluster
+            .executors
+            .shims
+            .contains(&common::apis::Shim::Host)
+            && !ctx.cluster.executors.volumes.is_empty())
+            || root.exists()
+        {
+            return Err(error);
+        }
+        tracing::warn!("failed to clean up stale executor cgroups: {error}");
+    }
+    if root.exists() {
+        let volumes =
+            crate::volumes::VolumeManager::prepare(&root, &ctx.cluster.executors.volumes).await?;
+        // Every former Host/flmbox consumer is stopped before Node unpublish.
+        for executor in volumes.pending_executors()? {
+            volumes.cleanup(&executor).await?;
+        }
+    }
+    Ok(())
+}
+
 struct HostInstance {
     child: tokio::process::Child,
     #[cfg(unix)]
@@ -144,6 +176,8 @@ pub struct HostShim {
     /// The resource group of the executor: its limits bind the service and
     /// everything it starts, and removing it kills them all.
     cgroup: Option<Cgroup>,
+    volume_manager: Option<crate::volumes::VolumeManager>,
+    volume_mounts: Vec<crate::volumes::Publication>,
 }
 
 const RUST_LOG: &str = "RUST_LOG";
@@ -159,6 +193,8 @@ impl HostShim {
             instance_client: None,
             work_dir: None,
             cgroup: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
         })
     }
 
@@ -340,10 +376,10 @@ impl HostShim {
             .open(process_work_dir.join(format!("{}.err", executor.id)))
             .map_err(|e| FlameError::Internal(format!("failed to open stderr log file: {e}")))?;
 
+        cmd.args(&args);
         #[cfg(unix)]
         let mut child = cmd
             .envs(envs)
-            .args(args)
             .current_dir(process_work_dir)
             .stdout(Stdio::from(log_out))
             .stderr(Stdio::from(log_err))
@@ -358,7 +394,6 @@ impl HostShim {
         #[cfg(not(unix))]
         let child = cmd
             .envs(envs)
-            .args(args)
             .current_dir(process_work_dir)
             .stdout(Stdio::from(log_out))
             .stderr(Stdio::from(log_err))
@@ -562,13 +597,57 @@ impl Shim for HostShim {
     ) -> Result<super::SessionEnterResponse, FlameError> {
         trace_fn!("HostShim::on_session_enter");
 
+        if !ctx.volumes.is_empty() {
+            if self.cgroup.is_none() {
+                return Err(FlameError::InvalidState(
+                    "Host volume consumers require an executor cgroup for cleanup".into(),
+                ));
+            }
+            if !self.volume_mounts.is_empty() {
+                return Err(FlameError::InvalidState(
+                    "previous session mounts require cleanup".into(),
+                ));
+            }
+            if self.volume_manager.is_none() {
+                let context = self.executor.context.as_ref().ok_or_else(|| {
+                    FlameError::InvalidState("Host executor is missing cluster context".into())
+                })?;
+                self.volume_manager = Some(
+                    crate::volumes::VolumeManager::prepare(
+                        &volume_root(),
+                        &context.cluster.executors.volumes,
+                    )
+                    .await?,
+                );
+            }
+            let manager = self.volume_manager.as_ref().ok_or_else(|| {
+                FlameError::InvalidConfig("CSI Node endpoints are not configured".into())
+            })?;
+            // Host leaves destinations to the application (for example flmbox).
+            // Only publish worker-local sources and pass them at session entry.
+            self.volume_mounts = manager
+                .publish(&self.executor.id, &ctx.resolved_volumes, &ctx.volumes)
+                .await?;
+        }
+
+        let mut context = ctx.clone();
+        context.volume_sources = self
+            .volume_mounts
+            .iter()
+            .map(|publication| {
+                (
+                    publication.volume.name().to_string(),
+                    publication.target.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
         let start = std::time::Instant::now();
         perf_log!("session_enter_begin", executor = %self.executor.id);
         let response = self
             .instance_client
             .as_mut()
             .ok_or_else(|| FlameError::InvalidState("Host instance is not created".to_string()))?
-            .on_session_enter(ctx)
+            .on_session_enter(&context)
             .await;
         perf_log!("session_enter_end",
             executor = %self.executor.id,
@@ -598,14 +677,22 @@ impl Shim for HostShim {
         response
     }
 
-    async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+    async fn on_session_leave(
+        &mut self,
+    ) -> Result<HashMap<String, common::apis::VolumeMount>, FlameError> {
         trace_fn!("HostShim::on_session_leave");
 
         self.instance_client
             .as_mut()
             .ok_or_else(|| FlameError::InvalidState("Host instance is not created".to_string()))?
             .on_session_leave()
-            .await
+            .await?;
+        // The application has quiesced its users before the sources retire.
+        if let Some(manager) = &self.volume_manager {
+            manager.cleanup(&self.executor.id).await?;
+        }
+        self.volume_mounts.clear();
+        Ok(Default::default())
     }
 
     async fn destroy_instance(&mut self) -> Result<(), FlameError> {
@@ -619,6 +706,11 @@ impl Shim for HostShim {
         // the `runsc` sandboxes of `flmbox`. Kept when it fails, to retry.
         if let Some(group) = &self.cgroup {
             group.remove().await?;
+        }
+        // All namespace consumers are gone before source publications are retired.
+        self.volume_mounts.clear();
+        if let Some(manager) = &self.volume_manager {
+            manager.cleanup(&self.executor.id).await?;
         }
         self.cgroup = None;
         self.instance = None;
@@ -646,6 +738,7 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volumes: Default::default(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
@@ -1061,6 +1154,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn volume_entry_requires_consumer_tracking_before_publication() {
+        let app = ApplicationContext {
+            name: "test-app".into(),
+            shim: ShimType::Host,
+            image: None,
+            command: None,
+            arguments: Vec::new(),
+            working_directory: None,
+            environments: HashMap::new(),
+            url: None,
+            installer: None,
+        };
+        let context = SessionContext {
+            resolved_volumes: Default::default(),
+            volume_sources: Default::default(),
+            volumes: HashMap::from([(
+                "workspace".into(),
+                common::apis::VolumeMount {
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                },
+            )]),
+            session_id: "session".into(),
+            application: app.clone(),
+            common_data: None,
+            tokens: Default::default(),
+            batch_size: 1,
+        };
+        let mut shim = HostShim {
+            executor: test_executor(),
+            app,
+            instance: None,
+            instance_client: None,
+            work_dir: None,
+            cgroup: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
+        };
+        let error = shim.on_session_enter(&context).await.unwrap_err();
+        assert!(error.to_string().contains("require an executor cgroup"));
+        assert!(shim.volume_manager.is_none());
+        assert!(shim.volume_mounts.is_empty());
+    }
+
+    #[tokio::test]
     async fn create_instance_installs_before_runtime_creation() {
         let app = ApplicationContext {
             name: "test-app".to_string(),
@@ -1080,6 +1218,8 @@ mod tests {
             instance_client: None,
             work_dir: None,
             cgroup: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
         };
 
         let error = shim
@@ -1091,5 +1231,42 @@ mod tests {
         assert!(shim.instance.is_none());
         assert!(shim.instance_client.is_none());
         assert!(shim.work_dir.is_none());
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn non_linux_volume_endpoints_do_not_prevent_volume_free_service_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut executor = test_executor();
+        let mut context = common::ctx::FlameClusterContext::default();
+        context
+            .cluster
+            .executors
+            .volumes
+            .insert("nfs".into(), "unix:///unused/node.sock".into());
+        executor.context = Some(context);
+        let app = ApplicationContext {
+            name: "test-app".into(),
+            shim: ShimType::Host,
+            image: None,
+            command: Some("sh".into()),
+            arguments: vec!["-c".into(), "printf compatible".into()],
+            working_directory: None,
+            environments: HashMap::new(),
+            url: None,
+            installer: None,
+        };
+        let work_dir = ExecutorWorkDir {
+            top_dir: temp.path().to_path_buf(),
+            app_dir: temp.path().join("app"),
+            socket: temp.path().join("instance.sock"),
+            auto_dir: false,
+        };
+        let mut instance =
+            HostShim::launch_instance(&app, &executor, &work_dir, &HashMap::new(), None).unwrap();
+        assert!(instance.child.wait().await.unwrap().success());
+        assert_eq!(
+            fs::read_to_string(temp.path().join("executor-1.out")).unwrap(),
+            "compatible"
+        );
     }
 }

@@ -128,6 +128,10 @@ pub struct VolumeInfo {
     pub id: String,
     pub name: String,
     pub state: VolumeState,
+    pub backend_ready: bool,
+    pub driver: String,
+    pub driver_name: Option<String>,
+    pub read_only: bool,
 }
 
 impl From<&Volume> for VolumeInfo {
@@ -136,6 +140,18 @@ impl From<&Volume> for VolumeInfo {
             id: volume.id.clone(),
             name: volume.name().to_string(),
             state: volume.state,
+            backend_ready: volume.validate().is_ok()
+                && volume
+                    .driver_name
+                    .as_ref()
+                    .is_some_and(|name| !name.is_empty())
+                && volume
+                    .volume_handle
+                    .as_ref()
+                    .is_some_and(|handle| !handle.is_empty()),
+            read_only: volume.attributes.read_only,
+            driver: volume.attributes.driver.clone(),
+            driver_name: volume.driver_name.clone(),
         }
     }
 }
@@ -193,6 +209,8 @@ pub struct ExecutorInfo {
     pub application: String,
     pub task_id: Option<TaskID>,
     pub ssn_id: Option<SessionID>,
+    /// Runtime mount ownership retained across CRI session bindings.
+    pub volumes: HashMap<String, VolumeMount>,
 
     pub creation_time: DateTime<Utc>,
     /// Last in-memory lifecycle update, used to age Idle retained instances.
@@ -282,6 +300,7 @@ impl From<&Executor> for ExecutorInfo {
             application: exec.application.clone(),
             task_id: exec.task_id,
             ssn_id: exec.ssn_id.clone(),
+            volumes: exec.volumes.clone(),
             creation_time: exec.creation_time,
             latest_updated_timestamp: exec.latest_updated_timestamp,
             state: exec.state,
@@ -763,6 +782,7 @@ impl SnapShot {
             shim: exec.shim,
             application: exec.application.clone(),
             ssn_id: exec.ssn_id.clone(),
+            volumes: exec.volumes.clone(),
             creation_time: exec.creation_time,
             latest_updated_timestamp: Utc::now(),
             state,

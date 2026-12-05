@@ -51,7 +51,10 @@ async fn test_full_bind_unbind_lifecycle() {
         storage: storage.clone(),
         executor: exe_ptr.clone(),
     };
-    unbinding_state.unbind_executor_completed().await.unwrap();
+    unbinding_state
+        .unbind_executor_completed(Default::default())
+        .await
+        .unwrap();
     assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Idle);
 }
 
