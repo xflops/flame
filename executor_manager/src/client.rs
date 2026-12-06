@@ -28,8 +28,7 @@ use ::rpc::flame::v1::{
 
 use crate::executor::Executor;
 use common::apis::{
-    Application, FlameResult, Node, ResourceRequirement, Session, SessionContext, Shim,
-    TaskContext, TaskResult,
+    Application, FlameResult, Node, ResourceRequirement, Session, Shim, TaskContext, TaskResult,
 };
 use common::ctx::FlameClusterContext;
 use common::net::host_for_uri;
@@ -203,25 +202,16 @@ impl BackendClient {
     pub async fn bind_executor(
         &mut self,
         exe: &Executor,
-    ) -> Result<Option<SessionContext>, FlameError> {
+    ) -> Result<rpc::BindExecutorResponse, FlameError> {
         let req = BindExecutorRequest {
             executor_id: exe.id.clone(),
         };
-
-        let resp = self
+        Ok(self
             .client
             .bind_executor(req)
             .await
-            .map_err(FlameError::from)?;
-
-        let resp = resp.into_inner();
-        let ssn = resp.clone().session;
-        let app = resp.clone().application;
-
-        match (app, ssn) {
-            (Some(app), Some(ssn)) => Ok(Some(SessionContext::try_from((app, ssn))?)),
-            _ => Ok(None),
-        }
+            .map_err(FlameError::from)?
+            .into_inner())
     }
 
     pub async fn bind_executor_completed(

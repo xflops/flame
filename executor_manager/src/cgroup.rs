@@ -161,11 +161,22 @@ impl CgroupRoot {
         Ok(group)
     }
 
+    /// Kills and removes one executor's group, propagating cleanup failures.
+    /// An already absent group is successfully cleaned up.
+    pub async fn remove(&self, id: &str) -> Result<(), FlameError> {
+        validate_id(id)?;
+        Cgroup {
+            path: self.base().join(id),
+        }
+        .remove()
+        .await
+    }
+
     /// Kills and removes the groups of executors that are not in `live`, such
     /// as the ones a crashed executor manager left. Returns the ids removed.
     /// A group that cannot be removed is logged and skipped.
-    pub async fn cleanup_stale(&self, live: &HashSet<String>) -> Result<Vec<String>, FlameError> {
-        self.cleanup_stale_with(
+    pub async fn cleanup(&self, live: &HashSet<String>) -> Result<Vec<String>, FlameError> {
+        self.cleanup_with(
             live,
             &Ops {
                 kill: &sigkill,
@@ -176,7 +187,7 @@ impl CgroupRoot {
         .await
     }
 
-    async fn cleanup_stale_with(
+    async fn cleanup_with(
         &self,
         live: &HashSet<String>,
         ops: &Ops<'_>,
@@ -303,7 +314,11 @@ impl Cgroup {
     }
 
     async fn remove_with(&self, ops: &Ops<'_>, timeout: Duration) -> Result<(), FlameError> {
-        if !self.path.exists() {
+        if !self
+            .path
+            .try_exists()
+            .map_err(|e| internal(format!("inspect cgroup {}: {e}", self.path.display())))?
+        {
             return Ok(());
         }
         let deadline = Instant::now() + timeout;

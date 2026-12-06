@@ -113,9 +113,13 @@ impl From<&rpc::Executor> for Executor {
             application: spec.application.clone(),
             signal: None,
             task_id: None,
-            ssn_id: None,
+            ssn_id: status.session_id.clone(),
             attributes: HashSet::new(),
-            volumes: Default::default(),
+            volumes: status
+                .volumes
+                .into_iter()
+                .map(|(name, mount)| (name, mount.into()))
+                .collect(),
             creation_time: Utc::now(),
             latest_updated_timestamp: Utc::now(),
             state,
@@ -146,6 +150,11 @@ impl From<&Executor> for rpc::Executor {
         let status = Some(rpc::ExecutorStatus {
             state: rpc::ExecutorState::from(e.state).into(),
             session_id: e.ssn_id.clone(),
+            volumes: e
+                .volumes
+                .iter()
+                .map(|(name, mount)| (name.clone(), mount.clone().into()))
+                .collect(),
         });
 
         rpc::Executor {

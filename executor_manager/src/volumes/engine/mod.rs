@@ -10,10 +10,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-//! CSI Node clients and capability discovery. Publication ownership and
+//! CSI Node clients for runtime publication. Publication ownership and
 //! filesystem recovery belong to the caller.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -29,7 +28,6 @@ pub fn connect(endpoint: &str) -> Result<Arc<dyn Node>, FlameError> {
 
 #[async_trait]
 pub trait Node: Send + Sync {
-    async fn identity(&self) -> Result<String, FlameError>;
     async fn publish(
         &self,
         volume: &Volume,
@@ -37,28 +35,4 @@ pub trait Node: Send + Sync {
         read_only: bool,
     ) -> Result<(), FlameError>;
     async fn unpublish(&self, volume: &Volume, target: &Path) -> Result<(), FlameError>;
-}
-
-/// Discover only drivers whose Node identity and shared-filesystem capabilities
-/// are usable by this Linux worker. One unavailable plugin must not prevent
-/// volume-free workloads or other aliases from registering. Failed aliases are
-/// omitted and can be retried on a later node refresh.
-pub async fn discover(endpoints: &HashMap<String, String>) -> HashMap<String, String> {
-    if !cfg!(target_os = "linux") {
-        return HashMap::new();
-    }
-    let discovered = futures_util::future::join_all(endpoints.iter().map(|(alias, endpoint)| async move {
-        let result = match connect(endpoint) {
-            Ok(node) => node.identity().await,
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(identity) => Some((alias.clone(), identity)),
-            Err(error) => {
-                tracing::warn!(driver = %alias, %error, "CSI Node unavailable for volume placement");
-                None
-            }
-        }
-    })).await;
-    discovered.into_iter().flatten().collect()
 }

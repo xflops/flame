@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use flame_rs::apis::FlameError;
 
-use crate::api::{CommandRequest, CommandResult};
+use crate::api::{CommandRequest, CommandResult, SandboxConfig};
 
 use crate::config::FlameSandbox;
 use crate::images::{parse_reference, ImageInfo, ImageRoot, Images, PullPolicy};
@@ -99,11 +99,13 @@ impl Sandbox {
     /// Pulls the image, then creates and starts sandbox `id` on it. An existing
     /// sandbox is replaced only after cleanup succeeds. Failed rollback keeps
     /// its metadata available for a later cleanup attempt.
-    pub async fn create(&self, id: &str, reference: &str) -> Result<(), FlameError> {
+    pub async fn create(&self, id: &str, config: &SandboxConfig) -> Result<(), FlameError> {
+        let reference = config.image.as_deref().unwrap_or(DEFAULT_IMAGE);
         validate_id(id)?;
+        crate::runtime::validate_mounts(&config.mounts)?;
         parse_reference(reference)?;
         self.kill(id).await?;
-        match self.start(id, reference).await {
+        match self.start(id, config).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 if let Err(cleanup) = self.kill(id).await {
@@ -114,7 +116,8 @@ impl Sandbox {
         }
     }
 
-    async fn start(&self, id: &str, reference: &str) -> Result<(), FlameError> {
+    async fn start(&self, id: &str, config: &SandboxConfig) -> Result<(), FlameError> {
+        let reference = config.image.as_deref().unwrap_or(DEFAULT_IMAGE);
         let image = self
             .images
             .pull_image(reference, PullPolicy::IfNotPresent)
@@ -128,6 +131,7 @@ impl Sandbox {
             id,
             dir: &dir,
             image: &image,
+            mounts: &config.mounts,
         };
         self.runtime.start(&spec).await
     }

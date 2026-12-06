@@ -14,7 +14,6 @@ limitations under the License.
 mod cri_shim;
 mod grpc_shim;
 mod host_shim;
-#[cfg(feature = "wasm")]
 mod wasm_shim;
 
 use std::env;
@@ -223,38 +222,32 @@ impl Drop for ExecutorWorkDir {
     }
 }
 
-/// Create the shim of the executor.
-///
-/// A normal application-scoped shim requires `Some(app)`. `None` requests a
-/// cleanup-only shim for a runtime that can outlive executor-manager; currently
-/// only CRI needs one because containerd retains its workload across restarts.
-pub fn new_ptr(
-    executor: &Executor,
-    app: Option<&ApplicationContext>,
-) -> Result<ShimPtr, FlameError> {
-    // The executor's own shim: the executor manager sets it from the application's, among the
-    // shims it is configured to run.
-    let shim_type = executor.shim;
-
+/// Create the application-scoped shim of the executor.
+pub fn new_ptr(executor: &Executor, app: &ApplicationContext) -> Result<ShimPtr, FlameError> {
     tracing::info!(
         "Creating shim for executor <{}> with type: {:?}",
         executor.id,
-        shim_type
+        executor.shim
     );
 
-    match (shim_type, app) {
+    match executor.shim {
         #[cfg(feature = "wasm")]
-        (ShimType::Wasm, Some(app)) => Ok(WasmShim::new_ptr(executor, app)),
+        ShimType::Wasm => Ok(WasmShim::new_ptr(executor, app)),
         #[cfg(not(feature = "wasm"))]
-        (ShimType::Wasm, Some(_)) => Err(FlameError::InvalidConfig(
+        ShimType::Wasm => Err(FlameError::InvalidConfig(
             "WASM shim is not enabled. Rebuild with --features wasm".to_string(),
         )),
-        (ShimType::Host, Some(app)) => Ok(HostShim::new_ptr(executor, app)),
-        (ShimType::Cri, app) => Ok(CriShim::new_ptr(executor, app)),
-        (ShimType::Host | ShimType::Wasm, None) => Err(FlameError::InvalidConfig(format!(
-            "{:?} shim requires an application context",
-            shim_type
-        ))),
+        ShimType::Host => Ok(HostShim::new_ptr(executor, app)),
+        ShimType::Cri => Ok(CriShim::new_ptr(executor, app)),
+    }
+}
+
+/// Stop a persisted runtime using only its durable identity.
+pub async fn destroy_instance(executor_id: &str, shim: ShimType) -> Result<(), FlameError> {
+    match shim {
+        ShimType::Host => host_shim::destroy_instance(executor_id).await,
+        ShimType::Cri => cri_shim::destroy_instance(executor_id).await,
+        ShimType::Wasm => wasm_shim::destroy_instance(executor_id).await,
     }
 }
 

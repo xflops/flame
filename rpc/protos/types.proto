@@ -43,6 +43,8 @@ message SessionStatus {
 message VolumeMount {
   string mount_path = 1;
   bool read_only = 2;
+  // Published source visible to the runtime; assigned by the worker.
+  optional string source = 3;
 }
 
 message SessionSpec {
@@ -188,6 +190,8 @@ enum ExecutorState {
 message ExecutorStatus {
   ExecutorState state = 1;
   optional string session_id = 2;
+  // Retained until the worker confirms destination and Node cleanup.
+  map<string, VolumeMount> volumes = 3;
 }
 
 message Executor {
@@ -237,8 +241,8 @@ message NodeInfo {
   string os_image = 4;
   repeated NodeNetworkInterface network_interfaces = 5;
   repeated NodePciDevice pci_devices = 6;
-  // Locally negotiated shared CSI Node aliases and immutable plugin names.
-  map<string, string> volume_drivers = 7;
+  // Configured worker CSI driver aliases; availability is the site admin's responsibility.
+  repeated string volume_drivers = 7;
 }
 
 // Network inventory visible to the node's executor manager.

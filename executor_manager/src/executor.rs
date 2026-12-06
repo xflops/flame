@@ -19,6 +19,7 @@ use crate::appmgr::ApplicationManager;
 use crate::client::BackendClient;
 use crate::devices::{DeviceAssignments, DeviceManagers};
 use crate::shims::ShimPtr;
+use crate::volumes::{Publication, VolumeManager};
 use ::rpc::flame::v1::{self as rpc, ExecutorSpec, ExecutorStatus, Metadata};
 
 use crate::states;
@@ -52,6 +53,9 @@ pub struct Executor {
     /// the executor binds to a session.
     pub shim_instance: Option<ShimPtr>,
 
+    /// Published node sources belong to this executor and survive session unbinds.
+    pub(crate) volume_mounts: Vec<Publication>,
+    pub(crate) volume_manager: Option<Arc<VolumeManager>>,
     pub state: ExecutorState,
 }
 
@@ -97,6 +101,8 @@ impl TryFrom<&rpc::Executor> for Executor {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state,
         })
     }
@@ -125,6 +131,15 @@ impl From<&Executor> for rpc::Executor {
         let status = Some(ExecutorStatus {
             state: rpc::ExecutorState::from(e.state).into(),
             session_id: e.session.clone().map(|s| s.session_id),
+            volumes: e
+                .volume_mounts
+                .iter()
+                .map(|publication| {
+                    let mut mount = publication.mount.clone();
+                    mount.source = None;
+                    (publication.volume.name().to_string(), mount.into())
+                })
+                .collect(),
         });
 
         rpc::Executor {
@@ -136,11 +151,105 @@ impl From<&Executor> for rpc::Executor {
 }
 
 impl Executor {
+    /// Prepare and publish this binding's sources before creating its runtime.
+    /// Existing publications are reused only for the same mount map and identity.
+    pub async fn publish_volumes(
+        &mut self,
+        volumes: &[common::apis::Volume],
+    ) -> Result<(), FlameError> {
+        let session = self.session.as_ref().ok_or_else(|| {
+            FlameError::InvalidState("volume publication requires a session context".into())
+        })?;
+        if (self.shim_instance.is_some() || !self.volume_mounts.is_empty())
+            && (session.volumes.len() != self.volume_mounts.len()
+                || self.volume_mounts.iter().any(|publication| {
+                    !session
+                        .volumes
+                        .get(publication.volume.name())
+                        .is_some_and(|mount| {
+                            mount.mount_path == publication.mount.mount_path
+                                && mount.read_only == publication.mount.read_only
+                        })
+                        || !volumes.iter().any(|volume| {
+                            volume.name() == publication.volume.name()
+                                && volume.id == publication.volume.id
+                        })
+                }))
+        {
+            return Err(FlameError::InvalidState(
+                "retained executor requires the same volume binding; release required".into(),
+            ));
+        }
+        if self.shim_instance.is_none()
+            && (!session.volumes.is_empty() || self.volume_manager.is_some())
+        {
+            if self.volume_manager.is_none() {
+                let context = self.context.as_ref().ok_or_else(|| {
+                    FlameError::InvalidState("executor is missing cluster context".into())
+                })?;
+                self.volume_manager = Some(Arc::new(
+                    VolumeManager::open(
+                        &crate::volumes::executor_root(self.shim),
+                        &context.cluster.executors.volumes,
+                    )
+                    .await?,
+                ));
+            }
+            let manager = self
+                .volume_manager
+                .as_ref()
+                .expect("prepared volume manager");
+            // The retained manager's journal owns ambiguous publication intent.
+            self.volume_mounts = manager.publish(&self.id, volumes, &session.volumes).await?;
+        }
+        self.session
+            .as_mut()
+            .expect("validated session context")
+            .volumes = self
+            .volume_mounts
+            .iter()
+            .map(|publication| {
+                (
+                    publication.volume.name().to_string(),
+                    publication.mount.clone(),
+                )
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// The runtime and all its users must be destroyed before this is called.
+    pub async fn unpublish_volumes(&mut self) -> Result<(), FlameError> {
+        if self.volume_manager.is_none() {
+            let root = crate::volumes::executor_root(self.shim);
+            if root
+                .join("journals")
+                .join(format!("{}.json", self.id))
+                .exists()
+            {
+                let endpoints = self
+                    .context
+                    .as_ref()
+                    .map(|context| context.cluster.executors.volumes.clone())
+                    .unwrap_or_default();
+                self.volume_manager = Some(Arc::new(VolumeManager::open(&root, &endpoints).await?));
+            }
+        }
+        if let Some(manager) = &self.volume_manager {
+            manager.unpublish(&self.id).await?;
+        }
+        self.volume_mounts.clear();
+        self.volume_manager = None;
+        Ok(())
+    }
+
     pub(crate) fn release(&mut self) -> Result<(), FlameError> {
         self.assignments.clear();
         self.shim_instance = None;
         self.session = None;
         self.task = None;
+        self.volume_mounts.clear();
+        self.volume_manager = None;
         self.state = ExecutorState::Released;
         Ok(())
     }
@@ -158,6 +267,8 @@ impl Executor {
         self.assignments = next.assignments.clone();
         self.session = next.session.clone();
         self.task = next.task.clone();
+        self.volume_mounts = next.volume_mounts.clone();
+        self.volume_manager = next.volume_manager.clone();
     }
 }
 

@@ -43,6 +43,29 @@ impl TryFrom<rpc::VolumeAttributes> for VolumeAttributes {
     }
 }
 
+impl TryFrom<rpc::Volume> for super::Volume {
+    type Error = FlameError;
+
+    fn try_from(volume: rpc::Volume) -> Result<Self, Self::Error> {
+        let attributes = volume
+            .attributes
+            .ok_or_else(|| FlameError::InvalidConfig("volume metadata requires attributes".into()))?
+            .try_into()?;
+        let record = Self {
+            id: volume.id,
+            attributes,
+            state: volume.state.try_into()?,
+            driver_name: volume.driver_name,
+            volume_handle: volume.volume_handle,
+            volume_context: volume.volume_context,
+            capacity_bytes: volume.capacity_bytes,
+            events: volume.events.into_iter().map(Into::into).collect(),
+        };
+        record.validate()?;
+        Ok(record)
+    }
+}
+
 impl TryFrom<i32> for VolumeState {
     type Error = FlameError;
 
@@ -80,7 +103,7 @@ impl From<rpc::NodeInfo> for NodeInfo {
                 .map(Into::into)
                 .collect(),
             pci_devices: info.pci_devices.into_iter().map(Into::into).collect(),
-            volume_drivers: info.volume_drivers,
+            volume_drivers: info.volume_drivers.into_iter().collect(),
         }
     }
 }
@@ -530,6 +553,7 @@ impl TryFrom<Option<rpc::Paging>> for Paging {
 impl From<rpc::VolumeMount> for VolumeMount {
     fn from(mount: rpc::VolumeMount) -> Self {
         Self {
+            source: mount.source,
             mount_path: mount.mount_path,
             read_only: mount.read_only,
         }

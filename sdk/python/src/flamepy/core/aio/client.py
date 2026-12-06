@@ -142,7 +142,7 @@ def _session_from_proto(connection: "Connection", response) -> "Session":
         completion_time=(datetime.fromtimestamp(response.status.completion_time / 1000, tz=timezone.utc) if response.status.HasField("completion_time") else None),
         common_data=_optional_field(response.spec, "common_data"),
         events=_events_from_proto(response.status.events),
-        volumes={name: VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in response.spec.volumes.items()},
+        volumes={name: VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only, source=_optional_field(mount, "source")) for name, mount in response.spec.volumes.items()},
     )
 
 
@@ -187,7 +187,7 @@ def _session_spec(attrs: SessionAttributes) -> SessionSpec:
         application=attrs.application,
         common_data=attrs.common_data,
         tokens=attrs.tokens,
-        volumes={name: VolumeMountProto(mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in _normalize_volume_mounts(attrs.volumes).items()},
+        volumes={name: VolumeMountProto(mount_path=mount.mount_path, read_only=mount.read_only, source=mount.source) for name, mount in _normalize_volume_mounts(attrs.volumes).items()},
         min_instances=attrs.min_instances,
         max_instances=attrs.max_instances,
         batch_size=attrs.batch_size,

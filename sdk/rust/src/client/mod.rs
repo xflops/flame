@@ -150,9 +150,12 @@ pub struct Connection {
     watch_managers: MutexPtr<HashMap<SessionID, Arc<WatchManager>>>,
 }
 
-/// A named volume's destination inside a bound service instance.
+/// A named volume's runtime source and destination inside a bound service instance.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeMount {
+    /// Worker-published source; absent in session requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub mount_path: String,
     #[serde(default)]
     pub read_only: bool,
@@ -161,6 +164,7 @@ pub struct VolumeMount {
 impl From<VolumeMount> for rpc::VolumeMount {
     fn from(mount: VolumeMount) -> Self {
         Self {
+            source: mount.source,
             mount_path: mount.mount_path,
             read_only: mount.read_only,
         }
@@ -170,6 +174,7 @@ impl From<VolumeMount> for rpc::VolumeMount {
 impl From<rpc::VolumeMount> for VolumeMount {
     fn from(mount: rpc::VolumeMount) -> Self {
         Self {
+            source: mount.source,
             mount_path: mount.mount_path,
             read_only: mount.read_only,
         }

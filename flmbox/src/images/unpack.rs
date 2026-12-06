@@ -28,6 +28,8 @@ use std::path::{Component, Path, PathBuf};
 use flame_rs::apis::FlameError;
 use tar::EntryType;
 
+use crate::api::{CURRENT_DIR, PARENT_DIR};
+
 const MAX_SYMLINKS: usize = 40;
 const WHITEOUT_PREFIX: &str = ".wh.";
 const OPAQUE_MARKER: &str = ".wh..opq";
@@ -172,10 +174,10 @@ impl Unpacker {
         let mut links = 0;
 
         while let Some(component) = pending.pop_front() {
-            if component == "." {
+            if component == CURRENT_DIR {
                 continue;
             }
-            if component == ".." {
+            if component == PARENT_DIR {
                 if current.pop().is_none() {
                     return Err(unsafe_entry("path escapes the root"));
                 }
@@ -195,7 +197,7 @@ impl Unpacker {
                     for part in target.components().rev() {
                         match part {
                             Component::Normal(c) => pending.push_front(c.to_os_string()),
-                            Component::ParentDir => pending.push_front("..".into()),
+                            Component::ParentDir => pending.push_front(PARENT_DIR.into()),
                             _ => {}
                         }
                     }
@@ -407,7 +409,7 @@ impl Unpacker {
     }
 
     fn apply_whiteout(&mut self, target: &str, parent: &[OsString]) -> Result<(), FlameError> {
-        if target.is_empty() || target == "." || target == ".." {
+        if target.is_empty() || target == CURRENT_DIR || target == PARENT_DIR {
             return Err(unsafe_entry(format!("invalid whiteout '.wh.{target}'")));
         }
         let Some(dir) = self.resolve_dir(parent, false)? else {

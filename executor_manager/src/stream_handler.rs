@@ -154,9 +154,15 @@ impl StreamHandler {
             .map_err(|error| {
                 FlameError::Internal(format!("Node inventory discovery failed: {error}"))
             })?;
-        // CSI negotiation stays outside node locks.
-        info.volume_drivers =
-            crate::volumes::discover(&self.manager.ctx.cluster.executors.volumes).await;
+        info.volume_drivers = self
+            .manager
+            .ctx
+            .cluster
+            .executors
+            .volumes
+            .keys()
+            .cloned()
+            .collect();
         let node = {
             let mut node = lock_ptr!(self.node)?;
             node.info = info;
@@ -235,7 +241,7 @@ impl StreamHandler {
                     continue;
                 }
             };
-            info.volume_drivers = crate::volumes::discover(endpoints).await;
+            info.volume_drivers = endpoints.keys().cloned().collect();
             // Refresh and collect current node status
             let (node_name, status) = match lock_ptr!(self.node) {
                 Ok(mut node) => {

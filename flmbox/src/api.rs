@@ -11,12 +11,28 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-//! JSON types exchanged between the SDK and the `flmbox` service.
+//! Shared sandbox constants and JSON types exchanged with the `flmbox` service.
 
 use std::collections::BTreeMap;
 
 use flame_rs::FlameMessage;
 use serde_derive::{Deserialize, Serialize};
+
+pub const ROOT_DIR: &str = "/";
+pub const CURRENT_DIR: &str = ".";
+pub const PARENT_DIR: &str = "..";
+pub const PATH_SEPARATOR: char = '/';
+
+pub const PROC_DIR: &str = "/proc";
+pub const SYS_DIR: &str = "/sys";
+pub const DEV_DIR: &str = "/dev";
+pub const SHM_DIR: &str = "/dev/shm";
+pub const RUN_DIR: &str = "/run";
+pub const HOSTS_PATH: &str = "/etc/hosts";
+pub const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
+
+pub const MOUNT_READ_ONLY: &str = "ro";
+pub const MOUNT_READ_WRITE: &str = "rw";
 
 /// A task request: a script run inside the sandbox.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, FlameMessage)]
@@ -57,6 +73,9 @@ pub struct SandboxConfig {
     /// Image reference; the service default applies when absent.
     #[serde(default)]
     pub image: Option<String>,
+    /// Validated sources supplied by the worker's session context.
+    #[serde(skip)]
+    pub mounts: Vec<crate::runtime::SandboxMount>,
 }
 
 #[cfg(test)]

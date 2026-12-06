@@ -39,7 +39,7 @@ impl From<NodeInfo> for rpc::NodeInfo {
                 .map(Into::into)
                 .collect(),
             pci_devices: info.pci_devices.into_iter().map(Into::into).collect(),
-            volume_drivers: info.volume_drivers,
+            volume_drivers: info.volume_drivers.into_iter().collect(),
         }
     }
 }
@@ -514,6 +514,7 @@ impl From<Paging> for rpc::Paging {
 impl From<VolumeMount> for rpc::VolumeMount {
     fn from(mount: VolumeMount) -> Self {
         Self {
+            source: mount.source,
             mount_path: mount.mount_path,
             read_only: mount.read_only,
         }

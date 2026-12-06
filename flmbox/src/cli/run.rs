@@ -16,6 +16,7 @@ limitations under the License.
 use flame_rs::apis::FlameError;
 use sha2::{Digest, Sha256};
 
+use crate::api::SandboxConfig;
 use crate::sandbox::{Sandbox, DEFAULT_IMAGE};
 
 #[derive(clap::Args)]
@@ -31,7 +32,11 @@ pub struct Args {
 /// Creates and starts the sandbox and prints its id.
 pub async fn run(sandbox: &Sandbox, args: Args) -> Result<(), FlameError> {
     let id = args.name.unwrap_or_else(generated_id);
-    sandbox.create(&id, &args.image).await?;
+    let config = SandboxConfig {
+        image: Some(args.image),
+        ..Default::default()
+    };
+    sandbox.create(&id, &config).await?;
     println!("{id}");
     Ok(())
 }

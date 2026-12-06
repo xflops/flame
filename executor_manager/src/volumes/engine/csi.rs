@@ -217,12 +217,6 @@ impl CsiNode {
 
 #[async_trait]
 impl Node for CsiNode {
-    async fn identity(&self) -> Result<String, FlameError> {
-        tokio::time::timeout(TIMEOUT, self.negotiate(true))
-            .await
-            .map_err(network)?
-    }
-
     async fn publish(
         &self,
         volume: &Volume,

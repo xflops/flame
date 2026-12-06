@@ -12,6 +12,7 @@ rpc = { path = "../rpc" }
 common = { path = "../common" }
 stdng = { path = "../stdng" }
 cri-rs = { path = "../cri" }
+strum = { workspace = true }
 
 tokio = { workspace = true }
 tonic = { workspace = true }

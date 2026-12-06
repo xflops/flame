@@ -155,19 +155,41 @@ impl ExecutorManager {
 }
 
 pub async fn run(ctx: &FlameClusterContext) -> Result<(), FlameError> {
-    // A previous run may have left resource groups (and their processes); this
-    // manager has no executors yet, so every group under `flame/` is stale.
     #[cfg(target_os = "linux")]
-    if let Err(e) = crate::cgroup::CgroupRoot::system()
-        .cleanup_stale(&std::collections::HashSet::new())
-        .await
-    {
-        tracing::warn!("failed to clean up stale executor cgroups: {e}");
-    }
-
+    recover(ctx).await?;
     let mut manager = ExecutorManager::new(ctx).await?;
     manager.run().await?;
 
+    Ok(())
+}
+
+/// Finish stale journal cleanup before opening the worker's backend connection
+/// or advertising capacity. Runtime teardown stays behind the shim interface.
+#[cfg(any(test, target_os = "linux"))]
+async fn recover(ctx: &FlameClusterContext) -> Result<(), FlameError> {
+    use common::apis::Shim;
+    use std::collections::HashSet;
+    use strum::IntoEnumIterator;
+
+    for shim in Shim::iter() {
+        let root = crate::volumes::executor_root(shim);
+        if !root.try_exists()? {
+            continue;
+        }
+        let volumes =
+            crate::volumes::VolumeManager::prepare(&root, &ctx.cluster.executors.volumes).await?;
+        volumes
+            .cleanup(|id| async move { shims::destroy_instance(&id, shim).await })
+            .await?;
+    }
+    // Volume-free services have no publication journals. Their stale groups
+    // can still be retired best effort after the strict journal cleanup.
+    if let Err(error) = crate::cgroup::CgroupRoot::system()
+        .cleanup(&HashSet::new())
+        .await
+    {
+        tracing::warn!(%error, "Failed to clean up stale executor cgroups");
+    }
     Ok(())
 }
 

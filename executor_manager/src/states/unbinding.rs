@@ -40,7 +40,7 @@ impl State for UnbindingState {
         }
 
         self.client.unbind_executor(&self.executor.clone()).await?;
-        self.leave_session().await;
+        self.leave_session().await?;
 
         self.client
             .unbind_executor_completed(&self.executor.clone())
@@ -53,22 +53,16 @@ impl State for UnbindingState {
 }
 
 impl UnbindingState {
-    async fn leave_session(&self) {
+    async fn leave_session(&self) -> Result<(), FlameError> {
         if let Some(shim_ptr) = self.executor.shim_instance.clone() {
-            let mut shim = await_ptr!(shim_ptr);
-            if let Err(error) = shim.on_session_leave().await {
-                tracing::warn!(
-                    "Executor <{}> session leave failed; completing unbind and retaining the application service: {}",
-                    self.executor.id,
-                    error
-                );
-            }
+            await_ptr!(shim_ptr).on_session_leave().await?;
         } else {
             tracing::debug!(
                 "Executor <{}> has no shim instance during unbinding; skip on_session_leave",
                 self.executor.id
             );
         }
+        Ok(())
     }
 
     fn unbind_completed(&mut self) {

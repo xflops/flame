@@ -36,11 +36,7 @@ impl States for IdleState {
     async fn bind_session(&self, ssn_ptr: SessionPtr) -> Result<(), FlameError> {
         trace_fn!("IdleState::bind_session");
 
-        let ssn_id = {
-            let ssn = lock_ptr!(ssn_ptr)?;
-            ssn.id.clone()
-        };
-
+        let ssn_id = { lock_ptr!(ssn_ptr)?.id.clone() };
         let mut e = lock_ptr!(self.executor)?;
         e.ssn_id = Some(ssn_id);
         e.set_state(ExecutorState::Binding);
@@ -70,15 +66,21 @@ impl States for IdleState {
     }
 
     async fn unbind_executor(&self) -> Result<(), FlameError> {
-        trace_fn!("IdleState::unbind_executor");
-
-        Err(FlameError::InvalidState("Executor is idle".to_string()))
+        let executor = lock_ptr!(self.executor)?;
+        stdng::ensure!(
+            executor.ssn_id.is_none() && executor.task_id.is_none(),
+            FlameError::InvalidState("idle executor still has binding cleanup".into())
+        )?;
+        Ok(())
     }
 
     async fn unbind_executor_completed(&self) -> Result<(), FlameError> {
-        trace_fn!("IdleState::unbind_executor_completed");
-
-        Err(FlameError::InvalidState("Executor is idle".to_string()))
+        let executor = lock_ptr!(self.executor)?;
+        stdng::ensure!(
+            executor.ssn_id.is_none() && executor.task_id.is_none(),
+            FlameError::InvalidState("idle executor still has binding cleanup".into())
+        )?;
+        Ok(())
     }
 
     async fn launch_task(

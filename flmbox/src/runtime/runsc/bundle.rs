@@ -35,6 +35,10 @@ use oci_spec::runtime::{
     Spec, SpecBuilder, UserBuilder,
 };
 
+use crate::api::{
+    HOSTS_PATH, MOUNT_READ_ONLY, MOUNT_READ_WRITE, PATH_SEPARATOR, PROC_DIR, RESOLV_CONF_PATH,
+    ROOT_DIR, RUN_DIR, SHM_DIR, SYS_DIR,
+};
 use crate::config::FlameNetwork;
 use crate::images::ImageConfig;
 
@@ -76,7 +80,9 @@ pub fn write_bundle(
     image: &ImageConfig,
     id: &str,
     network: FlameNetwork,
+    volumes: &[crate::runtime::SandboxMount],
 ) -> Result<(), FlameError> {
+    crate::runtime::validate_mounts(volumes)?;
     let rootfs = std::path::absolute(rootfs)
         .map_err(|e| internal(format!("rootfs path {}: {e}", rootfs.display())))?;
 
@@ -90,37 +96,50 @@ pub fn write_bundle(
     let cwd = image
         .working_dir
         .as_deref()
-        .filter(|d| d.starts_with('/'))
-        .unwrap_or("/");
+        .filter(|d| d.starts_with(PATH_SEPARATOR))
+        .unwrap_or(ROOT_DIR);
     let mut mounts = vec![
-        mount("/proc", "proc", "proc", &["nosuid", "noexec", "nodev"])?,
+        mount(PROC_DIR, "proc", "proc", &["nosuid", "noexec", "nodev"])?,
         mount(
-            "/sys",
+            SYS_DIR,
             "sysfs",
             "sysfs",
-            &["nosuid", "noexec", "nodev", "ro"],
+            &["nosuid", "noexec", "nodev", MOUNT_READ_ONLY],
         )?,
         mount(
-            "/dev/shm",
+            SHM_DIR,
             "tmpfs",
             "shm",
             &["nosuid", "noexec", "nodev", "mode=1777"],
         )?,
-        mount("/run", "tmpfs", "tmpfs", &["nosuid", "nodev", "mode=755"])?,
-        mount("/etc/hosts", "bind", hosts_path, &["ro", "rbind"])?,
+        mount(RUN_DIR, "tmpfs", "tmpfs", &["nosuid", "nodev", "mode=755"])?,
+        mount(HOSTS_PATH, "bind", hosts_path, &[MOUNT_READ_ONLY, "rbind"])?,
     ];
     if network == FlameNetwork::Host {
         // The sandbox shares the host's network; give it the host's resolver
         // when it has one (a missing file leaves the image's own).
-        if let Ok(resolv) = fs::read("/etc/resolv.conf") {
+        if let Ok(resolv) = fs::read(RESOLV_CONF_PATH) {
             let resolv_path = write_file(dir, "resolv.conf", &resolv)?;
             mounts.push(mount(
-                "/etc/resolv.conf",
+                RESOLV_CONF_PATH,
                 "bind",
                 resolv_path,
-                &["ro", "rbind"],
+                &[MOUNT_READ_ONLY, "rbind"],
             )?);
         }
+    }
+    for volume in volumes {
+        let mode = if volume.read_only {
+            MOUNT_READ_ONLY
+        } else {
+            MOUNT_READ_WRITE
+        };
+        mounts.push(mount(
+            &volume.path,
+            "bind",
+            &volume.source,
+            &["bind", mode, "nosuid", "nodev"],
+        )?);
     }
     let mut namespaces = [
         LinuxNamespaceType::Pid,
