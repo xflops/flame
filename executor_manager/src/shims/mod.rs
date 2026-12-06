@@ -14,7 +14,6 @@ limitations under the License.
 mod cri_shim;
 mod grpc_shim;
 mod host_shim;
-#[cfg(feature = "wasm")]
 mod wasm_shim;
 
 use std::env;
@@ -223,38 +222,32 @@ impl Drop for ExecutorWorkDir {
     }
 }
 
-/// Create the shim of the executor.
-///
-/// A normal application-scoped shim requires `Some(app)`. `None` requests a
-/// cleanup-only shim for a runtime that can outlive executor-manager; currently
-/// only CRI needs one because containerd retains its workload across restarts.
-pub fn new_ptr(
-    executor: &Executor,
-    app: Option<&ApplicationContext>,
-) -> Result<ShimPtr, FlameError> {
-    // The executor's own shim: the executor manager sets it from the application's, among the
-    // shims it is configured to run.
-    let shim_type = executor.shim;
-
+/// Create the application-scoped shim of the executor.
+pub fn new_ptr(executor: &Executor, app: &ApplicationContext) -> Result<ShimPtr, FlameError> {
     tracing::info!(
         "Creating shim for executor <{}> with type: {:?}",
         executor.id,
-        shim_type
+        executor.shim
     );
 
-    match (shim_type, app) {
+    match executor.shim {
         #[cfg(feature = "wasm")]
-        (ShimType::Wasm, Some(app)) => Ok(WasmShim::new_ptr(executor, app)),
+        ShimType::Wasm => Ok(WasmShim::new_ptr(executor, app)),
         #[cfg(not(feature = "wasm"))]
-        (ShimType::Wasm, Some(_)) => Err(FlameError::InvalidConfig(
+        ShimType::Wasm => Err(FlameError::InvalidConfig(
             "WASM shim is not enabled. Rebuild with --features wasm".to_string(),
         )),
-        (ShimType::Host, Some(app)) => Ok(HostShim::new_ptr(executor, app)),
-        (ShimType::Cri, app) => Ok(CriShim::new_ptr(executor, app)),
-        (ShimType::Host | ShimType::Wasm, None) => Err(FlameError::InvalidConfig(format!(
-            "{:?} shim requires an application context",
-            shim_type
-        ))),
+        ShimType::Host => Ok(HostShim::new_ptr(executor, app)),
+        ShimType::Cri => Ok(CriShim::new_ptr(executor, app)),
+    }
+}
+
+/// Stop a persisted runtime using only its durable identity.
+pub async fn destroy_instance(executor_id: &str, shim: ShimType) -> Result<(), FlameError> {
+    match shim {
+        ShimType::Host => host_shim::destroy_instance(executor_id).await,
+        ShimType::Cri => cri_shim::destroy_instance(executor_id).await,
+        ShimType::Wasm => wasm_shim::destroy_instance(executor_id).await,
     }
 }
 
@@ -310,44 +303,33 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
             state: ExecutorState::Idle,
         }
     }
 
     #[test]
     fn the_shim_follows_the_executor_and_not_the_cluster_context() {
-        // A cluster that runs both shims: the executor decides.
-        let mut cri = create_test_executor(ShimType::Cri);
-        cri.context.as_mut().unwrap().cluster.executors.shims = vec![ShimType::Host];
-        assert!(
-            new_ptr(&cri, None).is_ok(),
-            "a CRI executor can be cleaned up"
-        );
-
-        let mut host = create_test_executor(ShimType::Host);
-        host.context.as_mut().unwrap().cluster.executors.shims = vec![ShimType::Cri];
-        assert!(
-            new_ptr(&host, None).is_err(),
-            "a host executor needs an application, whatever the cluster default is"
-        );
-    }
-
-    #[test]
-    fn host_and_wasm_require_application_context() {
-        for shim in [ShimType::Host, ShimType::Wasm] {
-            let error = match new_ptr(&create_test_executor(shim), None) {
-                Ok(_) => panic!("{shim:?} unexpectedly accepted no application context"),
-                Err(error) => error,
-            };
-            assert!(error
-                .to_string()
-                .contains("requires an application context"));
+        let app = create_test_app("test-app", None);
+        for (shim, configured) in [
+            (ShimType::Cri, ShimType::Host),
+            (ShimType::Host, ShimType::Cri),
+        ] {
+            let mut executor = create_test_executor(shim);
+            executor.context.as_mut().unwrap().cluster.executors.shims = vec![configured];
+            assert!(new_ptr(&executor, &app).is_ok());
         }
     }
 
-    #[test]
-    fn cri_accepts_missing_application_for_cleanup() {
-        assert!(new_ptr(&create_test_executor(ShimType::Cri), None).is_ok());
+    #[tokio::test]
+    async fn persisted_teardown_rejects_invalid_identity_without_application_metadata() {
+        for shim in [ShimType::Host, ShimType::Cri] {
+            assert!(matches!(
+                destroy_instance("../foreign", shim).await,
+                Err(FlameError::InvalidConfig(_))
+            ));
+        }
     }
 
     fn create_test_app(name: &str, working_directory: Option<String>) -> ApplicationContext {

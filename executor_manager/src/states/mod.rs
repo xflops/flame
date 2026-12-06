@@ -87,6 +87,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state,
         }
     }

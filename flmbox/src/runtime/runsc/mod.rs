@@ -242,6 +242,7 @@ impl Runtime for Runsc {
             &spec.image.config,
             spec.id,
             self.network,
+            spec.mounts,
         )?;
         self.create(spec.id, &bundle, &spec.dir.join(crate::runtime::LOG_FILE))
             .await?;

@@ -78,6 +78,64 @@ mod create_executor {
     }
 
     #[tokio::test]
+    async fn allocation_reserves_volume_ownership_independent_of_shim() {
+        for shim in [Shim::Host, Shim::Cri] {
+            let storage = storage::new_ptr(&test_context()).await.unwrap();
+            storage
+                .register_application(
+                    "test-app".into(),
+                    ApplicationAttributes {
+                        shim,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let volume = storage
+                .create_volume(&crate::apis::Volume::new(crate::apis::VolumeAttributes {
+                    name: "workspace".into(),
+                    driver: "nfs".into(),
+                    parameters: Default::default(),
+                    capacity_bytes: None,
+                    read_only: false,
+                }))
+                .await
+                .unwrap();
+            let mut attributes = create_session_attr("volume-session");
+            attributes.volumes.insert(
+                "workspace".into(),
+                crate::apis::VolumeMount {
+                    source: None,
+                    mount_path: "/data".into(),
+                    read_only: false,
+                },
+            );
+            let requested = attributes.volumes.clone();
+            storage.create_session(attributes).await.unwrap();
+            storage
+                .register_node(&create_test_node("worker"))
+                .await
+                .unwrap();
+            let executor = storage
+                .create_executor("worker".into(), "volume-session".into())
+                .await
+                .unwrap();
+            assert_eq!(executor.volumes, requested);
+            storage
+                .close_session("volume-session".into())
+                .await
+                .unwrap();
+            assert!(
+                storage
+                    .update_volume_state(&volume, crate::apis::VolumeState::Deleting)
+                    .await
+                    .is_err(),
+                "allocation must retain ownership after its session closes"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn creates_executor_with_unique_id() {
         let ctx = test_context();
         let storage = storage::new_ptr(&ctx).await.unwrap();
@@ -558,6 +616,7 @@ async fn normalized_volume_maps_reach_executor_cache_and_clear_on_update() {
         executor.volumes.insert(
             "WorkSpace".into(),
             crate::apis::VolumeMount {
+                source: None,
                 mount_path: "/CaseSensitive/Workspace".into(),
                 read_only: true,
             },

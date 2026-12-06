@@ -416,9 +416,23 @@ impl Backend for Flame {
             return Ok(Response::new(BindExecutorResponse {
                 application: None,
                 session: None,
+                volumes: Vec::new(),
             }));
         };
 
+        // Return volume records only while this binding owns the reserved mount map.
+        let executor = self.controller.get_executor(executor_id.clone())?;
+        if executor.ssn_id.as_deref() != Some(ssn.id.as_str()) || executor.volumes != ssn.volumes {
+            return Err(FlameError::InvalidState("executor binding changed".into()).into());
+        }
+
+        let volumes = self
+            .controller
+            .session_volumes(&ssn)
+            .await?
+            .iter()
+            .map(rpc::Volume::from)
+            .collect();
         let app = self
             .controller
             .get_application(ssn.application.clone())
@@ -440,6 +454,7 @@ impl Backend for Flame {
         Ok(Response::new(BindExecutorResponse {
             application,
             session,
+            volumes,
         }))
     }
 

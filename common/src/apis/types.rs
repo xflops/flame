@@ -200,7 +200,7 @@ pub enum ApplicationState {
     Disabled = 1,
 }
 
-#[derive(Clone, Debug, Default, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, Copy, PartialEq, Eq, Hash, strum_macros::EnumIter)]
 pub enum Shim {
     #[default]
     Host = 0,
@@ -614,7 +614,8 @@ pub struct NodeInfo {
     pub os_image: String,
     pub network_interfaces: Vec<NodeNetworkInterface>,
     pub pci_devices: Vec<NodePciDevice>,
-    pub volume_drivers: HashMap<String, String>,
+    /// Driver aliases configured by the site administrator; no availability probe.
+    pub volume_drivers: HashSet<String>,
 }
 
 /// An interface and its assigned addresses, as observed by the executor manager.

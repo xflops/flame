@@ -76,13 +76,19 @@ class MainPublicationTest(unittest.TestCase):
         job = self.jobs["storage-lifecycle-e2e"]
         self.assertEqual(dependencies(job), ["build-binaries-amd64"])
         self.assertEqual(job["runs-on"], "ubuntu-26.04")
-        self.assertEqual(job["timeout-minutes"], "15")
+        self.assertEqual(job["timeout-minutes"], "25")
         steps = job["steps"]
         fixture = next(step for step in steps if step.get("run") == "bash ci/storage/e2e.sh setup")
         self.assertNotIn("if", fixture)
         acceptance = next(step for step in steps if "python ci/storage/lifecycle.py" in step.get("run", ""))
         self.assertNotIn("if", acceptance)
         self.assertNotIn("continue-on-error", acceptance)
+        mounts = [step for step in steps if "ci/storage/mounts.py" in step.get("run", "")]
+        self.assertEqual(len(mounts), 2)
+        self.assertEqual(sum("--shim cri" in step["run"] for step in mounts), 1)
+        for step in mounts:
+            self.assertNotIn("if", step)
+            self.assertNotIn("continue-on-error", step)
         for command in ("diagnostics", "cleanup"):
             step = next(step for step in steps if step.get("run") == f"bash ci/storage/e2e.sh {command}")
             self.assertEqual(step["if"], "always()")

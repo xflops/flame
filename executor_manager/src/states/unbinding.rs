@@ -40,7 +40,7 @@ impl State for UnbindingState {
         }
 
         self.client.unbind_executor(&self.executor.clone()).await?;
-        self.leave_session().await;
+        self.leave_session().await?;
 
         self.client
             .unbind_executor_completed(&self.executor.clone())
@@ -53,22 +53,16 @@ impl State for UnbindingState {
 }
 
 impl UnbindingState {
-    async fn leave_session(&self) {
+    async fn leave_session(&self) -> Result<(), FlameError> {
         if let Some(shim_ptr) = self.executor.shim_instance.clone() {
-            let mut shim = await_ptr!(shim_ptr);
-            if let Err(error) = shim.on_session_leave().await {
-                tracing::warn!(
-                    "Executor <{}> session leave failed; completing unbind and retaining the application service: {}",
-                    self.executor.id,
-                    error
-                );
-            }
+            await_ptr!(shim_ptr).on_session_leave().await?;
         } else {
             tracing::debug!(
                 "Executor <{}> has no shim instance during unbinding; skip on_session_leave",
                 self.executor.id
             );
         }
+        Ok(())
     }
 
     fn unbind_completed(&mut self) {
@@ -119,9 +113,7 @@ mod tests {
 
         async fn on_session_leave(&mut self) -> Result<(), FlameError> {
             if self.fail_leave {
-                Err(FlameError::Internal(
-                    "session was never entered".to_string(),
-                ))
+                Err(FlameError::Internal("session cleanup failed".to_string()))
             } else {
                 Ok(())
             }
@@ -167,6 +159,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim.clone()),
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Unbinding,
         };
         let mut state = UnbindingState {
@@ -202,7 +196,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_session_leave_does_not_destroy_application_instance() {
+    async fn failed_session_leave_preserves_instance_for_retry() {
         let shim: ShimPtr = async_ptr(TestShim { fail_leave: true });
         let executor = Executor {
             id: "executor-1".to_string(),
@@ -217,6 +211,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim.clone()),
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Unbinding,
         };
         let state = UnbindingState {
@@ -224,8 +220,37 @@ mod tests {
             executor,
         };
 
-        state.leave_session().await;
+        assert!(state.leave_session().await.is_err());
 
+        assert!(Arc::ptr_eq(
+            state.executor.shim_instance.as_ref().unwrap(),
+            &shim
+        ));
+    }
+    #[tokio::test]
+    async fn session_unbind_retains_executor_publication_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = Arc::new(
+            crate::volumes::VolumeManager::prepare(directory.path(), &Default::default())
+                .await
+                .unwrap(),
+        );
+        let shim: ShimPtr = async_ptr(TestShim { fail_leave: false });
+        let mut executor = crate::devices::test_executor(ResourceRequirement::default());
+        executor.shim_instance = Some(shim.clone());
+        executor.volume_manager = Some(manager.clone());
+        executor.state = ExecutorState::Unbinding;
+        let mut state = UnbindingState {
+            client: BackendClient::default(),
+            executor,
+        };
+        state.leave_session().await.unwrap();
+        state.unbind_completed();
+        assert_eq!(state.executor.state, ExecutorState::Idle);
+        assert!(Arc::ptr_eq(
+            state.executor.volume_manager.as_ref().unwrap(),
+            &manager
+        ));
         assert!(Arc::ptr_eq(
             state.executor.shim_instance.as_ref().unwrap(),
             &shim

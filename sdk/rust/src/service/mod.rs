@@ -534,6 +534,7 @@ mod tests {
             volumes: std::collections::HashMap::from([(
                 "DaTaSets".to_string(),
                 rpc::VolumeMount {
+                    source: Some("/var/flame/published/data".into()),
                     mount_path: "/MixedCaseData".to_string(),
                     read_only: true,
                 },
@@ -542,6 +543,10 @@ mod tests {
         };
         let decoded = SessionContext::try_from(context).unwrap();
         assert_eq!(decoded.session_id, "MixedCaseSession");
+        assert_eq!(
+            decoded.volumes["datasets"].source.as_deref(),
+            Some("/var/flame/published/data")
+        );
         assert_eq!(decoded.volumes["datasets"].mount_path, "/MixedCaseData");
         assert!(decoded.volumes["datasets"].read_only);
         let legacy = SessionContext::new(
@@ -560,6 +565,7 @@ mod tests {
                 (
                     "Workspace".into(),
                     rpc::VolumeMount {
+                        source: None,
                         mount_path: "/one".into(),
                         read_only: true,
                     },
@@ -567,6 +573,7 @@ mod tests {
                 (
                     "workspace".into(),
                     rpc::VolumeMount {
+                        source: None,
                         mount_path: "/two".into(),
                         read_only: false,
                     },

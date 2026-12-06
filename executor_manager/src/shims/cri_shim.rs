@@ -50,7 +50,7 @@ const DEFAULT_LOG_LEVEL: &str = "info";
 
 pub struct CriShim {
     executor: Executor,
-    app: Option<ApplicationContext>,
+    app: ApplicationContext,
     manager: Option<WorkloadManager>,
     handle: Option<WorkloadHandle>,
     instance_client: Option<GrpcShim>,
@@ -58,10 +58,10 @@ pub struct CriShim {
 }
 
 impl CriShim {
-    pub fn new_ptr(executor: &Executor, app: Option<&ApplicationContext>) -> ShimPtr {
+    pub fn new_ptr(executor: &Executor, app: &ApplicationContext) -> ShimPtr {
         async_ptr(Self {
             executor: executor.clone(),
-            app: app.cloned(),
+            app: app.clone(),
             manager: None,
             handle: None,
             instance_client: None,
@@ -70,8 +70,8 @@ impl CriShim {
     }
 
     /// Reconnect a surviving executor service after device assignments have
-    /// been restored. Recovery never deletes a workload or replaces its socket.
-    async fn recover(&mut self) -> Result<bool, FlameError> {
+    /// been restored. Reconnection never deletes a workload or replaces its socket.
+    async fn reconnect(&mut self) -> Result<bool, FlameError> {
         let executor = &self.executor;
         validate_path_component(&executor.id)?;
         let filter = WorkloadFilter::new(executor.id.clone())?;
@@ -79,6 +79,16 @@ impl CriShim {
         let mut handles = manager.list_workload(&filter).await?;
         if handles.is_empty() {
             return Ok(false);
+        }
+        if self
+            .executor
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.volumes.is_empty())
+        {
+            return Err(FlameError::InvalidState(
+                "cannot adopt a retained CRI service with unverified volume mounts; release required".into(),
+            ));
         }
         if handles.len() != 1 {
             return Err(FlameError::InvalidState(format!(
@@ -116,14 +126,12 @@ impl CriShim {
         }
         // A retained container is the executor's existing service. Reconnect
         // before installation or any work-directory/socket mutation.
-        if self.recover().await? {
+        if self.reconnect().await? {
             return Ok(());
         }
         let create_started = Instant::now();
         let executor = &self.executor;
-        let app = self.app.as_ref().ok_or_else(|| {
-            FlameError::InvalidState("cleanup-only CRI shim cannot create an instance".to_string())
-        })?;
+        let app = &self.app;
         validate_inputs(executor, app)?;
         let context = executor.context.as_ref().ok_or_else(|| {
             FlameError::InvalidState("CRI executor is missing cluster context".to_string())
@@ -158,9 +166,12 @@ impl CriShim {
             &socket,
             &log_level,
         );
-        let installation_mounts = container_mounts(&work_dir, &installation)?;
-        let installed_environment = rebase_install_environment(&installation, &installation_mounts);
+        let mut mounts = container_mounts(&work_dir, &installation)?;
+        let installed_environment = rebase_install_environment(&installation, &mounts);
         merge_install_environment(&mut env, &installed_environment);
+        if let Some(session) = &executor.session {
+            append_mounts(&mut mounts, session)?;
+        }
         let cdi = apply_assignments(&executor.assignments, &mut env)?;
         let ca_sources = endpoint_ca_files(context);
         if !ca_sources.is_empty() {
@@ -203,7 +214,7 @@ impl CriShim {
                 args,
                 env,
                 working_directory: app.working_directory.clone().unwrap_or_default(),
-                mounts: installation_mounts,
+                mounts,
                 resources: ResourceLimits {
                     cpu: executor.resreq.cpu,
                     memory: executor.resreq.memory,
@@ -366,7 +377,7 @@ impl Shim for CriShim {
         self.instance_client
             .as_mut()
             .ok_or_else(|| FlameError::InvalidState("CRI instance is not created".to_string()))?
-            .on_session_enter(context)
+            .on_session_enter(&container_session_context(context))
             .await
     }
 
@@ -393,8 +404,7 @@ impl Shim for CriShim {
         validate_path_component(&self.executor.id)?;
         let graceful = async {
             if self.instance_client.is_none() {
-                // A cleanup-only shim can reconnect a surviving service without
-                // restoring its application context or recreating the workload.
+                // Reconnect a surviving service without recreating its workload.
                 let socket = Path::new(WORK_ROOT)
                     .join(&self.executor.id)
                     .join(INSTANCE_SOCKET);
@@ -418,44 +428,78 @@ impl Shim for CriShim {
             if let (Some(manager), Some(handle)) = (self.manager.as_mut(), self.handle.as_ref()) {
                 manager.delete(handle).await
             } else {
-                self.destroy_persisted_instance().await
+                destroy_instance(&self.executor.id).await
             };
-        if result.is_ok() {
-            self.handle = None;
-            self.manager = None;
-            self.instance_client = None;
-            let work_dir = self
-                .work_dir
-                .take()
-                .unwrap_or_else(|| Path::new(WORK_ROOT).join(&self.executor.id));
-            cleanup_directory(&work_dir);
-        }
-        result
+        result?;
+        self.handle = None;
+        self.manager = None;
+        self.instance_client = None;
+        let work_dir = self
+            .work_dir
+            .take()
+            .unwrap_or_else(|| Path::new(WORK_ROOT).join(&self.executor.id));
+        cleanup_directory(&work_dir);
+        Ok(())
     }
 }
 
-impl CriShim {
-    async fn destroy_persisted_instance(&mut self) -> Result<(), FlameError> {
-        validate_path_component(&self.executor.id)?;
-        let filter = WorkloadFilter::new(self.executor.id.clone())?;
-        let mut manager = WorkloadManager::connect().await?;
-        let handles = manager.list_workload(&filter).await?;
-        let mut errors = Vec::new();
-        for handle in handles {
-            if let Err(error) = manager.delete(&handle).await {
-                errors.push(error.to_string());
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(FlameError::Internal(format!(
-                "failed to destroy persisted CRI executor <{}>: {}",
-                self.executor.id,
-                errors.join("; ")
-            )))
+pub(super) async fn destroy_instance(executor_id: &str) -> Result<(), FlameError> {
+    validate_path_component(executor_id)?;
+    let filter = WorkloadFilter::new(executor_id.to_string())?;
+    let mut manager = WorkloadManager::connect().await?;
+    let handles = manager.list_workload(&filter).await?;
+    let mut errors = Vec::new();
+    for handle in handles {
+        if let Err(error) = manager.delete(&handle).await {
+            errors.push(error.to_string());
         }
     }
+    if errors.is_empty() {
+        cleanup_directory(&Path::new(WORK_ROOT).join(executor_id));
+        Ok(())
+    } else {
+        Err(FlameError::Internal(format!(
+            "failed to destroy persisted CRI executor <{}>: {}",
+            executor_id,
+            errors.join("; ")
+        )))
+    }
+}
+
+fn append_mounts(mounts: &mut Vec<Mount>, session: &SessionContext) -> Result<(), FlameError> {
+    let mut names: Vec<_> = session.volumes.keys().collect();
+    names.sort();
+    for name in names {
+        let requested = &session.volumes[name];
+        let source = requested.source.as_ref().ok_or_else(|| {
+            FlameError::InvalidState(format!("CRI volume <{name}> has no published source"))
+        })?;
+        let destination = Path::new(&requested.mount_path);
+        if mounts.iter().any(|mount| {
+            let existing = Path::new(&mount.container_path);
+            destination.starts_with(existing) || existing.starts_with(destination)
+        }) {
+            return Err(FlameError::InvalidConfig(
+                "session volume overlaps a CRI runtime or installation mount".into(),
+            ));
+        }
+        mounts.push(Mount {
+            host_path: source.clone(),
+            container_path: requested.mount_path.clone(),
+            readonly: requested.read_only,
+        });
+    }
+    Ok(())
+}
+
+/// An application in the container can reach the destinations installed by CRI,
+/// while the worker-local publication targets are outside its filesystem view.
+fn container_session_context(session: &SessionContext) -> SessionContext {
+    let mut context = session.clone();
+    for mount in context.volumes.values_mut() {
+        mount.source = Some(mount.mount_path.clone());
+    }
+    context
 }
 
 fn with_cleanup(primary: FlameError, cleanup: Option<FlameError>) -> FlameError {
@@ -824,6 +868,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
@@ -1040,16 +1086,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_creation_validates_recovery_identity_without_application_context() {
-        let mut executor = test_executor();
-        executor.id = "../executor".into();
-        let shim = CriShim::new_ptr(&executor, None);
-        let error = await_ptr!(shim)
-            .create_instance(Arc::new(ApplicationManager::new().unwrap()))
-            .await
-            .unwrap_err();
-
+    async fn persisted_teardown_validates_executor_identity_before_connecting() {
+        let error = destroy_instance("../executor").await.unwrap_err();
         assert!(error.to_string().contains("invalid executor ID"));
+    }
+
+    fn volume_session(destination: &str, read_only: bool) -> SessionContext {
+        SessionContext {
+            volumes: HashMap::from([(
+                "workspace".into(),
+                common::apis::VolumeMount {
+                    source: Some("/var/flame/volumes/cri/targets/executor-1/workspace".into()),
+                    mount_path: destination.into(),
+                    read_only,
+                },
+            )]),
+            session_id: "session".into(),
+            application: test_app(),
+            common_data: None,
+            tokens: Default::default(),
+            batch_size: 1,
+        }
+    }
+
+    #[test]
+    fn cri_creation_mounts_published_sources_with_requested_access() {
+        for read_only in [false, true] {
+            let session = volume_session("/mnt/workspace", read_only);
+            let mut mounts = Vec::new();
+            append_mounts(&mut mounts, &session).unwrap();
+            assert_eq!(
+                mounts,
+                vec![Mount {
+                    host_path: session.volumes["workspace"].source.clone().unwrap(),
+                    container_path: "/mnt/workspace".into(),
+                    readonly: read_only,
+                }]
+            );
+            let container = container_session_context(&session);
+            assert_eq!(
+                container.volumes["workspace"].source.as_deref(),
+                Some("/mnt/workspace")
+            );
+            assert_ne!(
+                container.volumes["workspace"].source,
+                session.volumes["workspace"].source
+            );
+        }
+    }
+
+    #[test]
+    fn cri_creation_rejects_missing_published_sources() {
+        let mut session = volume_session("/workspace", false);
+        session.volumes.get_mut("workspace").unwrap().source = None;
+        let mut mounts = Vec::new();
+        assert!(append_mounts(&mut mounts, &session).is_err());
+        assert!(mounts.is_empty());
+    }
+
+    #[test]
+    fn cri_creation_rejects_volume_overlap_with_runtime_mounts() {
+        for destination in ["/runtime", "/runtime/socket", "/runtime/socket/data"] {
+            let original = vec![Mount {
+                host_path: "/executor".into(),
+                container_path: "/runtime/socket".into(),
+                readonly: false,
+            }];
+            let mut mounts = original.clone();
+            assert!(append_mounts(&mut mounts, &volume_session(destination, false)).is_err());
+            assert_eq!(mounts, original);
+        }
     }
 
     #[test]

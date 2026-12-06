@@ -40,6 +40,11 @@ use common::{
     FLAME_INSTANCE_ENDPOINT, FLAME_LOG, FLAME_PYTHON_VERSION_ENV,
 };
 
+/// Stop all processes owned by a persisted executor before its sources retire.
+pub(super) async fn destroy_instance(executor_id: &str) -> Result<(), FlameError> {
+    CgroupRoot::system().remove(executor_id).await
+}
+
 struct HostInstance {
     child: tokio::process::Child,
     #[cfg(unix)]
@@ -340,10 +345,10 @@ impl HostShim {
             .open(process_work_dir.join(format!("{}.err", executor.id)))
             .map_err(|e| FlameError::Internal(format!("failed to open stderr log file: {e}")))?;
 
+        cmd.args(&args);
         #[cfg(unix)]
         let mut child = cmd
             .envs(envs)
-            .args(args)
             .current_dir(process_work_dir)
             .stdout(Stdio::from(log_out))
             .stderr(Stdio::from(log_err))
@@ -358,7 +363,6 @@ impl HostShim {
         #[cfg(not(unix))]
         let child = cmd
             .envs(envs)
-            .args(args)
             .current_dir(process_work_dir)
             .stdout(Stdio::from(log_out))
             .stderr(Stdio::from(log_err))
@@ -495,7 +499,8 @@ impl Shim for HostShim {
         }
         let start = std::time::Instant::now();
         perf_log!("create_instance_begin", executor = %self.executor.id);
-        let mut installation = app_manager.install(&self.app).await?;
+        let app = &self.app;
+        let mut installation = app_manager.install(app).await?;
         perf_log!("installed",
             executor = %self.executor.id,
             elapsed_ms = start.elapsed().as_secs_f64() * 1e3,
@@ -505,12 +510,17 @@ impl Shim for HostShim {
             .unwrap_or_else(|_| PathBuf::from("/opt/flame"));
         installation
             .env_vars
-            .extend(Self::base_runtime_environment(&self.app, &flame_home));
-        let work_dir = ExecutorWorkDir::new(&self.app, &self.executor.id)?;
+            .extend(Self::base_runtime_environment(app, &flame_home));
+        let work_dir = ExecutorWorkDir::new(app, &self.executor.id)?;
         let mut instance_client = GrpcShim::new(&work_dir)?;
         let cgroup = self.create_cgroup();
+        if !self.executor.volume_mounts.is_empty() && cgroup.is_none() {
+            return Err(FlameError::InvalidState(
+                "Host volume consumers require an executor cgroup for cleanup".into(),
+            ));
+        }
         let mut instance = match Self::launch_instance(
-            &self.app,
+            app,
             &self.executor,
             &work_dir,
             &installation.env_vars,
@@ -619,6 +629,8 @@ impl Shim for HostShim {
         // the `runsc` sandboxes of `flmbox`. Kept when it fails, to retry.
         if let Some(group) = &self.cgroup {
             group.remove().await?;
+        } else {
+            destroy_instance(&self.executor.id).await?;
         }
         self.cgroup = None;
         self.instance = None;
@@ -646,9 +658,17 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
+    }
+
+    #[tokio::test]
+    async fn persisted_teardown_rejects_invalid_executor_ids() {
+        let error = destroy_instance("../executor").await.unwrap_err();
+        assert!(error.to_string().contains("invalid executor id"));
     }
 
     #[test]
@@ -1091,5 +1111,42 @@ mod tests {
         assert!(shim.instance.is_none());
         assert!(shim.instance_client.is_none());
         assert!(shim.work_dir.is_none());
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn non_linux_volume_endpoints_do_not_prevent_volume_free_service_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut executor = test_executor();
+        let mut context = common::ctx::FlameClusterContext::default();
+        context
+            .cluster
+            .executors
+            .volumes
+            .insert("nfs".into(), "unix:///unused/node.sock".into());
+        executor.context = Some(context);
+        let app = ApplicationContext {
+            name: "test-app".into(),
+            shim: ShimType::Host,
+            image: None,
+            command: Some("sh".into()),
+            arguments: vec!["-c".into(), "printf compatible".into()],
+            working_directory: None,
+            environments: HashMap::new(),
+            url: None,
+            installer: None,
+        };
+        let work_dir = ExecutorWorkDir {
+            top_dir: temp.path().to_path_buf(),
+            app_dir: temp.path().join("app"),
+            socket: temp.path().join("instance.sock"),
+            auto_dir: false,
+        };
+        let mut instance =
+            HostShim::launch_instance(&app, &executor, &work_dir, &HashMap::new(), None).unwrap();
+        assert!(instance.child.wait().await.unwrap().success());
+        assert_eq!(
+            fs::read_to_string(temp.path().join("executor-1.out")).unwrap(),
+            "compatible"
+        );
     }
 }

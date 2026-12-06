@@ -158,13 +158,14 @@ def test_service_context_decode_rejects_raw_proto_aliases_before_session_hook():
         request = shim_pb2.SessionContext(
             session_id="Session-A",
             application=shim_pb2.ApplicationContext(name="App-A"),
-            volumes={"WorkSPACE": types_pb2.VolumeMount(mount_path="/Mixed/Case", read_only=True)},
+            volumes={"WorkSPACE": types_pb2.VolumeMount(mount_path="/Mixed/Case", read_only=True, source="/var/flame/published/data")},
         )
         try:
             response = await servicer.OnSessionEnter(request, None)
             assert response.result.return_code == 0
-            assert service.contexts[0].volumes == {"workspace": VolumeMount("/Mixed/Case", read_only=True)}
+            assert service.contexts[0].volumes == {"workspace": VolumeMount("/Mixed/Case", read_only=True, source="/var/flame/published/data")}
             assert service.contexts[0].session_id == "Session-A"
+            assert service.contexts[0].volumes["workspace"].source == "/var/flame/published/data"
             request.volumes["workspace"].mount_path = "/other"
             response = await servicer.OnSessionEnter(request, None)
             assert response.result.return_code != 0
@@ -197,3 +198,19 @@ def test_duplicate_volume_aliases_are_rejected_before_rpc_after_mutation():
         connection._rpc.assert_not_called()
 
     asyncio.run(exercise())
+
+
+def test_node_reports_configured_driver_names_as_a_list():
+    info = types_pb2.NodeInfo(volume_drivers=["nfs"])
+    assert info.SerializeToString() == b"\x3a\x03nfs"
+    assert list(types_pb2.NodeInfo.FromString(info.SerializeToString()).volume_drivers) == ["nfs"]
+
+
+def test_mount_source_is_optional_and_preserves_positional_arguments():
+    mount = VolumeMount("/workspace", True)
+    assert mount.source is None
+    wire = types_pb2.VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only)
+    assert not wire.HasField("source")
+    wire.source = "/var/flame/published/workspace"
+    assert types_pb2.VolumeMount.FromString(wire.SerializeToString()).source == wire.source
+    assert "volume_sources" not in shim_pb2.SessionContext.DESCRIPTOR.fields_by_name

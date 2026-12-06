@@ -65,7 +65,7 @@ impl FlmboxService {
 
     /// Creates and starts the sandbox of `session_id`, replacing any sandbox
     /// of this executor.
-    async fn enter(&self, session_id: &str, config: SandboxConfig) -> Result<(), FlameError> {
+    async fn enter(&self, session_id: &str, mut config: SandboxConfig) -> Result<(), FlameError> {
         let reference = config
             .image
             .as_deref()
@@ -74,12 +74,14 @@ impl FlmboxService {
             .unwrap_or(DEFAULT_IMAGE)
             .to_string();
         parse_reference(&reference)?;
+        crate::runtime::validate_mounts(&config.mounts)?;
+        config.image = Some(reference);
 
         let id = sandbox_id(&self.executor_id, session_id);
         let mut active = self.active.lock().await;
         self.cleanup_stale().await?;
         *active = None;
-        self.sandbox.create(&id, &reference).await?;
+        self.sandbox.create(&id, &config).await?;
         *active = Some(id);
         Ok(())
     }
@@ -172,7 +174,27 @@ impl FlameService for FlmboxService {
     async fn on_session_enter(&self, ctx: SessionContext) -> Result<(), FlameError> {
         let start = std::time::Instant::now();
         perf_log!("flmbox_session_enter_begin", executor = %self.executor_id);
-        let config = decode_config(ctx.common_data.as_deref())?;
+        let mut config = decode_config(ctx.common_data.as_deref())?;
+        config.mounts = ctx
+            .volumes
+            .iter()
+            .map(|(name, mount)| {
+                Ok(crate::runtime::SandboxMount {
+                    // The SDK context supplies a source visible to this service;
+                    // flmbox binds it into the sandbox's own mount namespace.
+                    source: mount.source.clone().ok_or_else(|| {
+                        FlameError::InvalidConfig(format!(
+                            "missing published source for volume <{name}>"
+                        ))
+                    })?,
+                    path: mount.mount_path.clone(),
+                    read_only: mount.read_only,
+                })
+            })
+            .collect::<Result<Vec<_>, FlameError>>()?;
+        config
+            .mounts
+            .sort_by(|left, right| left.path.cmp(&right.path));
         let result = self.enter(&ctx.session_id, config).await;
         perf_log!("flmbox_session_enter_end",
             executor = %self.executor_id,
@@ -302,6 +324,112 @@ mod tests {
             session_id: "s1".to_string(),
             input: input.map(|i| Bytes::from(i.as_bytes().to_vec())),
         }
+    }
+
+    #[tokio::test]
+    async fn volume_bind_rebind_and_leave_follow_sandbox_lifetime() {
+        let f = fixture();
+        let mut first = session("s1", None);
+        first.volumes.insert(
+            "data".into(),
+            flame_rs::VolumeMount {
+                source: Some("/var/flame/published/data".into()),
+                mount_path: "/workspace/data".into(),
+                read_only: true,
+            },
+        );
+        f.svc.on_session_enter(first).await.unwrap();
+        let first_dir = f._dirs.0.path().join("sandboxes/flmbox-exec1.s1");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(first_dir.join("bundle/config.json")).unwrap())
+                .unwrap();
+        let mount = config["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mount| mount["destination"] == "/workspace/data")
+            .unwrap();
+        assert_eq!(mount["source"], "/var/flame/published/data");
+        assert!(mount["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option == "ro"));
+        f.svc.on_session_leave().await.unwrap();
+        assert!(!first_dir.exists());
+        let mut second = session("s2", None);
+        second.volumes.insert(
+            "other".into(),
+            flame_rs::VolumeMount {
+                source: Some("/var/flame/published/other".into()),
+                mount_path: "/workspace/other".into(),
+                read_only: false,
+            },
+        );
+        f.svc.on_session_enter(second).await.unwrap();
+        let second_dir = f._dirs.0.path().join("sandboxes/flmbox-exec1.s2");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(second_dir.join("bundle/config.json")).unwrap())
+                .unwrap();
+        let mounts = config["mounts"].as_array().unwrap();
+        assert!(!mounts
+            .iter()
+            .any(|mount| mount["destination"] == "/workspace/data"));
+        let mount = mounts
+            .iter()
+            .find(|mount| mount["destination"] == "/workspace/other")
+            .unwrap();
+        assert_eq!(mount["source"], "/var/flame/published/other");
+        assert!(mount["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option == "rw"));
+        f.svc.on_session_leave().await.unwrap();
+        assert!(!second_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn missing_published_source_does_not_replace_active_sandbox() {
+        let f = fixture();
+        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        let mut invalid = session("s2", None);
+        invalid.volumes.insert(
+            "data".into(),
+            flame_rs::VolumeMount {
+                source: None,
+                mount_path: "/workspace/data".into(),
+                read_only: false,
+            },
+        );
+        let error = f.svc.on_session_enter(invalid).await.unwrap_err();
+        assert!(error.to_string().contains("missing published source"));
+        assert_eq!(
+            f.svc.active.lock().await.as_deref(),
+            Some("flmbox-exec1.s1")
+        );
+        assert!(f._dirs.0.path().join("sandboxes/flmbox-exec1.s1").exists());
+    }
+
+    #[tokio::test]
+    async fn invalid_volume_destination_does_not_replace_active_sandbox() {
+        let f = fixture();
+        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        let mut invalid = session("s2", None);
+        invalid.volumes.insert(
+            "data".into(),
+            flame_rs::VolumeMount {
+                source: Some("/var/flame/published/data".into()),
+                mount_path: "/proc/data".into(),
+                read_only: false,
+            },
+        );
+        assert!(f.svc.on_session_enter(invalid).await.is_err());
+        assert_eq!(
+            f.svc.active.lock().await.as_deref(),
+            Some("flmbox-exec1.s1")
+        );
+        assert!(f._dirs.0.path().join("sandboxes/flmbox-exec1.s1").exists());
     }
 
     #[tokio::test]

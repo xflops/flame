@@ -82,6 +82,7 @@ fn create_test_executor(id: &str, n: u32) -> ExecutorInfoPtr {
         task_id: None,
         signal: None,
         ssn_id: None,
+        volumes: Default::default(),
         creation_time: Utc::now(),
         latest_updated_timestamp: Utc::now(),
         state: ExecutorState::Idle,

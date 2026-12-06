@@ -433,6 +433,7 @@ async fn session_mount_maps_persist_and_legacy_metadata_defaults_empty() {
     let mounts = [(
         "workspace".into(),
         VolumeMount {
+            source: None,
             mount_path: "/workspace".into(),
             read_only: true,
         },
@@ -502,6 +503,7 @@ async fn executor_cleanup_identity_survives_unbind_and_restart_with_legacy_defau
     let volumes = HashMap::from([(
         "workspace".into(),
         VolumeMount {
+            source: None,
             mount_path: "/workspace".into(),
             read_only: false,
         },

@@ -11,12 +11,28 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-//! JSON types exchanged between the SDK and the `flmbox` service.
+//! Shared sandbox constants and JSON types exchanged with the `flmbox` service.
 
 use std::collections::BTreeMap;
 
 use flame_rs::FlameMessage;
 use serde_derive::{Deserialize, Serialize};
+
+pub const ROOT_DIR: &str = "/";
+pub const CURRENT_DIR: &str = ".";
+pub const PARENT_DIR: &str = "..";
+pub const PATH_SEPARATOR: char = '/';
+
+pub const PROC_DIR: &str = "/proc";
+pub const SYS_DIR: &str = "/sys";
+pub const DEV_DIR: &str = "/dev";
+pub const SHM_DIR: &str = "/dev/shm";
+pub const RUN_DIR: &str = "/run";
+pub const HOSTS_PATH: &str = "/etc/hosts";
+pub const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
+
+pub const MOUNT_READ_ONLY: &str = "ro";
+pub const MOUNT_READ_WRITE: &str = "rw";
 
 /// A task request: a script run inside the sandbox.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, FlameMessage)]
@@ -57,6 +73,9 @@ pub struct SandboxConfig {
     /// Image reference; the service default applies when absent.
     #[serde(default)]
     pub image: Option<String>,
+    /// Validated sources supplied by the worker's session context.
+    #[serde(skip)]
+    pub mounts: Vec<crate::runtime::SandboxMount>,
 }
 
 #[cfg(test)]
@@ -120,5 +139,21 @@ mod tests {
 
         let cfg = SandboxConfig::decode(br#"{"image":"ubuntu:26.04","future":{"x":1}}"#).unwrap();
         assert_eq!(cfg.image.as_deref(), Some("ubuntu:26.04"));
+    }
+
+    #[test]
+    fn sandbox_mounts_are_runtime_only() {
+        let mut cfg = SandboxConfig::decode(
+            br#"{"image":"alpine:3","mounts":[{"source":"/host/data","path":"/data","read_only":false}]}"#,
+        )
+        .unwrap();
+        assert!(cfg.mounts.is_empty());
+        cfg.mounts.push(crate::runtime::SandboxMount {
+            source: "/published/data".into(),
+            path: "/data".into(),
+            read_only: true,
+        });
+        let encoded: serde_json::Value = serde_json::from_slice(&cfg.encode().unwrap()).unwrap();
+        assert_eq!(encoded, serde_json::json!({"image": "alpine:3"}));
     }
 }

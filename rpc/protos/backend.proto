@@ -50,6 +50,8 @@ message BindExecutorRequest {
 message BindExecutorResponse {
   optional Application application = 1;
   optional Session session = 2;
+  // Resolved immutable identities reserved by the executor before mount setup.
+  repeated Volume volumes = 3;
 }
 
 message BindExecutorCompletedRequest {

@@ -18,7 +18,7 @@ use crate::client::BackendClient;
 use crate::executor::Executor;
 use crate::shims;
 use crate::states::State;
-use common::apis::{ExecutorState, Shim};
+use common::apis::ExecutorState;
 use common::FlameError;
 
 #[derive(Clone)]
@@ -32,15 +32,14 @@ impl State for ReleasingState {
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("ReleasingState::execute");
 
-        let shim_ptr = match self.executor.shim_instance.clone() {
-            Some(shim_ptr) => Some(shim_ptr),
-            None if self.executor.shim == Shim::Cri => Some(shims::new_ptr(&self.executor, None)?),
-            None => None,
-        };
-        if let Some(shim_ptr) = shim_ptr {
+        if let Some(shim_ptr) = self.executor.shim_instance.clone() {
             await_ptr!(shim_ptr).destroy_instance().await?;
             self.executor.shim_instance = None;
+        } else {
+            shims::destroy_instance(&self.executor.id, self.executor.shim).await?;
         }
+
+        self.executor.unpublish_volumes().await?;
 
         // Free device claims before Session Manager frees node capacity, so a
         // replacement executor never sees them still held.
@@ -190,6 +189,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim),
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Releasing,
         };
         let mut state = ReleasingState {

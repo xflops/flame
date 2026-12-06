@@ -182,7 +182,7 @@ class FlameInstanceServicer(InstanceServicer):
                 application=app_context,
                 tokens=dict(request.tokens),
                 batch_size=request.batch_size or 1,
-                volumes={name: VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in request.volumes.items()},
+                volumes={name: VolumeMount(mount_path=mount.mount_path, read_only=mount.read_only, source=mount.source if mount.HasField("source") else None) for name, mount in request.volumes.items()},
             )
             async with self._binding_lock:
                 _, attributes = await self._binding_hook("on_session_enter", session_context)

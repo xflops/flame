@@ -213,37 +213,14 @@ async fn csi_publish_transmits_backend_identity_context_access_and_stable_cleanu
 }
 
 #[tokio::test]
-async fn csi_discovery_rejects_topology_and_staging_requirements() {
+async fn runtime_negotiation_rejects_topology_and_staging_requirements() {
     let plugin = Plugin::default();
     let (endpoint, _server) = server(plugin.clone()).await;
     let node = CsiNode::new(&endpoint).unwrap();
-    assert_eq!(node.identity().await.unwrap(), "nfs.csi.k8s.io");
+    assert_eq!(node.negotiate(true).await.unwrap(), "nfs.csi.k8s.io");
     plugin.0.lock().unwrap().topology = true;
-    assert!(node.identity().await.is_err());
+    assert!(node.negotiate(true).await.is_err());
     plugin.0.lock().unwrap().topology = false;
     plugin.0.lock().unwrap().staging = true;
-    assert!(node.identity().await.is_err());
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn failed_discovery_is_retried_on_the_next_refresh() {
-    let healthy = Plugin::default();
-    let recovering = Plugin::default();
-    recovering.0.lock().unwrap().unavailable = true;
-    let (healthy_endpoint, _healthy_server) = server(healthy).await;
-    let (recovering_endpoint, _recovering_server) = server(recovering.clone()).await;
-    let endpoints = HashMap::from([
-        ("healthy".into(), healthy_endpoint),
-        ("recovering".into(), recovering_endpoint),
-    ]);
-    let drivers = crate::volumes::discover(&endpoints).await;
-    assert_eq!(
-        drivers,
-        HashMap::from([("healthy".into(), "nfs.csi.k8s.io".into())])
-    );
-    recovering.0.lock().unwrap().unavailable = false;
-    let drivers = crate::volumes::discover(&endpoints).await;
-    assert_eq!(drivers.len(), 2);
-    assert_eq!(drivers["recovering"], "nfs.csi.k8s.io");
+    assert!(node.negotiate(true).await.is_err());
 }

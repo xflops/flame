@@ -213,10 +213,6 @@ impl Controller {
         self.storage.list_volumes(filter).await
     }
 
-    pub async fn find_volumes(&self) -> Result<Vec<common::apis::Volume>, FlameError> {
-        Ok(self.storage.find_volumes(None).await?.items)
-    }
-
     pub async fn update_volume(
         &self,
         volume: &common::apis::Volume,
@@ -918,11 +914,29 @@ impl Controller {
         Ok(Some((*ssn).clone()))
     }
 
+    /// Loads every volume requested by the session, without event history.
+    pub async fn session_volumes(
+        &self,
+        session: &Session,
+    ) -> Result<Vec<common::apis::Volume>, FlameError> {
+        let filter = common::apis::VolumeFilter::by_session(session);
+        let mut resolved = self.list_volumes(Some(&filter)).await?.items;
+        for name in session.volumes.keys() {
+            ensure!(
+                resolved.iter().any(|volume| volume.name() == name),
+                FlameError::NotFound(format!("volume <{name}> not found"))
+            )?;
+        }
+        for volume in &mut resolved {
+            volume.events.clear();
+        }
+        Ok(resolved)
+    }
+
     pub async fn bind_session(&self, id: ExecutorID, ssn_id: SessionID) -> Result<(), FlameError> {
         trace_fn!("Controller::bind_session");
 
         let exe_ptr = self.clone_executor_ptr(id.clone())?;
-        let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
 
         let ssn_ptr = self.storage.get_session_ptr(ssn_id).await?;
         let open = {
@@ -934,12 +948,36 @@ impl Controller {
                 "session is not open for binding".to_string(),
             ));
         }
+        let session = { lock_ptr!(ssn_ptr)?.clone() };
+        let volumes = self.session_volumes(&session).await?;
+        for volume in &volumes {
+            ensure!(
+                volume.state == common::apis::VolumeState::Ready,
+                FlameError::InvalidState(format!("volume <{}> is not ready", volume.name()))
+            )?;
+            volume.validate()?;
+            ensure!(
+                !volume.attributes.read_only
+                    || session
+                        .volumes
+                        .get(volume.name())
+                        .is_some_and(|mount| mount.read_only),
+                FlameError::InvalidConfig(format!(
+                    "volume <{}> requires a read-only mount",
+                    volume.name()
+                ))
+            )?;
+        }
+        let current = { lock_ptr!(exe_ptr)?.clone() };
+        ensure!(
+            current.volumes == session.volumes,
+            FlameError::InvalidState("executor volume mounts do not match this binding".into())
+        )?;
+        let next = stdng::new_ptr(current);
+        let state = executors::from(self.storage.clone(), next.clone())?;
         state.bind_session(ssn_ptr).await?;
 
-        let executor = {
-            let exe = lock_ptr!(exe_ptr)?;
-            (*exe).clone()
-        };
+        let executor = { lock_ptr!(next)?.clone() };
         self.storage.update_executor(&executor).await?;
         self.notifier.executors.notify(&id, id.clone())?;
 
@@ -1274,14 +1312,11 @@ impl Controller {
     pub async fn unbind_executor_completed(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Controller::unbind_executor_completed");
         let exe_ptr = self.clone_executor_ptr(id.clone())?;
+        // Session cleanup leaves executor-scoped publications reserved until
+        // service destruction is acknowledged by unregister_executor.
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
-
         state.unbind_executor_completed().await?;
-
-        let executor = {
-            let exe = lock_ptr!(exe_ptr)?;
-            (*exe).clone()
-        };
+        let executor = { lock_ptr!(exe_ptr)?.clone() };
         self.storage.update_executor(&executor).await?;
 
         if let Err(e) = self
@@ -1379,7 +1414,14 @@ impl Controller {
         let next = stdng::new_ptr(executor.clone());
         let state = executors::from(self.storage.clone(), next.clone())?;
         state.unregister_executor().await?;
-
+        // Unregister is FEM's acknowledgement that its service and journaled
+        // mounts have been cleaned up, including restart recovery.
+        let cleaned = {
+            let mut next = lock_ptr!(next)?;
+            next.volumes.clear();
+            next.clone()
+        };
+        self.storage.update_executor(&cleaned).await?;
         self.storage.delete_executor(id.clone()).await?;
         // Existing waiters can retain the pointer after it leaves the map.
         *lock_ptr!(exe_ptr)? = lock_ptr!(next)?.clone();

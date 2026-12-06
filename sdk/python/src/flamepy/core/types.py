@@ -286,16 +286,17 @@ class ResourceRequirement:
 
 @dataclass(frozen=True)
 class VolumeMount:
-    """A named volume's destination inside a bound service instance."""
+    """A named volume mount; source is populated by the worker for service contexts."""
 
     mount_path: str
     read_only: bool = False
+    source: Optional[str] = None
 
 
 _VOLUME_NAME_CASE_MAP = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-def _normalize_volume_mounts(volumes: Mapping[str, VolumeMount]) -> Dict[str, VolumeMount]:
+def _normalize_volume_mounts(volumes: Mapping[str, T]) -> Dict[str, T]:
     """Copy mount maps with ASCII case-insensitive names and reject aliases."""
     canonical = {}
     for name, mount in volumes.items():

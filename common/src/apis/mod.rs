@@ -86,10 +86,7 @@ mod tests {
         let node = Node {
             name: "worker".into(),
             info: NodeInfo {
-                volume_drivers: std::collections::HashMap::from([(
-                    "nfs".into(),
-                    "nfs.csi.k8s.io".into(),
-                )]),
+                volume_drivers: std::collections::HashSet::from(["nfs".into()]),
                 arch: "x86_64".into(),
                 os: "linux".into(),
                 kernel_version: "6.8.0".into(),

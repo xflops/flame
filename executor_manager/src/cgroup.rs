@@ -161,11 +161,22 @@ impl CgroupRoot {
         Ok(group)
     }
 
+    /// Kills and removes one executor's group, propagating cleanup failures.
+    /// An already absent group is successfully cleaned up.
+    pub async fn remove(&self, id: &str) -> Result<(), FlameError> {
+        validate_id(id)?;
+        Cgroup {
+            path: self.base().join(id),
+        }
+        .remove()
+        .await
+    }
+
     /// Kills and removes the groups of executors that are not in `live`, such
     /// as the ones a crashed executor manager left. Returns the ids removed.
     /// A group that cannot be removed is logged and skipped.
-    pub async fn cleanup_stale(&self, live: &HashSet<String>) -> Result<Vec<String>, FlameError> {
-        self.cleanup_stale_with(
+    pub async fn cleanup(&self, live: &HashSet<String>) -> Result<Vec<String>, FlameError> {
+        self.cleanup_with(
             live,
             &Ops {
                 kill: &sigkill,
@@ -176,7 +187,7 @@ impl CgroupRoot {
         .await
     }
 
-    async fn cleanup_stale_with(
+    async fn cleanup_with(
         &self,
         live: &HashSet<String>,
         ops: &Ops<'_>,
@@ -303,7 +314,11 @@ impl Cgroup {
     }
 
     async fn remove_with(&self, ops: &Ops<'_>, timeout: Duration) -> Result<(), FlameError> {
-        if !self.path.exists() {
+        if !self
+            .path
+            .try_exists()
+            .map_err(|e| internal(format!("inspect cgroup {}: {e}", self.path.display())))?
+        {
             return Ok(());
         }
         let deadline = Instant::now() + timeout;
@@ -724,6 +739,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn targeted_cleanup_accepts_an_absent_group() {
+        let root = fake_root("cpu memory");
+        CgroupRoot::new(root.path())
+            .remove("missing")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn targeted_cleanup_removes_an_empty_group() {
+        let root = fake_root("cpu memory");
+        let path = root.path().join(GROUP_DIR).join("executor");
+        fs::create_dir(&path).unwrap();
+        CgroupRoot::new(root.path())
+            .remove("executor")
+            .await
+            .unwrap();
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn targeted_cleanup_propagates_inspection_failure() {
+        let root = fake_root("cpu memory");
+        let path = root.path().join(GROUP_DIR).join("executor");
+        // An inaccessible group must not be mistaken for an absent one.
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        let error = CgroupRoot::new(root.path())
+            .remove("executor")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("inspect cgroup"));
+        assert!(fs::symlink_metadata(&path).is_ok());
+    }
+
+    #[tokio::test]
+    async fn targeted_cleanup_rejects_invalid_executor_ids() {
+        let root = fake_root("cpu memory");
+        let groups = CgroupRoot::new(root.path());
+        for id in ["", "..", "../other", "/other"] {
+            assert!(matches!(
+                groups.remove(id).await,
+                Err(FlameError::InvalidConfig(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn stale_cleanup_removes_only_groups_that_are_not_live() {
         let root = fake_root("cpu memory");
         let live_dir = fake_group(root.path(), "live-1", &[7]);
@@ -735,7 +798,7 @@ mod tests {
         let live: HashSet<String> = ["live-1".to_string()].into();
 
         let mut removed = CgroupRoot::new(root.path())
-            .cleanup_stale_with(
+            .cleanup_with(
                 &live,
                 &Ops {
                     kill: &kill,
@@ -761,7 +824,7 @@ mod tests {
     async fn stale_cleanup_without_a_flame_directory_is_a_no_op() {
         let root = fake_root("cpu memory");
         let removed = CgroupRoot::new(root.path())
-            .cleanup_stale(&HashSet::new())
+            .cleanup(&HashSet::new())
             .await
             .unwrap();
         assert!(removed.is_empty());

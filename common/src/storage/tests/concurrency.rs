@@ -700,6 +700,7 @@ fn executor_mounts() -> HashMap<String, crate::apis::VolumeMount> {
     HashMap::from([(
         "workspace".into(),
         crate::apis::VolumeMount {
+            source: None,
             mount_path: "/data".into(),
             read_only: false,
         },
@@ -1360,6 +1361,7 @@ async fn deleting_volume_state_serializes_new_session_references_through_commit(
     request.volumes.insert(
         "workspace".into(),
         crate::apis::VolumeMount {
+            source: None,
             mount_path: "/data".into(),
             read_only: false,
         },
@@ -1376,4 +1378,166 @@ async fn deleting_volume_state_serializes_new_session_references_through_commit(
         crate::apis::VolumeState::Deleting
     );
     assert!(creating.await.unwrap().volumes.contains_key("workspace"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn volume_delete_commit_excludes_new_executor_mount_reservation() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut storage = volume_storage(directory.path()).await;
+    let volume = storage.create_volume(&volume_request()).await.unwrap();
+    let mut executor = executor_fixture(&storage).await;
+    let gate = Arc::new(Gate::default());
+    inject_volume_faults(
+        &mut storage,
+        Arc::new(VolumeFaults {
+            update_gate: Some(gate.clone()),
+            ..Default::default()
+        }),
+    );
+    let storage = Arc::new(storage);
+    let deleting = {
+        let storage = storage.clone();
+        tokio::spawn(async move {
+            storage
+                .update_volume_state(&volume, crate::apis::VolumeState::Deleting)
+                .await
+        })
+    };
+    gate.started.notified().await;
+    executor.volumes = executor_mounts();
+    executor.state = ExecutorState::Binding;
+    let mut reserving = std::pin::pin!(storage.update_executor(&executor));
+    std::future::poll_fn(|context| {
+        assert!(std::future::Future::poll(reserving.as_mut(), context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    gate.release.notify_one();
+    deleting.await.unwrap().unwrap();
+    assert!(matches!(reserving.await, Err(FlameError::InvalidState(_))));
+    assert!(
+        lock_ptr!(storage.get_executor_ptr(executor.id.clone()).unwrap())
+            .unwrap()
+            .volumes
+            .is_empty()
+    );
+    assert!(storage
+        .engine
+        .get_executor(&executor.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .volumes
+        .is_empty());
+}
+
+#[tokio::test]
+async fn persisted_mount_ownership_does_not_depend_on_executor_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = volume_storage(directory.path()).await;
+    let mut volume = storage.create_volume(&volume_request()).await.unwrap();
+    let mut executor = executor_fixture(&storage).await;
+    executor.volumes = executor_mounts();
+    storage.update_executor(&executor).await.unwrap();
+    // Simulate recovery of an already-accepted deletion with retained cleanup.
+    volume.state = crate::apis::VolumeState::Deleting;
+    storage.update_volume(&volume).await.unwrap();
+    for state in [
+        ExecutorState::Idle,
+        ExecutorState::Binding,
+        ExecutorState::Bound,
+        ExecutorState::Unbinding,
+        ExecutorState::Releasing,
+        ExecutorState::Released,
+    ] {
+        executor.state = state;
+        storage.update_executor(&executor).await.unwrap();
+        assert_eq!(
+            lock_ptr!(storage.get_executor_ptr(executor.id.clone()).unwrap())
+                .unwrap()
+                .volumes,
+            executor.volumes
+        );
+        let persisted = storage
+            .engine
+            .get_executor(&executor.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.state, state);
+        assert_eq!(persisted.volumes, executor.volumes);
+    }
+}
+
+#[tokio::test]
+async fn cached_mount_map_does_not_bypass_deleting_volume_reservation_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = volume_storage(directory.path()).await;
+    let volume = storage.create_volume(&volume_request()).await.unwrap();
+    let mut executor = executor_fixture(&storage).await;
+    storage
+        .update_volume_state(&volume, crate::apis::VolumeState::Deleting)
+        .await
+        .unwrap();
+    executor.volumes = executor_mounts();
+    for state in [
+        ExecutorState::Idle,
+        ExecutorState::Binding,
+        ExecutorState::Bound,
+        ExecutorState::Unbinding,
+        ExecutorState::Releasing,
+        ExecutorState::Released,
+    ] {
+        executor.state = state;
+        // Cached mutations cannot establish ownership that was never persisted.
+        {
+            let pointer = storage.get_executor_ptr(executor.id.clone()).unwrap();
+            *lock_ptr!(pointer).unwrap() = executor.clone();
+        }
+        assert!(matches!(
+            storage.update_executor(&executor).await,
+            Err(FlameError::InvalidState(_))
+        ));
+        assert!(storage
+            .engine
+            .get_executor(&executor.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .volumes
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn changed_cached_mount_does_not_reuse_persisted_volume_ownership() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = volume_storage(directory.path()).await;
+    let mut volume = storage.create_volume(&volume_request()).await.unwrap();
+    let mut executor = executor_fixture(&storage).await;
+    executor.volumes = executor_mounts();
+    storage.update_executor(&executor).await.unwrap();
+    volume.state = crate::apis::VolumeState::Deleting;
+    storage.update_volume(&volume).await.unwrap();
+
+    executor.state = ExecutorState::Idle;
+    executor.volumes.get_mut("workspace").unwrap().mount_path = "/other".into();
+    {
+        let pointer = storage.get_executor_ptr(executor.id.clone()).unwrap();
+        *lock_ptr!(pointer).unwrap() = executor.clone();
+    }
+    assert!(matches!(
+        storage.update_executor(&executor).await,
+        Err(FlameError::InvalidState(_))
+    ));
+    assert_eq!(
+        storage
+            .engine
+            .get_executor(&executor.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .volumes,
+        executor_mounts()
+    );
 }

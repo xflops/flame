@@ -15,7 +15,7 @@ use std::collections::HashSet;
 
 use super::{
     normalize_volume_name, ApplicationID, ApplicationState, ExecutorID, ExecutorState, NodeState,
-    Paging, SessionID, SessionState, TaskID, TaskState,
+    Paging, Session, SessionID, SessionState, TaskID, TaskState,
 };
 use crate::FlameError;
 use rpc::flame::v1 as rpc;
@@ -422,6 +422,15 @@ impl VolumeFilter {
     pub const fn new() -> Self {
         Self {
             names: None,
+            paging: None,
+        }
+    }
+
+    /// Selects every volume requested by a session, without paging.
+    /// An empty session selects no volumes.
+    pub fn by_session(session: &Session) -> Self {
+        Self {
+            names: Some(session.volumes.keys().cloned().collect()),
             paging: None,
         }
     }
