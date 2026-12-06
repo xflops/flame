@@ -189,6 +189,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: Some(shim),
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Releasing,
         };
         let mut state = ReleasingState {

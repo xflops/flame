@@ -303,44 +303,33 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
             state: ExecutorState::Idle,
         }
     }
 
     #[test]
     fn the_shim_follows_the_executor_and_not_the_cluster_context() {
-        // A cluster that runs both shims: the executor decides.
-        let mut cri = create_test_executor(ShimType::Cri);
-        cri.context.as_mut().unwrap().cluster.executors.shims = vec![ShimType::Host];
-        assert!(
-            new_ptr(&cri, None).is_ok(),
-            "a CRI executor can be cleaned up"
-        );
-
-        let mut host = create_test_executor(ShimType::Host);
-        host.context.as_mut().unwrap().cluster.executors.shims = vec![ShimType::Cri];
-        assert!(
-            new_ptr(&host, None).is_err(),
-            "a host executor needs an application, whatever the cluster default is"
-        );
-    }
-
-    #[test]
-    fn host_and_wasm_require_application_context() {
-        for shim in [ShimType::Host, ShimType::Wasm] {
-            let error = match new_ptr(&create_test_executor(shim), None) {
-                Ok(_) => panic!("{shim:?} unexpectedly accepted no application context"),
-                Err(error) => error,
-            };
-            assert!(error
-                .to_string()
-                .contains("requires an application context"));
+        let app = create_test_app("test-app", None);
+        for (shim, configured) in [
+            (ShimType::Cri, ShimType::Host),
+            (ShimType::Host, ShimType::Cri),
+        ] {
+            let mut executor = create_test_executor(shim);
+            executor.context.as_mut().unwrap().cluster.executors.shims = vec![configured];
+            assert!(new_ptr(&executor, &app).is_ok());
         }
     }
 
-    #[test]
-    fn cri_accepts_missing_application_for_cleanup() {
-        assert!(new_ptr(&create_test_executor(ShimType::Cri), None).is_ok());
+    #[tokio::test]
+    async fn persisted_teardown_rejects_invalid_identity_without_application_metadata() {
+        for shim in [ShimType::Host, ShimType::Cri] {
+            assert!(matches!(
+                destroy_instance("../foreign", shim).await,
+                Err(FlameError::InvalidConfig(_))
+            ));
+        }
     }
 
     fn create_test_app(name: &str, working_directory: Option<String>) -> ApplicationContext {

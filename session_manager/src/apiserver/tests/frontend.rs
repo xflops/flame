@@ -1039,6 +1039,7 @@ async fn session_create_and_open_preserve_volume_maps_without_feature_gates() {
             volumes: std::collections::HashMap::from([(
                 "WorkSpace".into(),
                 rpc::VolumeMount {
+                    source: None,
                     mount_path: "/workspace".into(),
                     read_only: false,
                 },

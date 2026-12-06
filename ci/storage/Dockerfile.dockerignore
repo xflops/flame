@@ -1,0 +1,12 @@
+*
+!sdk/
+!ci/
+**/.venv/
+**/venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+**/target/
+**/dist/
+**/build/
+**/*.egg-info/

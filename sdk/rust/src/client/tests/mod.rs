@@ -795,6 +795,7 @@ fn executor_try_from_preserves_application() {
             application: "app-1".to_string(),
         }),
         status: Some(rpc::ExecutorStatus {
+            volumes: Default::default(),
             state: rpc::ExecutorState::ExecutorIdle as i32,
             session_id: None,
         }),
@@ -896,6 +897,7 @@ fn session_volume_options_preserve_mount_policy_and_legacy_defaults() {
     let mounts = HashMap::from([(
         "datasets".to_string(),
         VolumeMount {
+            source: None,
             mount_path: "/data".to_string(),
             read_only: true,
         },
@@ -919,6 +921,7 @@ mod volume_sessions;
 #[test]
 fn volume_mount_names_are_canonical_at_fallible_and_serialization_boundaries() {
     let mount = VolumeMount {
+        source: None,
         mount_path: "/MixedCasePath".into(),
         read_only: true,
     };
@@ -953,6 +956,7 @@ fn duplicate_volume_aliases_are_rejected_without_infallible_builder_data_loss() 
         (
             "Workspace".into(),
             VolumeMount {
+                source: None,
                 mount_path: "/one".into(),
                 read_only: true,
             },
@@ -960,6 +964,7 @@ fn duplicate_volume_aliases_are_rejected_without_infallible_builder_data_loss() 
         (
             "workspace".into(),
             VolumeMount {
+                source: None,
                 mount_path: "/two".into(),
                 read_only: false,
             },
@@ -1000,6 +1005,7 @@ fn session_response_canonicalizes_volume_names_and_rejects_aliases() {
             volumes: HashMap::from([(
                 "WoRkSpace".into(),
                 rpc::VolumeMount {
+                    source: None,
                     mount_path: "/MixedCasePath".into(),
                     read_only: true,
                 },

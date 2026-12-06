@@ -30,11 +30,26 @@ setup() {
     sudo rm "$STATE/preflight/real-nfs-preflight"
     sudo umount "$STATE/preflight"
 
+    # Node publications must propagate back to the native worker. Keep the
+    # Controller temporary mount directory private, sharing only this test root.
+    mkdir -p "$STATE/runtime-volumes"
+    sudo mount --bind "$STATE/runtime-volumes" "$STATE/runtime-volumes"
+    sudo mount --make-rshared "$STATE/runtime-volumes"
+    local tool
+    for tool in findmnt mountpoint; do
+        command -v "$tool" >/dev/null
+    done
+    test -f /sys/fs/cgroup/cgroup.controllers
+    sudo mkdir -p /sys/fs/cgroup/flame
+    printf '+cpu +memory\n' | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
+    printf '+cpu +memory\n' | sudo tee /sys/fs/cgroup/flame/cgroup.subtree_control >/dev/null
+
     docker pull "$DRIVER_IMAGE"
     docker image inspect "$DRIVER_IMAGE" --format '{{json .RepoDigests}}' > "$STATE/logs/driver-image.json"
     docker run --detach --name "$(cat "$STATE/container-name")" --privileged --network host \
         --mount "type=bind,src=$STATE/socket,dst=/csi,bind-propagation=rprivate" \
         --mount "type=bind,src=$STATE/driver-mounts,dst=/mounts,bind-propagation=rprivate" \
+        --mount "type=bind,src=$STATE/runtime-volumes,dst=$STATE/runtime-volumes,bind-propagation=rshared" \
         "$DRIVER_IMAGE" --endpoint=unix:///csi/csi.sock --nodeid=flame-storage-e2e \
         --working-mount-dir=/mounts --default-ondelete-policy=delete --v=5
     for _ in $(seq 1 60); do
@@ -48,7 +63,7 @@ setup() {
     done
     test -S "$STATE/socket/csi.sock"
 
-    bash "$ROOT/ci/docker/generate-certs.sh" -o "$STATE/certs"
+    bash "$ROOT/ci/docker/generate-certs.sh" -o "$STATE/certs" -s localhost,127.0.0.1,10.250.0.1
 }
 
 diagnostics() {
@@ -59,22 +74,59 @@ diagnostics() {
     fi
     sudo exportfs -v 2>&1 | tee "$STATE/logs/exports.txt" >/dev/null || true
     findmnt -t nfs,nfs4 > "$STATE/logs/mounts.txt" 2>&1 || true
+    sudo find "$STATE/runtime-volumes" -maxdepth 3 -path '*/journals/*.json' -exec cat {} \; 2>/dev/null | tee "$STATE/logs/mount-journals.json" >/dev/null || true
     sudo journalctl -u nfs-kernel-server --no-pager -n 100 2>&1 | tee "$STATE/logs/nfs-server.log" >/dev/null || true
     ls -la "$STATE/export" > "$STATE/logs/export-contents.txt" 2>&1 || true
 }
 
 cleanup() {
     [[ -f "$STATE/fixture-created" ]] || return 0
+    if [[ -f "$STATE/executor-manager.pid" ]]; then
+        local executor_pid
+        executor_pid="$(cat "$STATE/executor-manager.pid")"
+        if [[ "$(ps -p "$executor_pid" -o args=)" == *"$STATE/cluster.yaml"* ]]; then
+            sudo kill "$executor_pid" || true
+        fi
+    fi
+    # Delete journal-owned CRI workloads before retiring their Node sources.
+    # A cleanup failure stays fatal so no live consumer loses its publication.
+    if [[ -d "$STATE/runtime-volumes/cri/journals" ]]; then
+        sudo "$(cat "$STATE/python-bin")" "$ROOT/ci/storage/cleanup_cri.py" --state "$STATE"
+    fi
+    # Kill only Host executor cgroups owned by this fixture's journals before
+    # unmounting. Never recursively remove a directory through a live mount.
+    if [[ -d "$STATE/runtime-volumes/host/journals" ]]; then
+        local journal executor_id
+        while IFS= read -r journal; do
+            executor_id="$(basename "$journal" .json)"
+            if [[ "$executor_id" =~ ^[A-Za-z0-9_-]+$ && -f "/sys/fs/cgroup/flame/$executor_id/cgroup.kill" ]]; then
+                printf '1\n' | sudo tee "/sys/fs/cgroup/flame/$executor_id/cgroup.kill" >/dev/null
+            fi
+        done < <(sudo find "$STATE/runtime-volumes/host/journals" -maxdepth 1 -name '*.json')
+    fi
+    local target
+    while IFS= read -r target; do
+        case "$target" in
+            "$STATE/runtime-volumes/host/targets/"*|"$STATE/runtime-volumes/cri/targets/"*)
+                sudo umount "$target" ;;
+        esac
+    done < <(findmnt -rn -o TARGET | sort -r)
     if [[ -f "$STATE/session-manager.pid" ]]; then
         local manager_pid
         manager_pid="$(cat "$STATE/session-manager.pid")"
         # Only terminate the manager started for this fixture, even after a failed test.
         if [[ "$(ps -p "$manager_pid" -o args=)" == *"$STATE/cluster.yaml"* ]]; then
-            kill "$manager_pid" || true
+            sudo kill "$manager_pid" || true
         fi
     fi
     if [[ -f "$STATE/container-name" ]]; then
         docker rm --force "$(cat "$STATE/container-name")" || true
+    fi
+    if [[ "$(docker inspect --format '{{index .Config.Labels "io.xflops.flame.storage-fixture"}}' flame-storage-registry 2>/dev/null || true)" == "$STATE" ]]; then
+        docker rm --force flame-storage-registry
+    fi
+    if mountpoint -q "$STATE/runtime-volumes"; then
+        sudo umount "$STATE/runtime-volumes"
     fi
     if mountpoint -q "$STATE/preflight"; then
         sudo umount "$STATE/preflight"

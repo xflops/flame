@@ -35,6 +35,7 @@ mod volume_tests {
         let volumes = HashMap::from([(
             "datasets".to_string(),
             VolumeMount {
+                source: None,
                 mount_path: "/data".to_string(),
                 read_only: true,
             },
@@ -49,16 +50,14 @@ mod volume_tests {
                 .volumes,
             volumes
         );
+        let mut published = volumes;
+        published.get_mut("datasets").unwrap().source = Some("/var/flame/published/data".into());
         let context = SessionContext {
-            volumes: volumes.clone(),
+            volumes: published.clone(),
             ..Default::default()
         };
-        assert_eq!(
-            SessionContext::decode(context.encode_to_vec().as_slice())
-                .unwrap()
-                .volumes,
-            volumes
-        );
+        let decoded = SessionContext::decode(context.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded.volumes, published);
     }
 
     #[test]
@@ -67,7 +66,8 @@ mod volume_tests {
         let spec = SessionSpec::decode(legacy.as_slice()).unwrap();
         assert_eq!(spec.application, "app");
         assert!(spec.volumes.is_empty());
-        assert!(SessionContext::decode(&[][..]).unwrap().volumes.is_empty());
+        let context = SessionContext::decode(&[][..]).unwrap();
+        assert!(context.volumes.is_empty());
     }
 
     #[test]

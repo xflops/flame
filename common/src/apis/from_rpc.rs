@@ -580,8 +580,21 @@ mod volume_mount_tests {
     }
 
     #[test]
+    fn published_mount_source_survives_rpc_round_trip() {
+        let mount = VolumeMount {
+            source: Some("/var/flame/volumes/host/targets/executor/data".into()),
+            mount_path: "/workspace".into(),
+            read_only: true,
+        };
+        let wire: rpc::VolumeMount = mount.clone().into();
+        assert_eq!(wire.source, mount.source);
+        assert_eq!(VolumeMount::from(wire), mount);
+    }
+
+    #[test]
     fn inbound_session_context_normalizes_names_and_rejects_collisions() {
         let mount = VolumeMount {
+            source: None,
             mount_path: "/CaseSensitive/Workspace".into(),
             read_only: true,
         };

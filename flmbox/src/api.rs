@@ -140,4 +140,20 @@ mod tests {
         let cfg = SandboxConfig::decode(br#"{"image":"ubuntu:26.04","future":{"x":1}}"#).unwrap();
         assert_eq!(cfg.image.as_deref(), Some("ubuntu:26.04"));
     }
+
+    #[test]
+    fn sandbox_mounts_are_runtime_only() {
+        let mut cfg = SandboxConfig::decode(
+            br#"{"image":"alpine:3","mounts":[{"source":"/host/data","path":"/data","read_only":false}]}"#,
+        )
+        .unwrap();
+        assert!(cfg.mounts.is_empty());
+        cfg.mounts.push(crate::runtime::SandboxMount {
+            source: "/published/data".into(),
+            path: "/data".into(),
+            read_only: true,
+        });
+        let encoded: serde_json::Value = serde_json::from_slice(&cfg.encode().unwrap()).unwrap();
+        assert_eq!(encoded, serde_json::json!({"image": "alpine:3"}));
+    }
 }

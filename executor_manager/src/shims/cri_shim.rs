@@ -868,6 +868,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
@@ -1084,16 +1086,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_creation_validates_recovery_identity_without_application_context() {
-        let mut executor = test_executor();
-        executor.id = "../executor".into();
-        let shim = CriShim::new_ptr(&executor, None);
-        let error = await_ptr!(shim)
-            .create_instance(Arc::new(ApplicationManager::new().unwrap()))
-            .await
-            .unwrap_err();
-
+    async fn persisted_teardown_validates_executor_identity_before_connecting() {
+        let error = destroy_instance("../executor").await.unwrap_err();
         assert!(error.to_string().contains("invalid executor ID"));
+    }
+
+    fn volume_session(destination: &str, read_only: bool) -> SessionContext {
+        SessionContext {
+            volumes: HashMap::from([(
+                "workspace".into(),
+                common::apis::VolumeMount {
+                    source: Some("/var/flame/volumes/cri/targets/executor-1/workspace".into()),
+                    mount_path: destination.into(),
+                    read_only,
+                },
+            )]),
+            session_id: "session".into(),
+            application: test_app(),
+            common_data: None,
+            tokens: Default::default(),
+            batch_size: 1,
+        }
+    }
+
+    #[test]
+    fn cri_creation_mounts_published_sources_with_requested_access() {
+        for read_only in [false, true] {
+            let session = volume_session("/mnt/workspace", read_only);
+            let mut mounts = Vec::new();
+            append_mounts(&mut mounts, &session).unwrap();
+            assert_eq!(
+                mounts,
+                vec![Mount {
+                    host_path: session.volumes["workspace"].source.clone().unwrap(),
+                    container_path: "/mnt/workspace".into(),
+                    readonly: read_only,
+                }]
+            );
+            let container = container_session_context(&session);
+            assert_eq!(
+                container.volumes["workspace"].source.as_deref(),
+                Some("/mnt/workspace")
+            );
+            assert_ne!(
+                container.volumes["workspace"].source,
+                session.volumes["workspace"].source
+            );
+        }
+    }
+
+    #[test]
+    fn cri_creation_rejects_missing_published_sources() {
+        let mut session = volume_session("/workspace", false);
+        session.volumes.get_mut("workspace").unwrap().source = None;
+        let mut mounts = Vec::new();
+        assert!(append_mounts(&mut mounts, &session).is_err());
+        assert!(mounts.is_empty());
+    }
+
+    #[test]
+    fn cri_creation_rejects_volume_overlap_with_runtime_mounts() {
+        for destination in ["/runtime", "/runtime/socket", "/runtime/socket/data"] {
+            let original = vec![Mount {
+                host_path: "/executor".into(),
+                container_path: "/runtime/socket".into(),
+                readonly: false,
+            }];
+            let mut mounts = original.clone();
+            assert!(append_mounts(&mut mounts, &volume_session(destination, false)).is_err());
+            assert_eq!(mounts, original);
+        }
     }
 
     #[test]

@@ -363,6 +363,8 @@ mod tests {
             dev_mgr: None,
 
             shim_instance: None,
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Idle,
         };
         let state = IdleState {
@@ -432,7 +434,7 @@ mod tests {
         assert!(state
             .bind_executor_failed(failure.to_string(), &session)
             .await
-            .is_err());
+            .is_ok());
         assert_eq!(state.executor.state, ExecutorState::Releasing);
         assert!(Arc::ptr_eq(
             state.executor.shim_instance.as_ref().unwrap(),
@@ -493,7 +495,7 @@ mod tests {
                 &session
             )
             .await
-            .is_err());
+            .is_ok());
         assert_eq!(destroyed.load(Ordering::SeqCst), 0);
         assert_eq!(state.executor.state, ExecutorState::Unbinding);
         assert_eq!(

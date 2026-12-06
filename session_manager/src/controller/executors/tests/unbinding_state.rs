@@ -168,3 +168,25 @@ async fn test_launch_task_returns_none() {
     assert!(result.is_ok());
     assert!(result.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn unbind_transition_preserves_resource_metadata() {
+    let executor = create_test_executor("executor", ExecutorState::Unbinding);
+    let mounts = std::collections::HashMap::from([(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: true,
+        },
+    )]);
+    lock_ptr!(executor).unwrap().volumes = mounts.clone();
+    let state = UnbindingState {
+        storage: create_mock_storage().await,
+        executor: executor.clone(),
+    };
+    state.unbind_executor_completed().await.unwrap();
+    let executor = lock_ptr!(executor).unwrap();
+    assert_eq!(executor.state, ExecutorState::Idle);
+    assert_eq!(executor.volumes, mounts);
+}

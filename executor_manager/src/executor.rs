@@ -406,6 +406,8 @@ mod tests {
                 entered: entered.clone(),
                 finish: finish.clone(),
             })),
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Bound,
         };
         let shim = executor.shim_instance.clone().unwrap();

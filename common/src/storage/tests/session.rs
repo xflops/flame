@@ -65,6 +65,30 @@ mod create_session {
     }
 
     #[tokio::test]
+    async fn rejects_worker_source_in_session_request() {
+        let ctx = test_context();
+        let storage = storage::new_ptr(&ctx).await.unwrap();
+        let mut attr = create_session_attr("source-in-request");
+        attr.volumes.insert(
+            "data".into(),
+            crate::apis::VolumeMount {
+                source: Some("/host/data".into()),
+                mount_path: "/workspace".into(),
+                read_only: false,
+            },
+        );
+        let error = match storage.create_session(attr).await {
+            Ok(_) => panic!("session request supplied a worker-owned source"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, crate::FlameError::InvalidConfig(_)));
+        assert!(matches!(
+            storage.get_session("source-in-request".into()).await,
+            Err(crate::FlameError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn creates_session_with_specified_resreq() {
         let ctx = test_context();
         let storage = storage::new_ptr(&ctx).await.unwrap();
@@ -172,6 +196,33 @@ mod get_session {
 
 mod open_session {
     use super::*;
+
+    #[tokio::test]
+    async fn rejects_worker_source_before_creating_a_missing_session() {
+        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        let mut attr = create_session_attr("source-in-open-request");
+        attr.volumes.insert(
+            "data".into(),
+            crate::apis::VolumeMount {
+                source: Some("/host/data".into()),
+                mount_path: "/workspace".into(),
+                read_only: false,
+            },
+        );
+        let error = match storage.open_session(attr.id.clone(), Some(attr)).await {
+            Ok(_) => panic!("OpenSession accepted a worker-owned source"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, crate::FlameError::InvalidConfig(_)));
+        assert!(error.to_string().contains("assigned by the worker"));
+        assert!(matches!(
+            storage
+                .engine
+                .get_session("source-in-open-request".into())
+                .await,
+            Err(crate::FlameError::NotFound(_))
+        ));
+    }
 
     #[tokio::test]
     async fn creates_new_session_if_not_exists() {
@@ -432,6 +483,7 @@ mod list_sessions {
                 (
                     "workspace".into(),
                     VolumeMount {
+                        source: None,
                         mount_path: "/workspace".into(),
                         read_only: false,
                     },
@@ -439,6 +491,7 @@ mod list_sessions {
                 (
                     "inputs".into(),
                     VolumeMount {
+                        source: None,
                         mount_path: "/inputs".into(),
                         read_only: true,
                     },

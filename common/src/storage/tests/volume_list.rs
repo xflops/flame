@@ -12,7 +12,7 @@ limitations under the License.
 */
 
 use super::*;
-use crate::apis::{Paging, Volume, VolumeAttributes, VolumeFilter};
+use crate::apis::{Paging, Session, Volume, VolumeAttributes, VolumeFilter, VolumeMount};
 use rpc::flame::v1 as rpc;
 
 #[tokio::test]
@@ -53,6 +53,39 @@ async fn volume_lists_use_canonical_filters_ordered_pages_and_filtered_total() {
         vec!["alpha", "beta", "gamma"]
     );
     assert_eq!(all.paging.total(), Some(3));
+
+    let mut session = Session {
+        volumes: ["gamma", "alpha"]
+            .into_iter()
+            .map(|name| {
+                (
+                    name.into(),
+                    VolumeMount {
+                        mount_path: format!("/mnt/{name}"),
+                        read_only: false,
+                        source: None,
+                    },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let filter = VolumeFilter::by_session(&session);
+    assert!(filter.paging.is_none());
+    let selected = storage.list_volumes(Some(&filter)).await.unwrap();
+    assert_eq!(
+        selected.iter().map(Volume::name).collect::<Vec<_>>(),
+        vec!["alpha", "gamma"]
+    );
+    assert_eq!(selected.paging.total(), Some(2));
+
+    session.volumes.clear();
+    let filter = VolumeFilter::by_session(&session);
+    assert_eq!(filter.names, Some(vec![]));
+    let selected = storage.list_volumes(Some(&filter)).await.unwrap();
+    assert!(selected.is_empty());
+    assert_eq!(selected.paging.total(), Some(0));
+
     for names in [vec![], vec!["missing".into()]] {
         let page = storage
             .list_volumes(Some(&VolumeFilter {

@@ -126,6 +126,7 @@ async fn create_and_open_forward_canonical_volume_mounts() {
             HashMap::from([(
                 "WorkSPACE".into(),
                 VolumeMount {
+                    source: None,
                     mount_path: "/Mixed/Workspace".into(),
                     read_only: true,
                 },
@@ -173,6 +174,7 @@ async fn mutated_duplicate_aliases_are_rejected_before_rpc() {
         .volumes(HashMap::from([(
             "workspace".into(),
             VolumeMount {
+                source: None,
                 mount_path: "/Workspace".into(),
                 read_only: false,
             },
@@ -182,6 +184,7 @@ async fn mutated_duplicate_aliases_are_rejected_before_rpc() {
     attrs.volumes.insert(
         "WORKSPACE".into(),
         VolumeMount {
+            source: None,
             mount_path: "/other".into(),
             read_only: false,
         },

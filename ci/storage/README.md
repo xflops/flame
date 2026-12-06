@@ -10,8 +10,9 @@ The fixture starts a loopback-only kernel NFS export and the official
 `registry.k8s.io/sig-storage/nfsplugin:v4.11.0` container, pinned to its official
 multi-architecture manifest digest in `e2e.sh`. It records the resolved image
 digest and kernel version in its diagnostics. The CSI daemon uses a local
-Unix socket, host networking, explicit privileged mount access, and private bind
-mount propagation: temporary Controller mounts stay inside its namespace. A host
+Unix socket, host networking, explicit privileged mount access, and explicit bind
+mount propagation: temporary Controller mounts stay private, while a dedicated
+worker publication root is shared with the host at the same absolute path. A host
 NFSv4.1 mount/write/unmount preflight is mandatory. Missing NFS modules or mount
 privileges fail the job; there is no emulation or capability skip.
 
@@ -24,9 +25,27 @@ persisted intent with `Provisioning`; delete acknowledges persisted `Deleting`.
 The manager alone performs CSI work. The test polls metadata/events for
 completion instead of treating RPC acceptance as backend completion.
 It checks the actual export for the UUID-named directory created and deleted by
-the CSI Controller. Runtime session mounting is implemented in the subsequent
-phase of the same release. The lifecycle fixture does not assert temporary
-feature gates.
+the CSI Controller. A second native `mounts.py` acceptance run starts FEM and a
+lightweight Python Host service. Host passes each session's published source
+in `VolumeMount.source` without installing the requested destination. The service
+writes through that NFS source, reuses the same process for an identical volume
+map, and requires a new executor for a different volume. It checks read-only
+writes fail with EROFS and node publications stay reserved until executor release.
+It also checks deletion rejection while in use,
+removal of cleanup journals, absence of remaining Node publication mounts and final
+backend deletion. The service does not require ObjectCacheService. Root,
+Node mount privileges and writable cgroup v2 CPU/memory delegation are mandatory;
+missing runtime prerequisites fail the fixture.
+
+A third run configures the same containerd/gVisor setup used by the CRI E2E job
+and runs the service in an image built from this checkout's Python SDK. It
+verifies creation-time CRI destination mounts, container-visible `VolumeMount.source`
+paths, read/write and read-only NFS
+access, reuse of the same service for an identical mount map, and a new service
+when the requested volume or destination changes. Container mounts and their
+volume-use reservations remain until executor release for both runtimes; cleanup must finish
+before backend deletion. The fixture does not claim flmbox sandbox mount
+acceptance.
 
 For recovery, an in-process gRPC proxy forwards opaque CSI messages to the
 real NFS driver, then deliberately loses the first successful CreateVolume and
@@ -45,6 +64,17 @@ bash ci/storage/e2e.sh setup
 uv run --project sdk/python python ci/storage/lifecycle.py \
   --binary flame-package/package/bin/flame-session-manager \
   --state "$FLAME_STORAGE_E2E_DIR"
+python_bin="$(uv run --project sdk/python python -c 'import sys; print(sys.executable)')"
+sudo env PATH="$PATH" "$python_bin" ci/storage/mounts.py \
+  --binary flame-package/package/bin/flame-session-manager \
+  --worker flame-package/package/bin/flame-executor-manager \
+  --state "$FLAME_STORAGE_E2E_DIR"
+# Optional CRI run after configuring containerd/gVisor and caching the
+# localhost:5000/flame-storage-service:ci image as in .github/workflows/e2e.yaml:
+sudo env PATH="$PATH" "$python_bin" ci/storage/mounts.py \
+  --binary flame-package/package/bin/flame-session-manager \
+  --worker flame-package/package/bin/flame-executor-manager \
+  --state "$FLAME_STORAGE_E2E_DIR" --shim cri
 bash ci/storage/e2e.sh diagnostics
 bash ci/storage/e2e.sh cleanup
 ```
@@ -52,7 +82,9 @@ bash ci/storage/e2e.sh cleanup
 Always run diagnostics and cleanup after failures. CI does this unconditionally
 and uploads only `logs/`, never the fixture's private TLS keys. Cleanup removes
 the CSI container and its temporary mount namespace, unmounts a failed preflight,
-and removes only this fixture's NFS export. Metadata remains local for diagnosis.
+deletes only journal-owned CRI sandboxes, kills only journal-owned Host executor
+cgroups, ordinarily unmounts its worker publications and removes only this
+fixture's NFS export. Metadata remains local for diagnosis.
 The tests use port 18080 (frontend) and 18081 (backend) and should run without
 another process bound to those ports.
 

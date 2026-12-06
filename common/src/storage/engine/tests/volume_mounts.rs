@@ -19,6 +19,7 @@ fn mounts(name: &str) -> HashMap<String, VolumeMount> {
     HashMap::from([(
         name.into(),
         VolumeMount {
+            source: None,
             mount_path: "/CaseSensitive/Workspace".into(),
             read_only: true,
         },

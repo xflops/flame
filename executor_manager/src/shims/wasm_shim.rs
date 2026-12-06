@@ -251,3 +251,7 @@ mod runtime {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/wasm_shim.rs"]
+mod tests;

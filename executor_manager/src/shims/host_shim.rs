@@ -658,9 +658,17 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_manager: None,
+            volume_mounts: Vec::new(),
             assignments: Default::default(),
             state: ExecutorState::Idle,
         }
+    }
+
+    #[tokio::test]
+    async fn persisted_teardown_rejects_invalid_executor_ids() {
+        let error = destroy_instance("../executor").await.unwrap_err();
+        assert!(error.to_string().contains("invalid executor id"));
     }
 
     #[test]
@@ -1103,5 +1111,42 @@ mod tests {
         assert!(shim.instance.is_none());
         assert!(shim.instance_client.is_none());
         assert!(shim.work_dir.is_none());
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn non_linux_volume_endpoints_do_not_prevent_volume_free_service_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut executor = test_executor();
+        let mut context = common::ctx::FlameClusterContext::default();
+        context
+            .cluster
+            .executors
+            .volumes
+            .insert("nfs".into(), "unix:///unused/node.sock".into());
+        executor.context = Some(context);
+        let app = ApplicationContext {
+            name: "test-app".into(),
+            shim: ShimType::Host,
+            image: None,
+            command: Some("sh".into()),
+            arguments: vec!["-c".into(), "printf compatible".into()],
+            working_directory: None,
+            environments: HashMap::new(),
+            url: None,
+            installer: None,
+        };
+        let work_dir = ExecutorWorkDir {
+            top_dir: temp.path().to_path_buf(),
+            app_dir: temp.path().join("app"),
+            socket: temp.path().join("instance.sock"),
+            auto_dir: false,
+        };
+        let mut instance =
+            HostShim::launch_instance(&app, &executor, &work_dir, &HashMap::new(), None).unwrap();
+        assert!(instance.child.wait().await.unwrap().success());
+        assert_eq!(
+            fs::read_to_string(temp.path().join("executor-1.out")).unwrap(),
+            "compatible"
+        );
     }
 }

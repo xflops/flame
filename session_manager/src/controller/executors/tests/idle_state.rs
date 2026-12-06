@@ -98,7 +98,7 @@ async fn test_bind_session_completed_fails() {
 }
 
 #[tokio::test]
-async fn test_unbind_executor_fails() {
+async fn test_unbind_executor_is_idempotent_when_idle() {
     let exe_ptr = create_test_executor("exe-1", ExecutorState::Idle);
     let state = IdleState {
         storage: create_mock_storage().await,
@@ -107,8 +107,8 @@ async fn test_unbind_executor_fails() {
 
     let result = state.unbind_executor().await;
 
-    assert!(result.is_err());
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
+    assert!(result.is_ok());
+    assert!(state.unbind_executor_completed().await.is_ok());
 }
 
 #[tokio::test]
@@ -125,4 +125,60 @@ async fn test_launch_task_fails() {
 
     assert!(result.is_err());
     assert!(matches!(result, Err(FlameError::InvalidState(_))));
+}
+
+#[tokio::test]
+async fn idle_cleanup_retries_preserve_resource_metadata() {
+    let executor = create_test_executor("exe-1", ExecutorState::Idle);
+    lock_ptr!(executor).unwrap().volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    let retained = lock_ptr!(executor).unwrap().volumes.clone();
+    let state = IdleState {
+        storage: create_mock_storage().await,
+        executor,
+    };
+    assert!(state.unbind_executor().await.is_ok());
+    assert!(state.unbind_executor_completed().await.is_ok());
+    assert_eq!(lock_ptr!(state.executor).unwrap().volumes, retained);
+}
+
+#[tokio::test]
+async fn binding_transition_preserves_resource_metadata() {
+    let executor = create_test_executor("exe-1", ExecutorState::Idle);
+    let existing = std::collections::HashMap::from([(
+        "retained".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/retained".into(),
+            read_only: false,
+        },
+    )]);
+    lock_ptr!(executor).unwrap().volumes = existing.clone();
+    let state = IdleState {
+        storage: create_mock_storage().await,
+        executor: executor.clone(),
+    };
+    let session = new_ptr(common::apis::Session {
+        id: "next-session".into(),
+        volumes: std::collections::HashMap::from([(
+            "different".into(),
+            common::apis::VolumeMount {
+                source: None,
+                mount_path: "/different".into(),
+                read_only: true,
+            },
+        )]),
+        ..Default::default()
+    });
+    state.bind_session(session).await.unwrap();
+    let executor = lock_ptr!(executor).unwrap();
+    assert_eq!(executor.state, ExecutorState::Binding);
+    assert_eq!(executor.ssn_id.as_deref(), Some("next-session"));
+    assert_eq!(executor.volumes, existing);
 }

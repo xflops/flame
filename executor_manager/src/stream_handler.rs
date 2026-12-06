@@ -539,6 +539,8 @@ mod tests {
             app_mgr: None,
             dev_mgr: None,
             shim_instance: None,
+            volume_mounts: Vec::new(),
+            volume_manager: None,
             state: ExecutorState::Idle,
         };
 
@@ -553,12 +555,14 @@ mod tests {
         assert_eq!(restored.application, "test-app");
     }
     #[tokio::test]
-    async fn heartbeats_refresh_node_status_and_stop_when_the_receiver_closes() {
+    async fn heartbeats_report_configured_drivers_without_connecting_and_stop_with_receiver() {
         let task = {
-            let manager = ExecutorManager::for_test(
-                context_with_shims(vec![Shim::Host]),
-                Arc::new(DeviceManagers::default()),
-            );
+            let mut context = context_with_shims(vec![Shim::Host]);
+            context.cluster.executors.volumes = std::collections::HashMap::from([
+                ("nfs".into(), "unix:///missing/csi.sock".into()),
+                ("configured".into(), "not a valid endpoint".into()),
+            ]);
+            let manager = ExecutorManager::for_test(context, Arc::new(DeviceManagers::default()));
             let mut handler = StreamHandler::new(manager).unwrap();
             handler.heartbeat_interval = Duration::from_millis(20);
             let (tx, mut rx) = mpsc::channel(8);
@@ -568,7 +572,13 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-                assert!(request.heartbeat.unwrap().status.is_some());
+                let info = request.heartbeat.unwrap().status.unwrap().info.unwrap();
+                assert_eq!(
+                    info.volume_drivers
+                        .into_iter()
+                        .collect::<std::collections::HashSet<_>>(),
+                    std::collections::HashSet::from(["nfs".into(), "configured".into()]),
+                );
             }
             task
         };

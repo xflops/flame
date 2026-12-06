@@ -121,7 +121,12 @@ async fn volume_create_rejects_invalid_attributes_before_reserving_names() {
             tonic::Code::InvalidArgument
         );
     }
-    assert!(flame.controller.find_volumes().await.unwrap().is_empty());
+    assert!(flame
+        .controller
+        .list_volumes(None)
+        .await
+        .unwrap()
+        .is_empty());
     create(&flame, attributes("invalid-driver")).await.unwrap();
 }
 
@@ -412,6 +417,7 @@ async fn volume_handlers_use_existing_frontend_validation_and_status_mapping() {
             volumes: std::collections::HashMap::from([(
                 "data".into(),
                 apis::VolumeMount {
+                    source: None,
                     mount_path: "/data".into(),
                     read_only: false,
                 },
@@ -508,5 +514,86 @@ async fn volume_list_uses_filtered_storage_pages_and_shared_validation() {
                 .code(),
             tonic::Code::InvalidArgument
         );
+    }
+}
+
+#[tokio::test]
+async fn bind_response_requires_current_volume_reservation() {
+    use self::rpc::backend_server::Backend;
+
+    let (flame, _directory) = service().await;
+    let storage = flame.controller.storage();
+    flame
+        .controller
+        .register_application("volume-app".into(), apis::ApplicationAttributes::default())
+        .await
+        .unwrap();
+    let volume = storage
+        .create_volume(&Volume::new(attributes("data")))
+        .await
+        .unwrap();
+    let session = flame
+        .controller
+        .create_session(apis::SessionAttributes {
+            id: uuid::Uuid::new_v4().to_string(),
+            application: "volume-app".into(),
+            resreq: Some(apis::ResourceRequirement::default()),
+            volumes: std::collections::HashMap::from([(
+                "data".into(),
+                apis::VolumeMount {
+                    mount_path: "/data".into(),
+                    read_only: false,
+                    source: None,
+                },
+            )]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    storage
+        .register_node(&apis::Node {
+            name: "volume-node".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut executor = storage
+        .create_executor("volume-node".into(), session.id.clone())
+        .await
+        .unwrap();
+    executor.ssn_id = Some(session.id.clone());
+    for state in [
+        apis::ExecutorState::Binding,
+        apis::ExecutorState::Bound,
+        apis::ExecutorState::Unbinding,
+    ] {
+        executor.state = state;
+        storage.update_executor(&executor).await.unwrap();
+        let response = Backend::bind_executor(
+            &flame,
+            Request::new(rpc::BindExecutorRequest {
+                executor_id: executor.id.clone(),
+            }),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        assert_eq!(response.session.unwrap().metadata.unwrap().id, session.id);
+        assert_eq!(response.volumes.len(), 1);
+        assert_eq!(response.volumes[0].id, volume.id);
+    }
+    for state in [apis::ExecutorState::Binding, apis::ExecutorState::Bound] {
+        executor.state = state;
+        executor.volumes.clear();
+        storage.update_executor(&executor).await.unwrap();
+        let error = Backend::bind_executor(
+            &flame,
+            Request::new(rpc::BindExecutorRequest {
+                executor_id: executor.id.clone(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message().contains("executor binding changed"));
     }
 }
