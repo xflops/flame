@@ -20,6 +20,7 @@ pub mod perf;
 pub mod pprof;
 pub mod python;
 pub mod storage;
+pub mod volumes;
 
 /// Reserved session namespace for application-owned package objects.
 pub const PACKAGE_SESSION: &str = "pkg";

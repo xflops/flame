@@ -11,9 +11,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use super::*;
-use common::apis::VolumeAttributes;
+use async_trait::async_trait;
+use common::apis::{Volume, VolumeAttributes, VolumeMount, VolumeState};
+use common::volumes::{Node, Publication, VolumeManager};
+use common::FlameError;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+type Journal = Vec<Publication>;
 
 #[derive(Default)]
 struct FakeNode {
@@ -89,14 +98,13 @@ fn fixture() -> (Volume, HashMap<String, VolumeMount>) {
 }
 
 async fn manager(path: &Path, node: Arc<FakeNode>) -> VolumeManager {
-    let mut manager = VolumeManager::prepare(
+    let manager = VolumeManager::prepare(
         path,
         &[("nfs".into(), "unix:///unused/node.sock".into())].into(),
     )
     .await
     .unwrap();
-    manager.test_node = Some(node);
-    manager
+    manager.with_node("unix:///unused/node.sock", node).unwrap()
 }
 
 #[tokio::test]
@@ -650,8 +658,11 @@ async fn recovery_preserves_publications_until_consumer_cleanup_succeeds() {
     });
     let root = directory.path().join("volumes");
     let endpoints = HashMap::from([("nfs".into(), "unix:///unused/csi.sock".into())]);
-    let mut volumes = VolumeManager::prepare(&root, &endpoints).await.unwrap();
-    volumes.test_node = Some(node.clone());
+    let volumes = VolumeManager::prepare(&root, &endpoints)
+        .await
+        .unwrap()
+        .with_node("unix:///unused/csi.sock", node.clone())
+        .unwrap();
     let mut volume = Volume::new(VolumeAttributes {
         name: "data".into(),
         driver: "nfs".into(),
@@ -693,8 +704,11 @@ async fn recovery_preserves_publications_until_consumer_cleanup_succeeds() {
 
     // Restart still sees the intent, and can retry once the group is gone.
     fs::remove_file(&group).unwrap();
-    let mut volumes = VolumeManager::prepare(&root, &endpoints).await.unwrap();
-    volumes.test_node = Some(node.clone());
+    let volumes = VolumeManager::prepare(&root, &endpoints)
+        .await
+        .unwrap()
+        .with_node("unix:///unused/csi.sock", node.clone())
+        .unwrap();
     volumes.cleanup(&stop_consumers).await.unwrap();
     assert_eq!(node.unpublishes.load(Ordering::SeqCst), 1);
     assert!(!journal.try_exists().unwrap());
@@ -714,10 +728,11 @@ async fn executor_open_loads_only_its_own_journal() {
     let unrelated = directory.path().join("journals/unrelated.json");
     fs::write(&unrelated, b"unrelated invalid journal").unwrap();
 
-    let mut reopened = VolumeManager::open(directory.path(), &HashMap::new())
+    let reopened = VolumeManager::open(directory.path(), &HashMap::new())
         .await
+        .unwrap()
+        .with_node("unix:///unused/node.sock", fake.clone())
         .unwrap();
-    reopened.test_node = Some(fake.clone());
     reopened.unpublish("executor").await.unwrap();
     assert_eq!(fake.unpublishes.load(Ordering::SeqCst), 1);
     assert!(!fake.journal.try_exists().unwrap());

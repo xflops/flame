@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import grpc
 
+from flamepy.core.aio.volume import Volume, _name
 from flamepy.core.types import (
     Application,
     ApplicationAttributes,
@@ -31,7 +32,10 @@ from flamepy.core.types import (
     TaskID,
     TaskOptions,
     TaskState,
+    VolumeAttributes,
+    VolumeFilter,
     VolumeMount,
+    VolumeState,
     _normalize_volume_mounts,
     short_name,
 )
@@ -39,15 +43,19 @@ from flamepy.proto.frontend_pb2 import (
     CloseSessionRequest,
     CreateSessionRequest,
     CreateTaskRequest,
+    CreateVolumeRequest,
     DeleteSessionRequest,
+    DeleteVolumeRequest,
     GetApplicationRequest,
     GetSessionRequest,
     GetTaskRequest,
+    GetVolumeRequest,
     ListApplicationsRequest,
     ListExecutorsRequest,
     ListNodesRequest,
     ListSessionsRequest,
     ListTasksRequest,
+    ListVolumesRequest,
     OpenSessionRequest,
     RegisterApplicationRequest,
     ResumeSessionRequest,
@@ -71,6 +79,7 @@ from flamepy.proto.types_pb2 import (
 from flamepy.proto.types_pb2 import (
     ResourceRequirement as ResourceRequirementProto,
 )
+from flamepy.proto.types_pb2 import VolumeAttributes as VolumeAttributesProto
 from flamepy.proto.types_pb2 import (
     VolumeMount as VolumeMountProto,
 )
@@ -146,6 +155,22 @@ def _session_from_proto(connection: "Connection", response) -> "Session":
     )
 
 
+def _volume_from_proto(response) -> Volume:
+    attrs = response.attributes
+    return Volume(
+        name=attrs.name,
+        id=response.id,
+        attributes=VolumeAttributes(name=attrs.name, driver=attrs.driver, parameters=dict(attrs.parameters), capacity_bytes=_optional_field(attrs, "capacity_bytes"), read_only=attrs.read_only),
+        state=VolumeState(response.state),
+        capacity_bytes=_optional_field(response, "capacity_bytes"),
+        driver_name=_optional_field(response, "driver_name"),
+        volume_handle=_optional_field(response, "volume_handle"),
+        volume_context=dict(response.volume_context),
+        read_only=attrs.read_only,
+        events=_events_from_proto(response.events),
+    )
+
+
 def _task_from_proto(response, session_id: str) -> Task:
     return Task(
         id=response.metadata.id,
@@ -199,6 +224,30 @@ def _session_spec(attrs: SessionAttributes) -> SessionSpec:
 
 async def connect(addr: str, tls_config: Optional[FlameClientTls] = None) -> "Connection":
     return await Connection.connect(addr, tls_config)
+
+
+async def _volume_operation(method: str, *args):
+    from flamepy.core.types import FlameContext
+
+    context = FlameContext()
+    async with await connect(context.endpoint, context.tls) as connection:
+        return await getattr(connection, method)(*args)
+
+
+async def create_volume(attributes: VolumeAttributes) -> Volume:
+    return await _volume_operation("create_volume", attributes)
+
+
+async def get_volume(name: str) -> Volume:
+    return await _volume_operation("get_volume", name)
+
+
+async def list_volumes(filter: Optional[VolumeFilter] = None) -> Page[Volume]:
+    return await _volume_operation("list_volumes", filter)
+
+
+async def delete_volume(name: str) -> None:
+    return await _volume_operation("delete_volume", name)
 
 
 class Connection:
@@ -283,6 +332,23 @@ class Connection:
             return await getattr(self._frontend, method)(request)
         except grpc.RpcError as error:
             raise _grpc_error(error, operation) from error
+
+    async def create_volume(self, attributes: VolumeAttributes) -> Volume:
+        """Accept provisioning; check the returned state before using the volume."""
+        wire = VolumeAttributesProto(name=_name(attributes.name), driver=attributes.driver, parameters=attributes.parameters, capacity_bytes=attributes.capacity_bytes, read_only=attributes.read_only)
+        return _volume_from_proto(await self._rpc("CreateVolume", CreateVolumeRequest(attributes=wire), "failed to create volume"))
+
+    async def get_volume(self, name: str) -> Volume:
+        return _volume_from_proto(await self._rpc("GetVolume", GetVolumeRequest(name=_name(name)), "failed to get volume"))
+
+    async def list_volumes(self, filter: Optional[VolumeFilter] = None) -> Page[Volume]:
+        filter = filter or VolumeFilter()
+        response = await self._rpc("ListVolumes", ListVolumesRequest(names=[_name(name) for name in filter.names], paging=_wire_paging(filter.paging)), "failed to list volumes")
+        return _page(response, [_volume_from_proto(volume) for volume in response.volumes])
+
+    async def delete_volume(self, name: str) -> None:
+        response = await self._rpc("DeleteVolume", DeleteVolumeRequest(name=_name(name)), "failed to delete volume")
+        _raise_for_result(response, "delete volume")
 
     async def register_application(self, name: str, app_attrs: Union[ApplicationAttributes, Dict[str, Any]]) -> None:
         if isinstance(app_attrs, dict):

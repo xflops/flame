@@ -172,12 +172,12 @@ async fn recover(ctx: &FlameClusterContext) -> Result<(), FlameError> {
     use strum::IntoEnumIterator;
 
     for shim in Shim::iter() {
-        let root = crate::volumes::executor_root(shim);
+        let root = executor::executor_root(shim);
         if !root.try_exists()? {
             continue;
         }
         let volumes =
-            crate::volumes::VolumeManager::prepare(&root, &ctx.cluster.executors.volumes).await?;
+            common::volumes::VolumeManager::prepare(&root, &ctx.cluster.executors.volumes).await?;
         volumes
             .cleanup(|id| async move { shims::destroy_instance(&id, shim).await })
             .await?;

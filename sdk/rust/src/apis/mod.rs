@@ -35,6 +35,9 @@ pub use ctx::FlameContext;
 pub use ctx::FlameContextEntry;
 pub use ctx::FlamePackage;
 
+pub use crate::client::VolumeMount;
+pub use crate::volume::{Volume, VolumeAttributes, VolumeFilter, VolumeState};
+
 pub type TaskID = String;
 pub type SessionID = String;
 pub type ApplicationID = String;

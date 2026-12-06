@@ -20,14 +20,16 @@ import string
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Dict, Optional
+from types import MappingProxyType
+from typing import Dict, Mapping, Optional
 
 from flamepy.core.client import create_session as _create_core_session
 from flamepy.core.client import get_session as _get_core_session
 from flamepy.core.client import open_session as _open_core_session
 from flamepy.core.client import resume_session as _resume_core_session
 from flamepy.core.client import suspend_session as _suspend_core_session
-from flamepy.core.types import FlameError, FlameErrorCode, ResourceRequirement, SessionState
+from flamepy.core.types import FlameError, FlameErrorCode, ResourceRequirement, SessionState, VolumeMount, _normalize_volume_mounts
+from flamepy.core.volume import Volume
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,7 @@ class Sandbox:
         self._session = session
         self._id = session.id
         self._closed = False
+        self._volumes = MappingProxyType({name: Volume(name=name, mount_path=mount.mount_path, read_only=mount.read_only) for name, mount in _normalize_volume_mounts(getattr(session, "volumes", {})).items()})
 
     @classmethod
     def create(
@@ -138,6 +141,7 @@ class Sandbox:
         sandbox_id: Optional[str] = None,
         image: Optional[str] = None,
         resreq: Optional[ResourceRequirement] = None,
+        volumes: Optional[Mapping[str, VolumeMount]] = None,
     ) -> "Sandbox":
         """Create a new sandbox.
 
@@ -149,6 +153,9 @@ class Sandbox:
             raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "sandbox_id must be a non-empty string or None")
         if image is not None and (not isinstance(image, str) or not image):
             raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "image must be a non-empty string or None")
+        mounts = _normalize_volume_mounts(volumes or {})
+        if any(not isinstance(mount, VolumeMount) or mount.source is not None for mount in mounts.values()):
+            raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "sandbox mounts require VolumeMount without a source")
         common_data = json.dumps({"image": image}).encode("utf-8")
         session = _create_core_session(
             _FLMBOX_APP,
@@ -158,6 +165,7 @@ class Sandbox:
             max_instances=1,
             batch_size=1,
             resreq=_copy_resreq(resreq),
+            **({"volumes": mounts} if volumes is not None else {}),
         )
         return cls(session)
 
@@ -170,6 +178,11 @@ class Sandbox:
         if session.application != _FLMBOX_APP:
             raise FlameError(FlameErrorCode.INVALID_ARGUMENT, f"session {session.id!r} is not a sandbox")
         return cls(session)
+
+    @property
+    def volumes(self) -> Mapping[str, Volume]:
+        """Independent file handles, restored from the session's mount map."""
+        return self._volumes
 
     @property
     def id(self) -> str:

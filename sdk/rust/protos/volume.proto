@@ -2,13 +2,13 @@ syntax = "proto3";
 
 package flame.v1;
 
-import "google/protobuf/empty.proto";
+import "types.proto";
 
 option go_package = "github.com/flame-sh/flame/sdk/go/rpc/v1";
 
-// File operations hosted by the object-cache process. Implemented in phase 4.
+// Regular-file operations hosted by the object-cache process.
 service VolumeService {
-  rpc PutFile(stream PutFileRequest) returns (google.protobuf.Empty);
+  rpc PutFile(stream PutFileRequest) returns (Result);
   rpc GetFile(GetFileRequest) returns (stream GetFileResponse);
 }
 

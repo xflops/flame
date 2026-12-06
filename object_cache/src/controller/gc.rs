@@ -13,23 +13,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use common::ctx::FlameCluster;
+use common::apis::{Volume, VolumeState};
 use common::{FlameError, PACKAGE_SESSION, SHARED_SESSION};
-use rpc::flame::v1::frontend_client::FrontendClient;
-use rpc::flame::v1::{self as flame_rpc, ListApplicationsRequest, ListSessionsRequest, Paging};
+use rpc::flame::v1::{
+    self as flame_rpc, ListApplicationsRequest, ListSessionsRequest, ListVolumesRequest, Paging,
+};
 use tokio::time::{interval, MissedTickBehavior};
-use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
-use tonic::Request;
 
 use super::Controller;
+use crate::metadata::Metadata;
 use crate::model::{ObjectFilter, ObjectKey, ObjectMetadata};
+use crate::volumes::VolumeCache;
 
-const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+const VOLUME_GC_BATCH_SIZE: usize = 1000;
 const STALE_GRACE_MILLIS: i64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,96 +63,54 @@ pub(super) struct ReconcileStats {
     pub(super) failures: usize,
 }
 
-#[async_trait]
-pub(super) trait LivenessProvider: Send {
-    /// Return validated application and session identities, including every session state.
-    async fn snapshot(&mut self, key: &ObjectKey) -> Result<LivenessSnapshot, FlameError>;
-}
-pub(super) struct FrontendLivenessProvider {
-    client: FrontendClient<Channel>,
-}
-impl FrontendLivenessProvider {
-    /// Build one lazy frontend client for application and session liveness queries.
-    pub(super) fn new(cluster: &FlameCluster) -> Result<Self, FlameError> {
-        let mut endpoint = Endpoint::from_shared(cluster.endpoint.clone()).map_err(|error| {
-            FlameError::InvalidConfig(format!(
-                "invalid FSM frontend endpoint <{}>: {}",
-                cluster.endpoint, error
-            ))
-        })?;
-        if cluster.requires_tls() {
-            let tls = match cluster.tls.as_ref() {
-                Some(tls) => tls.client_tls_config()?,
-                None => ClientTlsConfig::new().with_native_roots(),
-            };
-            endpoint = endpoint.tls_config(tls).map_err(|error| {
-                FlameError::InvalidConfig(format!(
-                    "invalid TLS configuration for FSM frontend <{}>: {}",
-                    cluster.endpoint, error
-                ))
-            })?;
-        }
-        Ok(Self {
-            client: FrontendClient::new(endpoint.connect_lazy()),
-        })
-    }
-}
-#[async_trait]
-impl LivenessProvider for FrontendLivenessProvider {
-    /// Exact owner filters make absence independent of global list size and ordering.
-    async fn snapshot(&mut self, key: &ObjectKey) -> Result<LivenessSnapshot, FlameError> {
-        let paging = Some(Paging {
-            limit: 1,
-            number: 1,
-            total: None,
-        });
-        let mut snapshot = LivenessSnapshot::default();
-        if matches!(key.session_id.as_str(), PACKAGE_SESSION | SHARED_SESSION) {
-            let mut request = Request::new(ListApplicationsRequest {
+/// Exact owner filters make absence independent of global list size and ordering.
+pub(super) async fn snapshot(
+    metadata: &dyn Metadata,
+    key: &ObjectKey,
+) -> Result<LivenessSnapshot, FlameError> {
+    let paging = Some(Paging {
+        limit: 1,
+        number: 1,
+        total: None,
+    });
+    let mut snapshot = LivenessSnapshot::default();
+    if matches!(key.session_id.as_str(), PACKAGE_SESSION | SHARED_SESSION) {
+        let response = metadata
+            .list_applications(ListApplicationsRequest {
                 names: vec![key.app_name.clone()],
                 state: None,
                 paging,
-            });
-            request.set_timeout(LIST_TIMEOUT);
-            let response = self
-                .client
-                .list_applications(request)
-                .await
-                .map_err(|error| FlameError::Network(error.to_string()))?
-                .into_inner();
-            snapshot.applications = validate_applications(response.applications)?;
-            validate_owner_page(
-                response.paging.as_ref(),
-                &key.app_name,
-                snapshot.applications.keys().map(String::as_str),
-            )?;
-        } else {
-            let mut request = Request::new(ListSessionsRequest {
+            })
+            .await
+            .map_err(FlameError::from)?;
+        snapshot.applications = validate_applications(response.applications)?;
+        validate_owner_page(
+            response.paging.as_ref(),
+            &key.app_name,
+            snapshot.applications.keys().map(String::as_str),
+        )?;
+    } else {
+        let response = metadata
+            .list_sessions(ListSessionsRequest {
                 ids: vec![key.session_id.clone()],
                 application: None,
                 state: None,
                 paging,
-            });
-            request.set_timeout(LIST_TIMEOUT);
-            let response = self
-                .client
-                .list_sessions(request)
-                .await
-                .map_err(|error| FlameError::Network(error.to_string()))?
-                .into_inner();
-            snapshot.sessions = validate_sessions(response.sessions)?;
-            validate_owner_page(
-                response.paging.as_ref(),
-                &key.session_id,
-                snapshot.sessions.keys().map(String::as_str),
-            )?;
-        }
-        Ok(snapshot)
+            })
+            .await
+            .map_err(FlameError::from)?;
+        snapshot.sessions = validate_sessions(response.sessions)?;
+        validate_owner_page(
+            response.paging.as_ref(),
+            &key.session_id,
+            snapshot.sessions.keys().map(String::as_str),
+        )?;
     }
+    Ok(snapshot)
 }
 
 #[async_trait]
-pub(super) trait GarbageCollectableStorage: Send + Sync {
+pub(crate) trait GarbageCollectableStorage: Send + Sync {
     /// List the filesystem object metadata eligible for garbage-collection classification.
     async fn list(&self, filter: &ObjectFilter) -> Result<Vec<ObjectMetadata>, FlameError>;
     /// Delete one exact stale object without waiting for readers or accepted writes.
@@ -171,30 +130,35 @@ impl GarbageCollectableStorage for Controller {
 
 pub(crate) struct GarbageCollector {
     storage: Arc<dyn GarbageCollectableStorage>,
-    liveness: Box<dyn LivenessProvider>,
+    metadata: Arc<dyn Metadata>,
     interval: Duration,
 }
 impl GarbageCollector {
     /// Configure session-aware filesystem cleanup without requiring FSM availability during startup.
-    pub(crate) fn new(
+    pub(super) fn new(
         storage: Arc<Controller>,
-        cluster: &FlameCluster,
+        metadata: Arc<dyn Metadata>,
         interval: Duration,
-    ) -> Result<Self, FlameError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             storage,
-            liveness: Box::new(FrontendLivenessProvider::new(cluster)?),
+            metadata,
             interval,
-        })
+        }
     }
     /// Reconcile periodically and keep later cycles available after transient listing or deletion failures.
-    pub(crate) async fn run(mut self) {
+    pub(crate) async fn run(self, volumes: Arc<VolumeCache>) {
         let mut ticker = interval(self.interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
             let started = std::time::Instant::now();
-            match self.reconcile(now_millis()).await {
+            let (objects, mounts) =
+                tokio::join!(self.object_gc(now_millis()), self.volume_gc(&volumes));
+            if let Err(error) = mounts {
+                tracing::warn!(%error, "cache volume cleanup failed; retrying next GC pass");
+            }
+            match objects {
                 Ok(stats) => tracing::info!(
                     candidates = stats.candidates,
                     deleted = stats.deleted,
@@ -209,7 +173,7 @@ impl GarbageCollector {
         }
     }
     /// Recheck each exact owner before conditionally deleting its observed object.
-    pub(super) async fn reconcile(&mut self, now: i64) -> Result<ReconcileStats, FlameError> {
+    pub(super) async fn object_gc(&self, now: i64) -> Result<ReconcileStats, FlameError> {
         let objects = self.storage.list(&ObjectFilter::AllObject).await?;
         let mut stats = ReconcileStats::default();
         for metadata in objects {
@@ -221,12 +185,12 @@ impl GarbageCollector {
                 }
             };
             let result = async {
-                let snapshot = self.liveness.snapshot(&key).await?;
-                if classify_stale(&snapshot, &key, metadata.creation_time, now).is_none() {
+                let observed = snapshot(self.metadata.as_ref(), &key).await?;
+                if classify_stale(&observed, &key, metadata.creation_time, now).is_none() {
                     return Ok(false);
                 }
                 stats.candidates += 1;
-                let current = self.liveness.snapshot(&key).await?;
+                let current = snapshot(self.metadata.as_ref(), &key).await?;
                 if classify_stale(&current, &key, metadata.creation_time, now).is_none() {
                     return Ok(false);
                 }
@@ -247,15 +211,94 @@ impl GarbageCollector {
         }
         Ok(stats)
     }
+    /// GC owns liveness classification; the manager only executes conditional unpublish.
+    pub(crate) async fn volume_gc(&self, volumes: &VolumeCache) -> Result<(), FlameError> {
+        let publications = volumes.publications().await;
+        let mut error = None;
+        let mut names = BTreeSet::new();
+        for (id, publication) in &publications {
+            if let Some(held) = publication.as_ref() {
+                names.insert(held.volume.name().to_owned());
+            } else if let Err(failure) = volumes.unpublish(id, publication).await {
+                // Pending cleanup never depends on a successful frontend lookup.
+                error = Some(failure);
+            }
+        }
+
+        let names: Vec<_> = names.into_iter().collect();
+        let mut current = HashMap::new();
+        for batch in names.chunks(VOLUME_GC_BATCH_SIZE) {
+            // Each name matches at most one record, so the entire filtered set
+            // fits on the first page. Never infer absence from a partial page.
+            let limit = batch.len() as i32;
+            let response = self
+                .metadata
+                .list_volumes(ListVolumesRequest {
+                    names: batch.to_vec(),
+                    paging: Some(Paging {
+                        limit,
+                        number: 1,
+                        total: None,
+                    }),
+                })
+                .await
+                .map_err(FlameError::from)?;
+            let paging = response
+                .paging
+                .ok_or_else(|| invalid("volume listing missing paging"))?;
+            if paging.limit != limit
+                || paging.number != 1
+                || paging.total != Some(response.volumes.len() as u64)
+                || response.volumes.len() > batch.len()
+            {
+                return Err(invalid(
+                    "volume listing is incomplete or has inconsistent paging",
+                ));
+            }
+            for record in response.volumes {
+                let volume = Volume::try_from(record)?;
+                uuid::Uuid::parse_str(&volume.id)
+                    .map_err(|_| invalid("volume listing returned an invalid identity"))?;
+                if !batch.iter().any(|name| name == volume.name())
+                    || current.insert(volume.name().to_owned(), volume).is_some()
+                {
+                    return Err(invalid(
+                        "volume listing returned an unexpected or duplicate name",
+                    ));
+                }
+            }
+        }
+
+        // Do not change healthy publications until every batch is complete.
+        for (id, publication) in publications {
+            let Some(held) = publication.as_ref() else {
+                continue;
+            };
+            if current
+                .get(held.volume.name())
+                .is_some_and(|volume| volume.id == id && volume.state != VolumeState::Deleting)
+            {
+                continue;
+            }
+            if let Err(failure) = volumes.unpublish(&id, &publication).await {
+                error = Some(failure);
+            }
+        }
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     #[cfg(test)]
     /// Inject validated liveness snapshots and observable storage for deterministic collection tests.
-    pub(super) fn with_dependencies(
+    pub(crate) fn with_dependencies(
         storage: Arc<dyn GarbageCollectableStorage>,
-        liveness: Box<dyn LivenessProvider>,
+        metadata: Arc<dyn Metadata>,
     ) -> Self {
         Self {
             storage,
-            liveness,
+            metadata,
             interval: Duration::from_secs(60),
         }
     }

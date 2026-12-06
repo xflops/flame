@@ -17,12 +17,12 @@ import json
 import logging
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, Mapping, Optional
 
 from flamepy.agent.sandbox import CommandResult, _decode_result, _encode_request
 from flamepy.core.client import create_session as _create_core_session
 from flamepy.core.client import open_session as _open_core_session
-from flamepy.core.types import FlameError, FlameErrorCode, ResourceRequirement, SessionAttributes
+from flamepy.core.types import FlameError, FlameErrorCode, ResourceRequirement, SessionAttributes, VolumeMount, _normalize_volume_mounts
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +191,7 @@ def open_session(
     min_instances: int = 0,
     max_instances: Optional[int] = None,
     resreq: Optional[ResourceRequirement] = None,
+    volumes: Optional[Mapping[str, VolumeMount]] = None,
 ) -> Session:
     """Create an agent session, or open or create the one named ``ssn_id``.
 
@@ -208,6 +209,7 @@ def open_session(
             resreq=resreq,
         )
     )
+    mounts = _normalize_volume_mounts(volumes or {})
     common_data = _encode_options(normalized_options)
     if ssn_id is None:
         logger.debug("Creating agent session image=%s", normalized_options.image)
@@ -217,6 +219,7 @@ def open_session(
             min_instances=normalized_options.min_instances,
             max_instances=normalized_options.max_instances,
             resreq=normalized_options.resreq,
+            **({"volumes": mounts} if volumes is not None else {}),
         )
     else:
         try:
@@ -233,6 +236,7 @@ def open_session(
                     min_instances=normalized_options.min_instances,
                     max_instances=normalized_options.max_instances,
                     resreq=normalized_options.resreq,
+                    volumes=mounts,
                 ),
             )
 

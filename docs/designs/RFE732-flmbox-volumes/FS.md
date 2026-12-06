@@ -52,8 +52,11 @@ contexts:
 
 Volume CRUD uses cluster.endpoint. Volume file methods use the configured
 cache.endpoint and its existing TLS settings. Any cache replica behind that
-endpoint may serve a request; no per-volume endpoint or sticky routing is
-required. No new client storage endpoint or FLAME_STORAGE_ENDPOINT is needed.
+endpoint may serve a request; no per-volume endpoint or fixed owner is required.
+SDKs send the canonical volume name in `x-flame-volume` as an optional gateway
+consistent-hash hint. The RPC body remains authoritative for volume lookup and
+permissions; affinity is not a correctness requirement. No new client storage
+endpoint or FLAME_STORAGE_ENDPOINT is needed.
 Existing FLAME_CACHE_ENDPOINT behavior stays unchanged. Missing volume
 configuration must not break compute/cache operations.
 
@@ -102,11 +105,14 @@ under review. Reject unsupported or mismatched capabilities.
 
 cache.volumes maps aliases directly to local Node endpoints.
 Reuse the existing cache.gc.interval (default 60 seconds) for volume mount
-cleanup. Each pass unmounts publications with a zero local active-operation
-count, including existing volumes; remount on the next request. No separate
-idle timeout, last-used threshold or Session Manager consumer registry is
-required. FEM publications for every runtime remain until service destruction
-at executor release; session leave only removes session/sandbox consumers.
+cleanup. Retain healthy publications while their volume has the same UUID and
+is not Deleting. A pass tries to unmount after a complete filtered ListVolumes result confirms
+an absent name, Deleting, or a different UUID, even if a transfer is active. Failed unpublish
+retains durable intent and retries later. Failed, malformed or incomplete lists retain healthy mounts;
+uncertain cleanup intent is reconciled separately. No idle
+timeout, last-used threshold, FSM cleanup callback, or distributed consumer
+registry is required. FEM publications remain until service destruction at
+executor release; session leave only removes session/sandbox consumers.
 Existing cache.storage remains object storage, not a
 volume mount root. Volume mount targets and journals live in a separate internal
 directory whose exact configuration remains to be specified.
@@ -265,14 +271,29 @@ the named volume through Session Manager, then mounts the shared filesystem on
 demand using its own local CSI Node plugin. No transfer endpoint is stored in
 volume metadata. Volume maps do not impose cache placement or ownership rules.
 
-Each replica tracks only its own mount publications and active operations.
-The existing cache.gc.interval drives cleanup of zero-operation local mounts;
-a later request remounts as needed. No cross-replica signaling, mount registry or
-sticky routing is required. Worker session mounts remain independent of these
-cache mounts. All serving replicas must have compatible Node-plugin configuration
-and access to the shared backend. Existing cached-object ObjectRef routing and
-object GC remain unchanged. A failed transfer is reported to the caller;
-ambiguous writes are not automatically retried against another replica.
+Each replica tracks only its own mount publications. Healthy same-UUID
+publications remain mounted across file calls. The existing cache.gc.interval
+tries cleanup once complete filtered ListVolumes results confirm absent names,
+Deleting, or replacement, regardless of active transfers. Failed, malformed or
+incomplete lists retain healthy publications for
+retry. Busy or failed unpublish keeps durable intent and retries on a later pass;
+incomplete or uncertain publication/cleanup must finish before reuse. File
+operations hold no GC lease and do not delay backend deletion or cache cleanup.
+No cross-replica signaling, mount-owner registry, or FSM callback is required.
+Worker session mounts remain independent of these cache mounts. All serving
+replicas must have compatible Node-plugin configuration and shared backend access.
+
+SDKs include `x-flame-volume` with the canonical name on each file RPC. An optional
+gateway may consistently hash this header to improve reuse of retained mounts;
+the body name remains authoritative, and requests may still use any replica.
+Rebalancing can leave multiple local mounts for one volume. Each replica's GC
+independently removes stale mounts when the volume is gone, deleting, or replaced;
+healthy same-UUID mounts need not be discarded after a topology change. See the
+[two-FOC Envoy example](../../../object_cache/envoy.yaml). Its fixed 4096 ring
+entries control distribution, not replica, volume, or mount limits. Existing
+cached-object ObjectRef routing and object GC remain unchanged. A failed transfer
+is reported to the caller; ambiguous PUTs are not automatically retried against
+another replica.
 
 ### CLI
 
@@ -319,11 +340,11 @@ following is a proposed transfer sketch, not a stable wire contract:
 syntax = "proto3";
 package flame.v1;
 
-import "google/protobuf/empty.proto";
+import "types.proto";
 
 // Separate file API hosted by the existing object-cache process.
 service VolumeService {
-  rpc PutFile(stream PutFileRequest) returns (google.protobuf.Empty);
+  rpc PutFile(stream PutFileRequest) returns (Result);
   rpc GetFile(GetFileRequest) returns (stream GetFileResponse);
 }
 
@@ -369,15 +390,15 @@ avoid buffering the file. Worker file I/O never passes through this server.
 
 Both directions use VolumeFileHeader with the volume name, relative path, exact
 size and SHA-256. Require one header as the first message; reject missing,
-duplicate or out-of-order headers and invalid digest lengths. There is no
-completion footer or FileTransferResult. Empty files still have a header and
+duplicate or out-of-order headers and invalid digest lengths. GET has no completion footer; PUT returns the shared Flame Result. Empty files still have a header and
 the SHA-256 of empty content. Zero data chunks are valid for them.
 
 For PUT, the SDK hashes the local file in a bounded-memory pass before sending
 the header and chunks. The server writes a temporary file beneath the destination
 parent, counts bytes and hashes the received data. It requires the declared
 length/digest to match before syncing and atomically publishing the file.
-An empty response acknowledges successful publication; failures use gRPC status.
+A Flame Result with return_code = 0 acknowledges successful publication.
+Clients reject a nonzero result; transport and validation failures use gRPC status.
 Default no-overwrite requires an atomic no-replace operation; an existence check
 followed by ordinary rename is insufficient. The overwrite option belongs to
 the initial request envelope, not the shared file header.
@@ -442,8 +463,10 @@ flowchart TB
     State[("Session Manager durable state<br/>Volumes · Sessions · Mount status")]
     Controller["Shared CSI Controller"]
     subgraph Transfer["Any object-cache replica · repeated per replica"]
-        Files["VolumeService<br/>Authorization · File streaming"]
-        VM["Internal Volume Manager<br/>Lazy mount · Active operations · GC"]
+        Files["VolumeService gRPC adapter<br/>Thin handlers"]
+        Metadata["Shared metadata/mod.rs client<br/>TLS · Deadlines · Name validation"]
+        VM["Internal Volume Manager<br/>Resolve / Authorize · Transfers · Journals"]
+        GC["Existing GC<br/>Owner validation · Liveness · Cleanup policy"]
         CacheNode["Local CSI Node plugin"]
         CacheMount["Volume mount"]
         Objects["Existing ObjectCacheService<br/>Separate object format / GC"]
@@ -461,12 +484,15 @@ flowchart TB
     SM <--> State
     SM -->|"CSI Controller gRPC"| Controller
     Controller --> Shared
-    Files -->|"Resolve / Authorize volume"| SM
-    Files --> VM
+    Files -->|"Upload / Download"| VM
+    VM -->|"Fresh volume lookup"| Metadata
+    GC -->|"Volume / Application / Session queries"| Metadata
+    Metadata -->|"One configured lazy frontend connection"| SM
+    GC -->|"Snapshot publications / Conditional unpublish"| VM
     VM -->|"CSI Node gRPC"| CacheNode
     CacheNode --> Shared
     CacheNode --> CacheMount
-    Files <-->|"Regular file I/O"| CacheMount
+    VM <-->|"Regular file I/O"| CacheMount
     SM <-->|"Bind descriptors / Mount cleanup status"| FEM
     FEM -->|"CSI Node gRPC"| Node
     Node --> Shared
@@ -615,10 +641,9 @@ may survive that loss and require operator cleanup; process exit does not imply
 backend deletion. Use filesystem storage for restart-safe recovery.
 
 Cache/FEM local journals record publication identity, target, access mode and
-operation progress. Cache has no session binding or cache volume-binding record;
-its runtime mount entry and active-operation count exist only for local I/O/GC.
-Cache active-operation counts and publication/GC state are
-local; there are no transfer consumer records reported to Session Manager.
+cleanup intent. Cache has no session binding, active-operation count, or file-I/O
+lease. Its mount publications and GC state are local; no transfer consumer
+records are reported to Session Manager.
 Auth policy, protocol numbering, state-store migrations and application/session
 defaults remain review items.
 
@@ -663,49 +688,72 @@ quiescent users are required; lazy detach does not prove users stopped.
 
 #### Object-cache Volume Manager
 
-Each cache replica mounts lazily on its first transfer and reuses its own
-compatible publications for the same internal volume identity. Different
-replicas may mount the same volume independently; no coordination is required
-for local mount acquisition or cleanup. Every PUT/GET acquires an operation
-guard before filesystem access. Under the mount-state lock, acquisition reserves
-an active reference before publishing/opening files. Concurrent requests share
-the mount
-and each hold a reference; do not hold the lock across file or network I/O.
+The gRPC handlers delegate to `VolumeCache`, which owns upload/header parsing,
+path validation, fresh `metadata.get_volume` lookups, permission checks, file I/O,
+publications and journals. Top-level `object_cache/src/metadata/mod.rs` builds one
+configured lazy frontend client exposing `get_volume`, `list_volumes`, `list_applications` and
+`list_sessions`. The controller/GC and `VolumeCache` share its `Arc`; TLS, query
+deadlines, volume-name normalization and returned-name validation live in that
+module. GC owns liveness classification, exact owner-page validation and
+conditional unpublish policy. Each existing GC pass reconciles objects and
+volumes concurrently using this same metadata client, without another connection.
 
-Hold the guard throughout hashing, streaming, filesystem commit and descriptor
-cleanup. Release it on success, error or cancellation only after all associated
-I/O has stopped and files are closed. Scope guards so the lifetime is visible;
-disconnected streams must not release a reference while background I/O continues.
-GET's pre-hash pass and response stream use the same guarded operation.
+Each cache replica mounts lazily on its first transfer and reuses compatible
+publications for the same internal volume identity. Different replicas may mount
+the same volume independently; acquisition and cleanup do not need coordination
+between replicas. Serialize publication changes and GC under the local mount-state
+lock, then release it before hashing or streaming file bytes. File operations do
+not acquire a lease, increment an activity count, or prevent GC from unpublishing.
 
-At each cache.gc.interval pass, atomically select zero-count publications and
-mark them UNMOUNTING under the same lock used by acquisition. No last-used
-threshold is needed. A request acquiring first prevents collection. A request
-arriving after UNMOUNTING waits for cleanup and then remounts. Reserve references
-while a mount is being prepared so GC cannot collect it between readiness and
-first file access. Failed acquisition releases its reservation after rollback.
+Each deployment replica uses its own local publication root. On startup, the
+cache reconciles its durable publication intents before listening. I/O workers
+own their descriptors through close, including after RPC cancellation; file I/O
+does not delay the cache's mount GC.
 
-GC may unmount any unused publication, whether its volume still exists or has
-been deleted. No volume/session lookup is required merely to release a local
-mount. Authorize and resolve current volume metadata for every new file request
-as described above; never reuse an old resource's mount for a same-name
-replacement. Session Manager continues to own backend deletion independently of
-these local counters and may delete during active transfers as agreed.
+At each cache.gc.interval pass, GC snapshots the manager's publications and
+first attempts cleanup of pending (`None`) intents without metadata. For mounted
+(`Some`) publications, shared `metadata.list_volumes` queries only their canonical
+names, deduplicated and sorted into batches of at most 1,000 names. Each request
+uses page number 1 and a limit equal to its batch size, with at most one record
+per filtered name. Require complete results with correct paging/total matching
+the record count, no unexpected or duplicate names, and valid UUIDs. Collect and
+validate all batches before selecting any healthy publication for cleanup; skip
+listing when there are no mounted names.
 
-GC calls local NodeUnpublishVolume, not Controller DeleteVolume. Remove local
-mountpoint/journal state only after successful unmount; never recursively delete
-files through a live mount. Busy/failed unmount remains journaled for retry.
-On process restart, reconcile journaled publications and confirmed prior-process
-termination before treating them as unused; do not persist stale operation
-counts as evidence of live transfers. Local GC does not delete volume data.
+Retain a mount while the named volume has its original UUID and is not Deleting.
+A name absent from a complete filtered result, Deleting, or a replacement UUID
+triggers an unpublish attempt even if a transfer is active. Failed, malformed or
+incomplete lists preserve all healthy publications for retry. Pending cleanup
+has already been attempted even if listing fails. GC calls conditional
+`unpublish(id, snapshot)` only when cleanup is needed; snapshot identity preserves
+newer publications, including a republished UUID, if listing races publication
+changes.
+
+Make a selected target unavailable for new operations while cleanup is attempted.
+New requests still resolve current metadata and must not reuse an old resource's
+mount for a same-name replacement. Backend deletion or local unpublish may make
+an active transfer fail, partly progress, or finish; cache cleanup does not wait
+for a transfer-drain acknowledgement. A transfer may also encounter the
+underlying local target directory after unmount. Shared cleanup only removes
+empty target directories and never recursively deletes their contents; failed
+removal remains journaled. An interrupted PUT is not automatically
+retried because its write may already have committed. Existing GC supplies the
+cleanup trigger; no FSM callback or distributed owner registry is introduced.
+
+GC delegates local NodeUnpublishVolume to the manager, not Controller DeleteVolume. Remove local
+mountpoint/journal state only after successful unpublish; never recursively
+delete files through a live mount. Busy or failed unpublish retains durable
+intent and retries on a later pass. These local publications are independent of
+FEM's runtime-consumer sequencing. GC unmounts sources and never deletes volume
+data.
 
 #### Deletion
 
 Reject deletion while any referencing session is open or any executor holds the
 volume, including pending bind and failed/unconfirmed unbind cleanup. Check
 existing authoritative session/executor state, not only running tasks or
-session IDs. Normal successfully unbound idle executors have no session mounts.
-Deletion does not close sessions, retire executors or wait for them to release
+session IDs. Idle executors retain their initial publication reservations until
+executor release. Deletion does not close sessions, retire executors or wait for them to release
 storage. Callers retry after normal cleanup. Unknown worker state blocks
 eligibility; heartbeat expiry and record removal are not unmount confirmation.
 
@@ -737,18 +785,21 @@ based API requests may resolve a same-name replacement.
   measure real NFS throughput before making performance claims. Mount on bind,
   not on each task; cache-service mounts amortize repeated file calls.
 - **Scalability:** the configured cache service distributes requests across
-  replicas, each mounting and collecting its local publications independently.
-  One Controller affects provisioning throughput/availability, not the mounted
-  data path.
+  replicas. Optional consistent hashing of `x-flame-volume` improves mount reuse;
+  ring entries are distribution parameters, not replica or volume limits.
+  Rebalancing can leave duplicate publications, and each replica collects stale
+  local mounts independently. One Controller affects provisioning throughput and
+  availability, not the mounted data path.
 - **Reliability:** persist operation intent and bind state before side effects.
   Preserve uncertain worker cleanup across GC. A later request may use another
   cache replica, but interrupted transfers are not transparently resumed and
   ambiguous writes are not automatically retried. Define deadlines/backoff
   explicitly.
-- **Resource usage:** idle workers keep service instances but no session mounts.
-  Cache GC collects zero-operation mounts each pass. Active operations and
-  failed cleanup consume resources and need metrics. NFS capacity is backend-
-  managed, without implied hard quotas.
+- **Resource usage:** idle workers retain their service instances and initial
+  publications until executor release. Caches retain healthy same-UUID mounts
+  across requests and try to unpublish stale mounts regardless of active file I/O.
+  Lookup errors retain healthy mounts; failed unpublish retains intent for retry. NFS capacity is
+  backend-managed, without implied hard quotas.
 - **Security:** use volume-level server authorization for every file operation.
   Sandbox mount flags are not file API permissions. Protect secrets and mount
   privileges, enforce read-only exposure and path confinement. Host native code
@@ -806,10 +857,19 @@ standalone support. Use the existing SDK jobs or a shared test harness for:
   changed maps require new executors, and node publications survive unbind until
   executor release confirms service destruction and source cleanup.
 - Open-session/executor-use deletion rejection, accepted transfer/delete races,
-  and zero-operation cache GC without interrupting ordinary active transfers.
-- Requests served by different cache replicas, independent zero-operation mount
-  GC on each replica, persistence across session closure, restart cleanup and
-  object-GC separation.
+  and stale-mount GC that may race active file transfers.
+- Retention of healthy same-UUID mounts, unpublish attempts after
+  absent names in complete filtered ListVolumes results, Deleting, or name
+  replacement even during file I/O; failed/malformed/incomplete-list retention;
+  and durable retry after busy or failed unpublish.
+- Sorted, deduplicated mounted-name batches (at most 1,000), page number 1 and
+  batch-sized limits; reject invalid paging/totals, unexpected/duplicate names
+  and invalid UUIDs. Validate all batches before healthy-mount cleanup, including
+  a failing later batch; attempt pending cleanup first despite list failures,
+  and skip listing with no mounted names.
+- Requests served by different cache replicas, canonical-name gateway hashing,
+  independent stale-mount GC after rebalance, persistence across session closure,
+  restart cleanup and object-GC separation.
 
 Missing NFS/mount capability must fail the dedicated integration job rather
 than silently skip it. Use bounded waits and deterministic barriers for races;
@@ -824,8 +884,9 @@ Exact job names and runner setup will be finalized with implementation.
 
 Create a named volume through the core SDK. After readiness, create a session
 with its name-keyed mount map. FEM mounts before session entry; tasks use normal
-filesystem paths. On session leave, FEM unmounts before the executor becomes
-idle. Bind another session using a different map without recreating the service.
+filesystem paths. Session leave removes the sandbox consumer while FEM retains
+its publications and service until executor release. Reuse the same mount map
+with that executor; a different map requires a new executor/service.
 Data survives closure and executor replacement until explicit volume deletion.
 
 ### Basic: put input and get output

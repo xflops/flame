@@ -109,6 +109,7 @@ pub async fn connect_with_tls(
     Ok(Connection {
         channel,
         watch_managers: Arc::default(),
+        cache_channel: None,
     })
 }
 
@@ -147,6 +148,7 @@ impl SessionFilter {
 #[derive(Clone)]
 pub struct Connection {
     pub(crate) channel: Channel,
+    pub(crate) cache_channel: Option<Channel>,
     watch_managers: MutexPtr<HashMap<SessionID, Arc<WatchManager>>>,
 }
 

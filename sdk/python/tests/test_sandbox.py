@@ -301,3 +301,37 @@ def test_invalid_output_json(core, raw):
     with pytest.raises(FlameError) as exc:
         box.run("ls")
     assert exc.value.code == FlameErrorCode.INTERNAL
+
+
+def test_sandbox_copies_mount_requests_and_restores_independent_file_handles(core):
+    from dataclasses import FrozenInstanceError
+
+    from flamepy import VolumeMount
+
+    mounts = {"WorkSPACE": VolumeMount("/workspace", read_only=True)}
+    core.session.volumes = {"workspace": mounts["WorkSPACE"]}
+    box = Sandbox.create(volumes=mounts)
+    assert core.create_kwargs["volumes"] == core.session.volumes
+    mounts.clear()
+    assert list(box.volumes) == ["workspace"]
+    handle = box.volumes["workspace"]
+    assert handle.name == "workspace"
+    assert handle.mount_path == "/workspace"
+    assert handle.read_only
+    with pytest.raises(TypeError):
+        box.volumes["other"] = handle
+    with pytest.raises(FrozenInstanceError):
+        handle.mount_path = "/other"
+    box.close()
+    # Closure does not revoke independent volume file methods.
+    assert box.volumes["workspace"] is handle
+    restored = Sandbox.connect("sandbox-1")
+    assert restored.volumes == box.volumes
+
+
+def test_sandbox_rejects_worker_source_in_client_mount_request(core):
+    from flamepy import VolumeMount
+
+    with pytest.raises(FlameError):
+        Sandbox.create(volumes={"workspace": VolumeMount("/workspace", source="/host/private")})
+    assert core.create_kwargs is None

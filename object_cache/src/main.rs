@@ -18,8 +18,10 @@ use clap::Parser;
 use common::ctx::FlameClusterContext;
 
 mod controller;
+mod metadata;
 mod model;
 mod storage;
+mod volumes;
 
 #[derive(Parser)]
 #[command(name = "flame-object-cache")]

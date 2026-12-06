@@ -5,10 +5,10 @@ Specification: [FS.md](FS.md).
 
 Implementation is organized into five phases. Phase 1 foundations are
 implemented. Phase 2 adds lifecycle operations and mandatory real-NFS CSI
-E2E coverage. Phase 3 runtime mounts are implemented locally with acceptance
-coverage added to that job; transfers remain pending. Session Manager owns
-volume lifecycle
-and uses its session/executor state rather than a separate consumer registry.
+E2E coverage. Phase 3 runtime mounts are merged in PR #739. Phase 4 file
+transfers and SDKs are implemented locally; full Linux transfer acceptance
+remains Phase 5 work. Session Manager owns volume lifecycle and uses its
+session/executor state rather than a separate consumer registry.
 The object-cache process hosts VolumeService. FEM publishes sources for session
 execution while retaining service instances. CRI installs container destinations;
 Host forwards published sources for applications such as flmbox. NFS is first;
@@ -34,7 +34,7 @@ configuration without enabling CSI operations or volume-backed execution.
   mounts recorded until confirmed cleanup. Persist recovery information through
   session unbinding and serialization; legacy records default to no volumes.
 - Add VolumeService protocol with the shared VolumeFileHeader(name, path, size,
-  sha256), PutFile returning Empty and GetFile streaming header/data. Keep
+  sha256), PutFile returning the shared Flame Result and GetFile streaming header/data. Keep
   protocol mirrors and Python/Rust generation paths aligned.
 - Add direct endpoint maps at cluster.volumes, cluster.executors.volumes and
   cache.volumes. Preserve cluster.storage/cache.storage and cache.gc.interval;
@@ -209,8 +209,8 @@ open sessions, pending binds and unresolved executor cleanup.
 
 ## Phase 3: Session mounts
 
-**Status:** Implemented locally; Linux real-NFS acceptance is wired into the
-required storage CI job and remains to be executed for this change.
+**Status:** Merged in PR #739. Linux real-NFS runtime acceptance is wired into
+the required storage CI job.
 
 The backend bind reply includes resolved UUID/backend records after authoritative
 executor mount-use reservation. Node registration and heartbeats advertise only
@@ -274,7 +274,7 @@ before clearing reservations. Failures/restarts must preserve this ordering.
 
 ## Phase 4: File transfers and SDKs
 
-**Status:** Pending.
+**Status:** Implemented locally; verification and integration acceptance are documented below.
 
 - Host VolumeService alongside ObjectCacheService, preserving object RPCs,
   storage format and GC. Add volume-level authorization, safe relative-path
@@ -286,21 +286,76 @@ before clearing reservations. Failures/restarts must preserve this ordering.
   shared header first; the SDK verifies all received bytes after successful
   gRPC completion before local publication. Define atomic no-overwrite behavior
   and preserve ambiguous-write errors without blind retries.
-- Add lazy cache mounts and local active-operation guards across preparation,
-  hashing, streaming, commit and file close. cache.gc.interval collects zero-count
-  publications under the same state lock used by acquisition. Journal/retry
-  failed cleanup. Each replica manages its own mounts and counters without
-  cross-replica coordination. GC unmounts locally and never deletes volume data.
+- Add lazy cache mounts and retain healthy same-UUID publications across calls.
+  cache.gc.interval tries to unpublish after complete filtered ListVolumes results
+  confirm absent names, Deleting, or replacement,
+  regardless of active file I/O. No I/O lease or active-operation count is needed.
+  Failed, malformed or incomplete lists retain healthy mounts; pending cleanup
+  intent is attempted first without metadata.
+  Busy or failed unpublish retains durable intent and retries on a later pass.
+  Each replica manages its own mounts; no FSM callback or distributed owner
+  registry is needed. GC unmounts sources and never deletes volume data.
 - Add Python and Rust core CRUD/file clients. Rust includes common exports,
   Connection operations and typed session/context maps, without a sandbox/agent
   wrapper. Add Python-only sandbox.volumes[name] handles and map restoration on
   reconnect.
 - File RPCs use name-based volume authorization, without session/transfer IDs or
-  volume generations. Backend deletion may race transfers under the contract.
+  volume generations. SDKs send canonical `x-flame-volume` metadata for optional
+  consistent-hash gateway affinity; the RPC body remains authoritative. Affinity
+  is not needed for correctness. Rebalancing can leave duplicate mounts that each
+  replica's existing GC reconciles when stale. Backend deletion may race transfers;
+  interrupted or ambiguous PUTs are never automatically retried.
 
 **Completion checkpoint:** Python/Rust uploads and downloads interoperate,
 checksums and path restrictions are enforced, session-independent transfers
-work, and cache GC cannot interrupt ordinary active operations.
+work, and deleted-volume cleanup can race file transfers without an I/O lease;
+failed unpublish retains durable intent for retry.
+
+Local implementation reuses `common::volumes::VolumeManager` in FEM and cache,
+including CSI clients, publication intent, journal replay and target cleanup.
+FEM retains executor orchestration. Cache gRPC handlers delegate to `VolumeCache`,
+which owns upload/header parsing, path validation, fresh `metadata.get_volume`
+lookups, permission checks, file I/O, publications and journals. Top-level
+`object_cache/src/metadata/mod.rs` builds one configured lazy frontend client exposing
+`get_volume`, `list_volumes`, `list_applications` and `list_sessions`, shared by `Arc` with the
+controller/GC and `VolumeCache`. TLS, query deadlines, volume-name normalization
+and returned-name validation are centralized in that module. GC owns liveness
+classification, exact owner-page validation and conditional unpublish policy;
+its existing pass reconciles objects and volumes concurrently through the same
+metadata client without another connection. It snapshots manager publications
+and conditionally calls `unpublish(id, snapshot)` for stale or uncertain intent. Snapshot identity
+preserves newer publications, including a republished UUID, if listing races
+publication changes. Pending (`None`) intent cleanup is attempted first without
+metadata. Mounted (`Some`) publications contribute only their canonical names to
+shared `metadata.list_volumes`: deduplicate and sort names into batches of at
+most 1,000, requesting page number 1 with a limit equal to the batch size and at
+most one record per filtered name. Validate complete paging/total against record
+count, reject unexpected/duplicate names and invalid UUIDs, and collect and
+validate all batches before unpublishing any healthy mount. Failed, malformed or
+incomplete lists preserve all healthy mounts for retry. No mounted names means
+no listing.
+The cache stores UUID-keyed publication intents under
+`$FLAME_VOLUME_ROOT/cache` (default `/var/flame/volumes/cache`), with each
+deployment replica configured to use its own local publication root. It cleans
+restart journals before listening and serializes
+acquisition and stale-publication GC. Healthy same-UUID mounts survive idle
+periods. A name absent from a complete filtered ListVolumes result, Deleting, or
+replacement triggers cleanup regardless of active transfers; failed, malformed
+or incomplete lists retain healthy mounts, and pending intent still reconciles.
+Busy or failed unpublish remains journaled for a later retry.
+Background I/O owns its descriptors through close, including after RPC
+cancellation; it does not block the cache's mount GC. A transfer
+may reach the underlying local target directory after unmount; the shared manager
+only removes empty targets, never their contents, and journals failed cleanup.
+Directory-relative file operations, private staging and atomic rename/link
+preserve confinement and no-overwrite semantics.
+Python sync/async and Rust core expose name-based CRUD and file handles; Python
+sandbox volume maps survive reconnect. PutFile returns the shared Flame Result;
+its request framing is unchanged. Local workspace/SDK suites and explicit Python-to-Rust/Rust-to-Python transfers pass,
+including empty and multi-MiB binary files. Cancellation, integrity, atomic
+no-overwrite, path replacement, name reuse, restart and uncertain cleanup have
+regression coverage. Real Linux NFS transfers and cross-runtime acceptance
+remain Phase 5 requirements.
 
 ## Phase 5: Integration acceptance
 
@@ -314,7 +369,9 @@ work, and cache GC cannot interrupt ordinary active operations.
   and unconditional cleanup. Test fully standalone services without kubelet.
 - Cover Rust/Python interoperability, flmrun/custom services and Python sandbox
   volumes, retained-instance rebind, crash recovery, deletion rejection and
-  accepted transfer/delete races, plus zero-operation mount GC.
+  accepted transfer/delete races, retained healthy publications, failed/malformed/incomplete-list
+  retention, and stale-mount unpublish attempts during active transfers. Exercise
+  optional gateway affinity and independent replica cleanup after rebalance.
 - Missing NFS/mount capability must fail rather than silently skip. Wire the
   result into GitHub's required checks without prerequisite-skip loopholes;
   validate the runner's real mount capability before making it a merge gate.
@@ -335,7 +392,8 @@ The object-cache transfer service is not a deletion barrier. Active transfers
 may race deletion and fail, partly progress or finish; no drain acknowledgment,
 transfer consumer registry or prior cache unmount is required. SDK writes are
 not automatically retried after ambiguous failures. Cache cleans its stale local
-mounts through zero-operation GC and restart reconciliation.
+mounts after confirmed absence/deletion/replacement even during active file I/O,
+retrying failed unpublish from durable intent and reconciling after restart.
 
 ## Verification matrix
 
@@ -351,7 +409,7 @@ mounts through zero-operation GC and restart reconciliation.
 | Standalone provisioning | Real NFS Controller integration works without Kubernetes storage resources |
 | Create retry | Same name/normalized attributes and internal UUID as CSI name recover one resource after lost replies |
 | Public names | All maps and lookups use names; name-based file handles resolve current volumes; old local mount targets never become replacement resources |
-| Cache replicas | Any replica serves direct/sandbox-exposed file calls through the configured cache endpoint; mounts and zero-operation GC are independent per replica |
+| Cache replicas | Any replica serves file calls; optional canonical x-flame-volume hashing improves reuse without ownership; each replica independently cleans stale mounts after rebalance |
 | Session bind | Preserve allocation use; executor publishes before runtime creation; shims expose prepared sources before tasks |
 | Session unbind | Tasks/leave hooks finish; every runtime retains node publications and reservations until executor release |
 | Rebind | Every retained executor requires its exact initial map, including empty maps; changed maps use a different executor |
@@ -361,18 +419,20 @@ mounts through zero-operation GC and restart reconciliation.
 | Session context | Typed name-keyed fields persist/decode consistently; no volume authority in common_data |
 | Sandbox handles | Reconnect restores the volume map; file methods use volume-level permissions independently of session mount flags |
 | Independent handles | Direct put/get work before sandbox creation and after closure |
-| Regular-file I/O | Shared VolumeFileHeader in both directions; bounded-memory binary/empty/large transfers; no footer/result wrapper |
+| Regular-file I/O | Shared VolumeFileHeader in both directions; bounded-memory binary/empty/large transfers; PUT returns Flame Result and GET has no footer |
 | Download integrity | Compare final size/SHA-256 with initial header after EOF and successful gRPC; mismatches/truncation preserve local destination |
 | Header validation | Reject missing/duplicate/late headers, invalid digest length and extra bytes; empty files use the empty-content digest |
 | Path safety | Reject absolute/traversal/symlink/special paths; resist replacement races |
 | Retry behavior | Lost PUT response stays ambiguous; SDK does not blindly repeat writes |
-| Mount GC | Each cache.gc.interval pass unmounts zero-operation mounts regardless of volume/session existence; next use remounts |
-| Operation guard | Cover prepare/hash/stream/commit/close; cancellation and errors release only after I/O stops; no leak/underflow |
-| Acquire versus GC | Atomically reserve/count or mark UNMOUNTING; concurrent use cannot start on a mount selected for cleanup |
+| Mount GC | Retain healthy same-UUID mounts; names absent from complete filtered ListVolumes results, Deleting or replacement trigger conditional unpublish even during transfers; failed/malformed/incomplete lists retain all healthy mounts; failed cleanup keeps durable intent for retry |
+| GC list validation | Query only sorted, deduplicated mounted canonical names in batches of at most 1,000; page number 1, batch-sized limit; reject incorrect paging/totals, unexpected/duplicate names or invalid UUIDs; a failing later batch prevents all healthy-mount cleanup |
+| GC pending intent | Attempt pending (`None`) cleanup before listing even when lists fail; skip listing with no mounted names |
+| I/O ownership | Workers own descriptors through close, including after cancellation; file I/O does not hold a GC lease |
+| Acquire versus GC | Serialize publication changes and cleanup; a selected target is unavailable for new operations, but active transfers do not delay unpublish |
 | Object GC separation | Volume files persist across session/cache-object GC and are never treated as cached objects |
 | Delete rejection | Open sessions, pending binds, mounted executors and unknown cleanup reject without automatic retirement |
 | Delete race | Eligibility serializes with new references/binds; accepted deletion need not drain active transfers |
-| Cache stale mount | Backend deletion may leave a local mount; zero-operation GC handles it without touching a same-name replacement |
+| Cache stale mount | GC attempts confirmed absent/deleting/replaced publication cleanup regardless of file I/O; busy/failed unpublish retries later; replacement resources use separate targets |
 | Node GC/restart | Executor cleanup identity survives record GC/session-ID clearing; unknown workers do not imply unmount |
 | Shared writes | Multi-worker ordinary I/O works; applications coordinate overlapping writes |
 
@@ -392,7 +452,8 @@ unbind and verify the retained instance and sources survive until executor relea
 through a direct Volume handle. Rebind with different volumes. Reject deletion
 while another session/executor uses storage, then accept after cleanup and
 exercise an intentionally racing transfer. Verify serving through different
-cache replicas and independent local mount GC, permissions,
+cache replicas, optional name-hash affinity, and independent stale-mount GC,
+failed/malformed/incomplete-list retention, permissions,
 restart recovery and object-GC separation. Repeat with Kubernetes-hosted control
 services to verify deployment independence. Record driver/kernel/NFS/runsc
 versions. No live NFS acceptance result is asserted by this document.

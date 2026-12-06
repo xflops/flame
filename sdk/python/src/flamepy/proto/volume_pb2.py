@@ -22,10 +22,10 @@ _runtime_version.ValidateProtobufRuntimeVersion(
 _sym_db = _symbol_database.Default()
 
 
-from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
+import flamepy.proto.types_pb2 as types__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cvolume.proto\x12\x08\x66lame.v1\x1a\x1bgoogle/protobuf/empty.proto\"S\n\x10VolumeFileHeader\x12\x13\n\x0bvolume_name\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x0c\n\x04size\x18\x03 \x01(\x04\x12\x0e\n\x06sha256\x18\x04 \x01(\x0c\"l\n\x0ePutFileRequest\x12,\n\x06header\x18\x01 \x01(\x0b\x32\x1a.flame.v1.VolumeFileHeaderH\x00\x12\x0e\n\x04\x64\x61ta\x18\x02 \x01(\x0cH\x00\x12\x11\n\toverwrite\x18\x03 \x01(\x08\x42\t\n\x07payload\"3\n\x0eGetFileRequest\x12\x13\n\x0bvolume_name\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"Z\n\x0fGetFileResponse\x12,\n\x06header\x18\x01 \x01(\x0b\x32\x1a.flame.v1.VolumeFileHeaderH\x00\x12\x0e\n\x04\x64\x61ta\x18\x02 \x01(\x0cH\x00\x42\t\n\x07payload2\x90\x01\n\rVolumeService\x12=\n\x07PutFile\x12\x18.flame.v1.PutFileRequest\x1a\x16.google.protobuf.Empty(\x01\x12@\n\x07GetFile\x12\x18.flame.v1.GetFileRequest\x1a\x19.flame.v1.GetFileResponse0\x01\x42)Z\'github.com/flame-sh/flame/sdk/go/rpc/v1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cvolume.proto\x12\x08\x66lame.v1\x1a\x0btypes.proto\"S\n\x10VolumeFileHeader\x12\x13\n\x0bvolume_name\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\x12\x0c\n\x04size\x18\x03 \x01(\x04\x12\x0e\n\x06sha256\x18\x04 \x01(\x0c\"l\n\x0ePutFileRequest\x12,\n\x06header\x18\x01 \x01(\x0b\x32\x1a.flame.v1.VolumeFileHeaderH\x00\x12\x0e\n\x04\x64\x61ta\x18\x02 \x01(\x0cH\x00\x12\x11\n\toverwrite\x18\x03 \x01(\x08\x42\t\n\x07payload\"3\n\x0eGetFileRequest\x12\x13\n\x0bvolume_name\x18\x01 \x01(\t\x12\x0c\n\x04path\x18\x02 \x01(\t\"Z\n\x0fGetFileResponse\x12,\n\x06header\x18\x01 \x01(\x0b\x32\x1a.flame.v1.VolumeFileHeaderH\x00\x12\x0e\n\x04\x64\x61ta\x18\x02 \x01(\x0cH\x00\x42\t\n\x07payload2\x8a\x01\n\rVolumeService\x12\x37\n\x07PutFile\x12\x18.flame.v1.PutFileRequest\x1a\x10.flame.v1.Result(\x01\x12@\n\x07GetFile\x12\x18.flame.v1.GetFileRequest\x1a\x19.flame.v1.GetFileResponse0\x01\x42)Z\'github.com/flame-sh/flame/sdk/go/rpc/v1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -33,14 +33,14 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'volume_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'Z\'github.com/flame-sh/flame/sdk/go/rpc/v1'
-  _globals['_VOLUMEFILEHEADER']._serialized_start=55
-  _globals['_VOLUMEFILEHEADER']._serialized_end=138
-  _globals['_PUTFILEREQUEST']._serialized_start=140
-  _globals['_PUTFILEREQUEST']._serialized_end=248
-  _globals['_GETFILEREQUEST']._serialized_start=250
-  _globals['_GETFILEREQUEST']._serialized_end=301
-  _globals['_GETFILERESPONSE']._serialized_start=303
-  _globals['_GETFILERESPONSE']._serialized_end=393
-  _globals['_VOLUMESERVICE']._serialized_start=396
-  _globals['_VOLUMESERVICE']._serialized_end=540
+  _globals['_VOLUMEFILEHEADER']._serialized_start=39
+  _globals['_VOLUMEFILEHEADER']._serialized_end=122
+  _globals['_PUTFILEREQUEST']._serialized_start=124
+  _globals['_PUTFILEREQUEST']._serialized_end=232
+  _globals['_GETFILEREQUEST']._serialized_start=234
+  _globals['_GETFILEREQUEST']._serialized_end=285
+  _globals['_GETFILERESPONSE']._serialized_start=287
+  _globals['_GETFILERESPONSE']._serialized_end=377
+  _globals['_VOLUMESERVICE']._serialized_start=380
+  _globals['_VOLUMESERVICE']._serialized_end=518
 # @@protoc_insertion_point(module_scope)

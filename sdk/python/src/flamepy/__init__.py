@@ -60,6 +60,10 @@ from .core import (  # Type aliases; Constants; Enums; Exception classes; Data c
     Ref,
     ValueRef,
     ResourceRequirement,
+    VolumeAttributes,
+    VolumeFilter,
+    VolumeState,
+    Volume,
     VolumeMount,
     Session,
     SessionAttributes,
@@ -85,6 +89,10 @@ from .core import (  # Type aliases; Constants; Enums; Exception classes; Data c
     Page,
     Paging,
     TaskWatcher,
+    create_volume,
+    get_volume,
+    list_volumes,
+    delete_volume,
     close_session,
     delete_session,
     resume_session,
@@ -108,6 +116,14 @@ from .core import (  # Type aliases; Constants; Enums; Exception classes; Data c
 __version__ = "0.8.0"
 
 __all__ = [
+    "Volume",
+    "VolumeAttributes",
+    "VolumeFilter",
+    "VolumeState",
+    "create_volume",
+    "get_volume",
+    "list_volumes",
+    "delete_volume",
     # Type aliases
     "TaskID",
     "SessionID",

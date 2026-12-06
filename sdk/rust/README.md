@@ -57,10 +57,61 @@ rejected rather than silently overwriting a mount.
 Volume support is delivered within this release across the phases described in
 [the implementation plan](../../docs/designs/RFE732-flmbox-volumes/IMPLEMENTATION.md).
 SDK requests carry mount maps directly without temporary feature-availability
-checks. Volume CRUD/file helpers and runtime mounting follow in their planned
-implementation phases.
+checks. Volume runtime mounts and CRUD/file helpers are implemented.
 
 Rust callers using explicit `SessionAttributes`, `Session` or `SessionContext`
 struct literals must initialize the new `volumes` field with `Default::default()`.
 Where a type supports `Default`, an existing `..Default::default()` initializer
 already supplies it. Prefer the `SessionOptions` builder for session creation.
+
+### Named volumes and regular files
+
+PUT and GET include the canonical volume name in `x-flame-volume` gRPC
+metadata for optional gateway affinity. The configured cache endpoint may be
+an [Envoy gateway](../../object_cache/README.md#named-volume-files); each FOC
+still resolves the request body name through Session Manager.
+
+Volume CRUD and file transfers are available in the core SDK without `macros`.
+`Connection::create_volume(&VolumeAttributes)` accepts provisioning and returns
+`VolumeState::Provisioning`; use `get_volume(name)` to inspect readiness and events.
+`list_volumes(Some(&VolumeFilter { names, paging }))` returns an ordinary metadata
+page, and `delete_volume(name)` accepts asynchronous deletion subject to server
+session/executor use checks.
+
+```rust,no_run
+# async fn example() -> Result<(), flame_rs::apis::FlameError> {
+let connection = flame_rs::connect().await?;
+let volume = connection.get_volume("workspace").await?;
+volume.put_file("./input.bin", "input.bin", false).await?;
+volume.get_file("output.bin", "./output.bin", false).await?;
+# Ok(())
+# }
+```
+
+Files reuse the cache transport created from the selected context's endpoint
+and TLS configuration by `connect` or `connect_with_context`. Connections opened
+directly with `client::connect` have no cache transport. File methods fail when
+the connection has no configured cache, without consulting another context.
+No open session is required. Handles address names, so a later operation may
+resolve a new volume with the same name.
+
+Remote paths must be relative, with existing parents, and contain no traversal,
+empty/dot components, NUL, or symlinks. Transfers support regular files only.
+Memory is bounded by 1 MiB chunks, with size/SHA-256 verification. Downloads
+publish locally only after a complete successful response and verified bytes;
+errors or cancellation preserve any existing destination. Pass `false` for
+atomic no-overwrite, or `true` to replace a regular destination. A failed upload
+is never automatically retried because the write may already have committed.
+
+Cross-language wire acceptance can be run explicitly with an installed Python
+SDK interpreter (the ordinary Rust suite has no Python dependency):
+
+```sh
+FLAME_TEST_PYTHON="$PWD/sdk/python/.venv/bin/python" cargo test -p flame-rs --lib \
+  volume::tests::python_and_rust_file_transfers_interoperate -- --ignored
+```
+
+This sends empty and binary files larger than 2 MiB through Python PUT/Rust GET
+and Rust PUT/Python GET against one gRPC fixture, validating size, SHA-256 and
+exact bytes in both directions. Real Linux NFS acceptance additionally exercises
+CSI publications and privileged filesystem operations.

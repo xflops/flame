@@ -231,7 +231,7 @@ mod tests {
     async fn session_unbind_retains_executor_publication_owner() {
         let directory = tempfile::tempdir().unwrap();
         let manager = Arc::new(
-            crate::volumes::VolumeManager::prepare(directory.path(), &Default::default())
+            common::volumes::VolumeManager::prepare(directory.path(), &Default::default())
                 .await
                 .unwrap(),
         );

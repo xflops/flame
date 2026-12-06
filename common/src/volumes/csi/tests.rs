@@ -12,7 +12,7 @@ limitations under the License.
 */
 
 use super::*;
-use common::apis::{Volume, VolumeAttributes, VolumeState};
+use crate::apis::{Volume, VolumeAttributes, VolumeState};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tonic::{Request, Response, Status};
@@ -156,7 +156,7 @@ impl Drop for Server {
 async fn server(plugin: Plugin) -> (String, Server) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let incoming = futures_util::stream::unfold(listener, |listener| async {
+    let incoming = futures::stream::unfold(listener, |listener| async {
         Some((listener.accept().await.map(|(stream, _)| stream), listener))
     });
     let task = tokio::spawn(async move {

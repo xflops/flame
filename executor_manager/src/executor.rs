@@ -12,6 +12,7 @@ limitations under the License.
 */
 
 use std::convert::TryFrom;
+use std::path::PathBuf;
 use std::sync::Arc;
 use stdng::{lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
 
@@ -19,8 +20,8 @@ use crate::appmgr::ApplicationManager;
 use crate::client::BackendClient;
 use crate::devices::{DeviceAssignments, DeviceManagers};
 use crate::shims::ShimPtr;
-use crate::volumes::{Publication, VolumeManager};
 use ::rpc::flame::v1::{self as rpc, ExecutorSpec, ExecutorStatus, Metadata};
+use common::volumes::{Publication, VolumeManager};
 
 use crate::states;
 use common::apis::{ExecutorState, ResourceRequirement, SessionContext, Shim, TaskContext};
@@ -189,7 +190,7 @@ impl Executor {
                 })?;
                 self.volume_manager = Some(Arc::new(
                     VolumeManager::open(
-                        &crate::volumes::executor_root(self.shim),
+                        &executor_root(self.shim),
                         &context.cluster.executors.volumes,
                     )
                     .await?,
@@ -221,7 +222,7 @@ impl Executor {
     /// The runtime and all its users must be destroyed before this is called.
     pub async fn unpublish_volumes(&mut self) -> Result<(), FlameError> {
         if self.volume_manager.is_none() {
-            let root = crate::volumes::executor_root(self.shim);
+            let root = executor_root(self.shim);
             if root
                 .join("journals")
                 .join(format!("{}.json", self.id))
@@ -315,6 +316,15 @@ pub fn start(client: BackendClient, executor: ExecutorPtr) -> Result<(), FlameEr
         }
     });
     Ok(())
+}
+
+/// Retain the runtime provenance so startup stops consumers before unpublishing.
+pub(crate) fn executor_root(shim: common::apis::Shim) -> PathBuf {
+    common::volumes::root().join(match shim {
+        common::apis::Shim::Host => "host",
+        common::apis::Shim::Cri => "cri",
+        common::apis::Shim::Wasm => "wasm",
+    })
 }
 
 #[cfg(test)]

@@ -169,6 +169,7 @@ async fn mutated_duplicate_aliases_are_rejected_before_rpc() {
     let connection = Connection {
         channel: Endpoint::from_static("http://127.0.0.1:0").connect_lazy(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let mut attrs = SessionOptions::new("app")
         .volumes(HashMap::from([(
