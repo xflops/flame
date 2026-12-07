@@ -103,6 +103,7 @@ async fn connection_shares_watch_manager_across_session_handles() {
     let connection = Connection {
         channel: channel.clone(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let response = rpc::Session {
         metadata: Some(rpc::Metadata {
@@ -145,6 +146,7 @@ async fn concurrent_session_handles_share_one_watch_manager() {
     let connection = Connection {
         channel: Endpoint::from_static("http://127.0.0.1:0").connect_lazy(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let managers = (0..16)
         .map(|_| {
@@ -163,6 +165,7 @@ async fn connection_retains_watch_manager_until_removed() {
     let connection = Connection {
         channel: Endpoint::from_static("http://127.0.0.1:0").connect_lazy(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let live = connection.watch_manager(&"ssn-1".to_string());
     let weak = Arc::downgrade(&live);
@@ -194,6 +197,7 @@ async fn watch_registration_error_reaches_informer() {
     let connection = Connection {
         channel: channel.clone(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let session = Session {
         volumes: Default::default(),
@@ -432,6 +436,7 @@ async fn failed_suspend_and_resume_keep_shared_watch_open() {
     let connection = Connection {
         channel: channel.clone(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let manager = connection.watch_manager(&"ssn-1".to_string());
     let timeout = std::time::Duration::from_secs(3);
@@ -486,6 +491,7 @@ async fn failed_session_close_keeps_shared_watch_open() {
     let connection = Connection {
         channel: channel.clone(),
         watch_managers: Arc::default(),
+        cache_channel: None,
     };
     let session = Session {
         volumes: Default::default(),

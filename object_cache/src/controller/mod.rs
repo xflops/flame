@@ -27,12 +27,14 @@ use crate::model::{ObjectFilter, ObjectKey, ObjectMetadata};
 use crate::storage::{self, ByteStream, StorageEngine, StorageEnginePtr};
 use gc::GarbageCollector;
 
-mod gc;
+pub(crate) mod gc;
 pub(crate) mod grpc;
 #[cfg(test)]
 mod tests;
+use crate::volumes::{grpc::GrpcVolumeServer, VolumeCache};
 pub(crate) use grpc::GrpcCacheServer;
 use rpc::flame::v1::object_cache_service_server::ObjectCacheServiceServer;
+use rpc::flame::v1::volume_service_server::VolumeServiceServer;
 
 pub(crate) struct WriteRequest {
     pub(crate) key: ObjectKey,
@@ -295,13 +297,12 @@ pub async fn run(
     let storage = storage::connect(storage_url, &cache_config.pool).await?;
     let controller = Arc::new(Controller::new(advertised, storage));
 
-    let collector = GarbageCollector::new(
-        Arc::clone(&controller),
-        cluster_config,
-        cache_config.gc.interval,
-    )?;
-    let gc_handle = tokio::spawn(collector.run());
-
+    // Finish previous cache-process mount cleanup before serving transfers.
+    let metadata = crate::metadata::connect(cluster_config)?;
+    let volumes = VolumeCache::new(cache_config, metadata.clone()).await?;
+    let volume_server = GrpcVolumeServer::new(volumes.clone());
+    let collector =
+        GarbageCollector::new(Arc::clone(&controller), metadata, cache_config.gc.interval);
     let grpc_server = GrpcCacheServer::new(Arc::clone(&controller));
 
     tracing::info!("Starting object cache gRPC server at {}", addr);
@@ -326,8 +327,10 @@ pub async fn run(
         tracing::info!("TLS enabled for object cache");
     }
 
+    let gc_handle = tokio::spawn(collector.run(volumes.clone()));
     let result = builder
         .add_service(ObjectCacheServiceServer::new(grpc_server))
+        .add_service(VolumeServiceServer::new(volume_server))
         .serve(addr)
         .await
         .map_err(|e| FlameError::Internal(format!("Server error: {}", e)));

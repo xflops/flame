@@ -456,6 +456,37 @@ async fn exercise_clients(port: u16, tls: FlameClientTls) {
         .unwrap()
         .unwrap();
         assert!(connection.list_nodes(None).await.unwrap().is_empty());
+        // The context-built transport must carry the cache's CA and optional
+        // client identity, and remain reusable across separate RPC clients.
+        for index in 0..2 {
+            let mut cache = rpc::object_cache_service_client::ObjectCacheServiceClient::new(
+                connection.cache_channel.clone().unwrap(),
+            );
+            let key = format!("context-channel-{index}");
+            let request = tonic::Request::new(tokio_stream::iter([
+                rpc::CacheWriteRequest {
+                    payload: Some(rpc::cache_write_request::Payload::Header(
+                        rpc::CacheWriteHeader {
+                            key: key.clone(),
+                            data_type: "test".into(),
+                            size: 7,
+                        },
+                    )),
+                },
+                rpc::CacheWriteRequest {
+                    payload: Some(rpc::cache_write_request::Payload::Data(
+                        bytes::Bytes::from_static(b"payload"),
+                    )),
+                },
+            ]));
+            let object = tokio::time::timeout(Duration::from_secs(5), cache.put(request))
+                .await
+                .unwrap()
+                .unwrap()
+                .into_inner();
+            assert_eq!(object.key, key);
+            assert_eq!(object.size, 7);
+        }
         let reference = tokio::time::timeout(
             Duration::from_secs(5),
             crate::upload_package(&loaded, "test", "package.whl", &package),

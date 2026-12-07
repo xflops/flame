@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
+import flamepy.proto.types_pb2 as types__pb2
 import flamepy.proto.volume_pb2 as volume__pb2
 
 GRPC_GENERATED_VERSION = '1.85.1'
@@ -27,7 +27,7 @@ if _version_not_supported:
 
 
 class VolumeServiceStub:
-    """File operations hosted by the object-cache process. Implemented in phase 4.
+    """Regular-file operations hosted by the object-cache process.
     """
 
     def __init__(self, channel):
@@ -39,7 +39,7 @@ class VolumeServiceStub:
         self.PutFile = channel.stream_unary(
                 '/flame.v1.VolumeService/PutFile',
                 request_serializer=volume__pb2.PutFileRequest.SerializeToString,
-                response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                response_deserializer=types__pb2.Result.FromString,
                 _registered_method=True)
         self.GetFile = channel.unary_stream(
                 '/flame.v1.VolumeService/GetFile',
@@ -49,7 +49,7 @@ class VolumeServiceStub:
 
 
 class VolumeServiceServicer:
-    """File operations hosted by the object-cache process. Implemented in phase 4.
+    """Regular-file operations hosted by the object-cache process.
     """
 
     def PutFile(self, request_iterator, context):
@@ -70,7 +70,7 @@ def add_VolumeServiceServicer_to_server(servicer, server):
             'PutFile': grpc.stream_unary_rpc_method_handler(
                     servicer.PutFile,
                     request_deserializer=volume__pb2.PutFileRequest.FromString,
-                    response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+                    response_serializer=types__pb2.Result.SerializeToString,
             ),
             'GetFile': grpc.unary_stream_rpc_method_handler(
                     servicer.GetFile,
@@ -86,7 +86,7 @@ def add_VolumeServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class VolumeService:
-    """File operations hosted by the object-cache process. Implemented in phase 4.
+    """Regular-file operations hosted by the object-cache process.
     """
 
     @staticmethod
@@ -105,7 +105,7 @@ class VolumeService:
             target,
             '/flame.v1.VolumeService/PutFile',
             volume__pb2.PutFileRequest.SerializeToString,
-            google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+            types__pb2.Result.FromString,
             options,
             channel_credentials,
             insecure,

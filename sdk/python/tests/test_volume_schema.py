@@ -42,6 +42,7 @@ def test_shared_file_header_wire_contract_for_both_directions():
     assert header.SerializeToString() == expected
     assert volume_pb2.PutFileRequest(header=header).SerializeToString() == volume_pb2.GetFileResponse(header=header).SerializeToString()
     assert list(header.DESCRIPTOR.fields_by_name) == ["volume_name", "path", "size", "sha256"]
+    assert volume_pb2.DESCRIPTOR.services_by_name["VolumeService"].methods_by_name["PutFile"].output_type.full_name == "flame.v1.Result"
 
 
 def test_volume_session_requests_forward_canonical_mount_maps():
@@ -214,3 +215,39 @@ def test_mount_source_is_optional_and_preserves_positional_arguments():
     wire.source = "/var/flame/published/workspace"
     assert types_pb2.VolumeMount.FromString(wire.SerializeToString()).source == wire.source
     assert "volume_sources" not in shim_pb2.SessionContext.DESCRIPTOR.fields_by_name
+
+
+def test_volume_crud_wire_contract_and_lifecycle_metadata():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from flamepy import VolumeAttributes, VolumeFilter, VolumeState
+    from flamepy.core.aio.client import Connection
+
+    async def exercise():
+        connection = Connection("http://unused", None, None)
+        response = types_pb2.Volume(id="stable-id", attributes=types_pb2.VolumeAttributes(name="workspace", driver="nfs", read_only=True, parameters={"share": "/data"}), state=types_pb2.VOLUME_STATE_PROVISIONING)
+        connection._rpc = AsyncMock(return_value=response)
+        volume = await connection.create_volume(VolumeAttributes(name="WorkSPACE", driver="nfs", parameters={"share": "/data"}, capacity_bytes=123, read_only=True))
+        method, request, _ = connection._rpc.await_args.args
+        assert method == "CreateVolume"
+        assert request.attributes.name == "workspace"
+        assert request.attributes.driver == "nfs"
+        assert request.attributes.capacity_bytes == 123
+        assert request.attributes.read_only
+        assert volume.id == "stable-id"
+        assert volume.state == VolumeState.PROVISIONING
+        assert volume.attributes.parameters == {"share": "/data"}
+        assert (await connection.get_volume("WORKSPACE")).name == "workspace"
+        assert connection._rpc.await_args.args[1].name == "workspace"
+        connection._rpc.return_value = types_pb2.VolumeList(volumes=[response], paging=types_pb2.Paging(limit=20, number=1, total=1))
+        page = await connection.list_volumes(VolumeFilter(names=["WORKSPACE"]))
+        assert list(connection._rpc.await_args.args[1].names) == ["workspace"]
+        assert page.items[0].id == "stable-id"
+        assert page.paging.total == 1
+        connection._rpc.return_value = types_pb2.Result(return_code=0)
+        await connection.delete_volume("WORKSPACE")
+        assert connection._rpc.await_args.args[0] == "DeleteVolume"
+        assert connection._rpc.await_args.args[1].name == "workspace"
+
+    asyncio.run(exercise())

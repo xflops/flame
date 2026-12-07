@@ -8,7 +8,7 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License. */
 
 use super::*;
-use crate::controller::gc::FrontendLivenessProvider;
+use crate::controller::gc::snapshot as owner_snapshot;
 use tonic::codegen::{http, BoxFuture, Service};
 
 #[derive(Clone)]
@@ -88,6 +88,39 @@ impl tonic::server::UnaryService<flame_rpc::ListApplicationsRequest> for Applica
         })))
     }
 }
+struct VolumeLookup;
+impl tonic::server::UnaryService<flame_rpc::ListVolumesRequest> for VolumeLookup {
+    type Response = flame_rpc::VolumeList;
+    type Future = std::future::Ready<Result<tonic::Response<Self::Response>, tonic::Status>>;
+    fn call(&mut self, request: tonic::Request<flame_rpc::ListVolumesRequest>) -> Self::Future {
+        let request = request.into_inner();
+        assert_eq!(request.names, ["workspace", "missing"]);
+        assert_eq!(
+            request.paging,
+            Some(flame_rpc::Paging {
+                limit: 2,
+                number: 1,
+                total: None
+            })
+        );
+        std::future::ready(Ok(tonic::Response::new(flame_rpc::VolumeList {
+            volumes: vec![flame_rpc::Volume {
+                id: "00000000-0000-4000-8000-000000000001".into(),
+                attributes: Some(flame_rpc::VolumeAttributes {
+                    name: "workspace".into(),
+                    driver: "nfs".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            paging: Some(flame_rpc::Paging {
+                limit: 2,
+                number: 1,
+                total: Some(1),
+            }),
+        })))
+    }
+}
 impl Service<http::Request<tonic::body::Body>> for FrontendStub {
     type Response = http::Response<tonic::body::Body>;
     type Error = std::convert::Infallible;
@@ -100,6 +133,10 @@ impl Service<http::Request<tonic::body::Body>> for FrontendStub {
     }
     fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
         match request.uri().path() {
+            "/flame.v1.Frontend/ListVolumes" => Box::pin(async move {
+                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
+                Ok(grpc.unary(VolumeLookup, request).await)
+            }),
             "/flame.v1.Frontend/ListSessions" => {
                 let method = SessionLookup(self.sessions.clone());
                 Box::pin(async move {
@@ -153,11 +190,11 @@ async fn exact_owner_rpc_is_independent_of_global_count_and_fails_closed() {
         endpoint,
         ..Default::default()
     };
-    let mut provider = FrontendLivenessProvider::new(&cluster).unwrap();
+    let metadata = crate::metadata::connect(&cluster).unwrap();
     let retained = key("app/s149/object");
     assert_eq!(
         classify_stale(
-            &provider.snapshot(&retained).await.unwrap(),
+            &owner_snapshot(metadata.as_ref(), &retained).await.unwrap(),
             &retained,
             1,
             100_000
@@ -167,7 +204,9 @@ async fn exact_owner_rpc_is_independent_of_global_count_and_fails_closed() {
     let application = key("app149/pkg/object");
     assert_eq!(
         classify_stale(
-            &provider.snapshot(&application).await.unwrap(),
+            &owner_snapshot(metadata.as_ref(), &application)
+                .await
+                .unwrap(),
             &application,
             1,
             100_000
@@ -177,7 +216,7 @@ async fn exact_owner_rpc_is_independent_of_global_count_and_fails_closed() {
     let absent = key("app/gone/object");
     assert_eq!(
         classify_stale(
-            &provider.snapshot(&absent).await.unwrap(),
+            &owner_snapshot(metadata.as_ref(), &absent).await.unwrap(),
             &absent,
             1,
             100_000
@@ -189,8 +228,33 @@ async fn exact_owner_rpc_is_independent_of_global_count_and_fails_closed() {
         "app/malformed/object",
         "unreadable/pkg/object",
     ] {
-        assert!(provider.snapshot(&key(path)).await.is_err());
+        assert!(owner_snapshot(metadata.as_ref(), &key(path)).await.is_err());
     }
+    let listed = metadata
+        .list_volumes(flame_rpc::ListVolumesRequest {
+            names: vec!["workspace".into(), "missing".into()],
+            paging: Some(flame_rpc::Paging {
+                limit: 2,
+                number: 1,
+                total: None,
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.volumes.len(), 1);
+    assert_eq!(listed.volumes[0].id, "00000000-0000-4000-8000-000000000001");
+    assert_eq!(
+        listed.volumes[0].attributes.as_ref().unwrap().name,
+        "workspace"
+    );
+    assert_eq!(
+        listed.paging,
+        Some(flame_rpc::Paging {
+            limit: 2,
+            number: 1,
+            total: Some(1)
+        })
+    );
     let _ = shutdown.send(());
     server.await.unwrap();
 }

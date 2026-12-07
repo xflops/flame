@@ -16,6 +16,7 @@ pub mod client;
 pub mod message;
 pub mod object;
 pub mod service;
+pub mod volume;
 
 pub const FLAME_PYTHON_VERSION_ENV: &str = "FLAME_PYTHON_VERSION";
 
@@ -31,6 +32,7 @@ pub use object::{
     get_object, package_key, patch_object, put_object, upload_package, ObjectFuture, ObjectKey,
     ObjectRef,
 };
+pub use volume::{Volume, VolumeAttributes, VolumeFilter, VolumeState};
 
 /// Logs a point on the performance timeline: a debug event on the `flame::perf` target with the
 /// `phase` field first, followed by any further `field = value` pairs, e.g.
@@ -85,7 +87,15 @@ pub async fn connect_with_context(
     context: apis::FlameContext,
 ) -> Result<Connection, apis::FlameError> {
     let current = context.get_current_context()?;
-    client::connect_with_tls(&current.cluster.endpoint, current.cluster.tls.as_ref()).await
+    let mut connection =
+        client::connect_with_tls(&current.cluster.endpoint, current.cluster.tls.as_ref()).await?;
+    connection.cache_channel = current
+        .cache
+        .as_ref()
+        .filter(|cache| cache.endpoint.is_some())
+        .map(object::cache_channel)
+        .transpose()?;
+    Ok(connection)
 }
 
 pub async fn connect_with_config(path: Option<String>) -> Result<Connection, apis::FlameError> {

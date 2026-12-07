@@ -284,6 +284,30 @@ class ResourceRequirement:
         return int(s)
 
 
+class VolumeState(IntEnum):
+    """Volume provisioning/deletion is asynchronous; accepted is not ready."""
+
+    PROVISIONING = 0
+    READY = 1
+    DELETING = 2
+    FAILED = 3
+
+
+@dataclass(frozen=True)
+class VolumeAttributes:
+    name: str
+    driver: str
+    parameters: Dict[str, str] = field(default_factory=dict)
+    capacity_bytes: Optional[int] = None
+    read_only: bool = False
+
+
+@dataclass
+class VolumeFilter:
+    names: List[str] = field(default_factory=list)
+    paging: Optional[Paging] = None
+
+
 @dataclass(frozen=True)
 class VolumeMount:
     """A named volume mount; source is populated by the worker for service contexts."""

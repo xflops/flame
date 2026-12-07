@@ -7,8 +7,9 @@ from flamepy.core.aio.cache import (
     put_object,
     upload_package,
 )
-from flamepy.core.aio.client import Connection, Session, TaskWatcher, connect
+from flamepy.core.aio.client import Connection, Session, TaskWatcher, connect, create_volume, delete_volume, get_volume, list_volumes
 from flamepy.core.aio.service import FlameInstanceServer, FlameService, run
+from flamepy.core.aio.volume import Volume
 from flamepy.core.cache import ObjectKey, ObjectRef, Ref, ValueRef
 from flamepy.core.types import (
     Application,
@@ -36,9 +37,22 @@ from flamepy.core.types import (
     TaskID,
     TaskOptions,
     TaskState,
+    VolumeAttributes,
+    VolumeFilter,
+    VolumeMount,
+    VolumeState,
 )
 
 __all__ = [
+    "create_volume",
+    "get_volume",
+    "list_volumes",
+    "delete_volume",
+    "Volume",
+    "VolumeAttributes",
+    "VolumeFilter",
+    "VolumeState",
+    "VolumeMount",
     "Connection",
     "Session",
     "TaskWatcher",

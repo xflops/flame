@@ -13,9 +13,9 @@ limitations under the License.
 use std::path::Path;
 use std::time::Duration;
 
+use crate::apis::Volume;
+use crate::FlameError;
 use async_trait::async_trait;
-use common::apis::Volume;
-use common::FlameError;
 use rpc::csi::v1 as csi;
 use tonic::transport::{Channel, Endpoint};
 

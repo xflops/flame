@@ -16,8 +16,7 @@ limitations under the License.
 use super::*;
 use crate::controller::gc::{
     classify_stale, validate_applications, validate_owner_page, validate_sessions,
-    ApplicationState, GarbageCollectableStorage, GarbageCollector, LivenessProvider,
-    LivenessSnapshot, StaleReason,
+    ApplicationState, GarbageCollectableStorage, GarbageCollector, LivenessSnapshot, StaleReason,
 };
 use async_trait::async_trait;
 use rpc::flame::v1 as flame_rpc;
@@ -82,22 +81,98 @@ fn key(value: &str) -> ObjectKey {
 }
 
 struct MockProvider {
-    responses: VecDeque<Result<LivenessSnapshot, FlameError>>,
+    responses: Mutex<VecDeque<Result<LivenessSnapshot, FlameError>>>,
     calls: Arc<AtomicUsize>,
 }
-#[async_trait]
-impl LivenessProvider for MockProvider {
+impl MockProvider {
     /// Return one complete scripted snapshot and count freshness checks.
-    async fn snapshot(&mut self, _key: &ObjectKey) -> Result<LivenessSnapshot, FlameError> {
+    fn next(&self) -> Result<LivenessSnapshot, tonic::Status> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.responses.len() > 1 {
-            self.responses.pop_front().unwrap()
+        let mut responses = self.responses.lock().unwrap();
+        let response = if responses.len() > 1 {
+            responses.pop_front().unwrap()
         } else {
-            match self.responses.front().expect("unexpected liveness lookup") {
+            match responses.front().expect("unexpected liveness lookup") {
                 Ok(snapshot) => Ok(snapshot.clone()),
                 Err(error) => Err(FlameError::Network(error.to_string())),
             }
-        }
+        };
+        response.map_err(|error| tonic::Status::unavailable(error.to_string()))
+    }
+}
+#[async_trait]
+impl crate::metadata::Metadata for MockProvider {
+    async fn list_volumes(
+        &self,
+        _: rpc::flame::v1::ListVolumesRequest,
+    ) -> Result<rpc::flame::v1::VolumeList, tonic::Status> {
+        Err(tonic::Status::unimplemented("test does not list volumes"))
+    }
+
+    async fn get_volume(&self, _name: &str) -> Result<common::apis::Volume, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "object GC does not query volumes",
+        ))
+    }
+
+    async fn list_applications(
+        &self,
+        request: flame_rpc::ListApplicationsRequest,
+    ) -> Result<flame_rpc::ApplicationList, tonic::Status> {
+        assert_eq!(request.names.len(), 1);
+        assert!(request.state.is_none());
+        let paging = request.paging.unwrap();
+        assert_eq!((paging.limit, paging.number), (1, 1));
+        let applications: Vec<_> = self
+            .next()?
+            .applications
+            .into_iter()
+            .filter(|(name, _)| name == &request.names[0])
+            .map(|(name, record)| {
+                application(
+                    &name,
+                    match record.state {
+                        ApplicationState::Enabled => 0,
+                        ApplicationState::Disabled => 1,
+                    },
+                    record.creation_time,
+                )
+            })
+            .collect();
+        Ok(flame_rpc::ApplicationList {
+            paging: Some(flame_rpc::Paging {
+                limit: 1,
+                number: 1,
+                total: Some(applications.len() as u64),
+            }),
+            applications,
+        })
+    }
+
+    async fn list_sessions(
+        &self,
+        request: flame_rpc::ListSessionsRequest,
+    ) -> Result<flame_rpc::SessionList, tonic::Status> {
+        assert_eq!(request.ids.len(), 1);
+        assert!(request.application.is_none());
+        assert!(request.state.is_none());
+        let paging = request.paging.unwrap();
+        assert_eq!((paging.limit, paging.number), (1, 1));
+        let sessions: Vec<_> = self
+            .next()?
+            .sessions
+            .into_iter()
+            .filter(|(id, _)| id == &request.ids[0])
+            .map(|(id, app)| session(&app, &id, 1))
+            .collect();
+        Ok(flame_rpc::SessionList {
+            paging: Some(flame_rpc::Paging {
+                limit: 1,
+                number: 1,
+                total: Some(sessions.len() as u64),
+            }),
+            sessions,
+        })
     }
 }
 struct MockStorage {
@@ -143,8 +218,8 @@ fn collector(
     (
         GarbageCollector::with_dependencies(
             storage,
-            Box::new(MockProvider {
-                responses: responses.into(),
+            Arc::new(MockProvider {
+                responses: Mutex::new(responses.into()),
                 calls: Arc::clone(&calls),
             }),
         ),
@@ -293,8 +368,8 @@ async fn live_session_objects_are_not_candidates() {
         Vec::new(),
         vec![session("app", "open", 0), session("app", "closed", 1)],
     );
-    let (mut collector, calls) = collector(storage.clone(), vec![Ok(live)]);
-    let stats = collector.reconcile(100_000).await.unwrap();
+    let (collector, calls) = collector(storage.clone(), vec![Ok(live)]);
+    let stats = collector.object_gc(100_000).await.unwrap();
     assert_eq!((stats.candidates, stats.deleted), (0, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(storage.deleted.lock().unwrap().is_empty());
@@ -307,14 +382,14 @@ async fn absent_sessions_delete_old_exact_objects_after_grace() {
         object("app/gone/old", 1),
         object("app/gone/young", 10_000),
     ]);
-    let (mut collector, calls) = collector(
+    let (collector, calls) = collector(
         storage.clone(),
         vec![
             Ok(LivenessSnapshot::default()),
             Ok(LivenessSnapshot::default()),
         ],
     );
-    let stats = collector.reconcile(20_000).await.unwrap();
+    let stats = collector.object_gc(20_000).await.unwrap();
     assert_eq!((stats.candidates, stats.deleted, stats.failures), (1, 1, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(&*storage.deleted.lock().unwrap(), &["app/gone/old"]);
@@ -332,11 +407,11 @@ async fn fresh_snapshot_recovery_prevents_deletion() {
         vec![application("app", 0, 100)],
         vec![session("app", "session", 1)],
     );
-    let (mut collector, calls) = collector(
+    let (collector, calls) = collector(
         storage.clone(),
         vec![Ok(LivenessSnapshot::default()), Ok(recovered)],
     );
-    let stats = collector.reconcile(20_000).await.unwrap();
+    let stats = collector.object_gc(20_000).await.unwrap();
     assert_eq!((stats.candidates, stats.deleted), (1, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     assert!(storage.deleted.lock().unwrap().is_empty());
@@ -362,8 +437,8 @@ async fn unavailable_or_malformed_liveness_deletes_nothing() {
         ],
     ] {
         let storage = storage(vec![object("app/session/object", 1)]);
-        let (mut collector, _) = collector(storage.clone(), responses);
-        assert_eq!(collector.reconcile(20_000).await.unwrap().failures, 1);
+        let (collector, _) = collector(storage.clone(), responses);
+        assert_eq!(collector.object_gc(20_000).await.unwrap().failures, 1);
         assert!(storage.deleted.lock().unwrap().is_empty());
     }
 }
@@ -390,8 +465,8 @@ async fn application_owned_namespaces_keep_current_data() {
         ],
         vec![session("app", "session", 1)],
     );
-    let (mut collector, _) = collector(storage.clone(), vec![Ok(live.clone()), Ok(live)]);
-    assert_eq!(collector.reconcile(40_000).await.unwrap().deleted, 4);
+    let (collector, _) = collector(storage.clone(), vec![Ok(live.clone()), Ok(live)]);
+    assert_eq!(collector.object_gc(40_000).await.unwrap().deleted, 4);
     assert_eq!(
         &*storage.deleted.lock().unwrap(),
         &[
@@ -411,14 +486,14 @@ async fn one_deletion_error_does_not_stop_other_candidates() {
         deleted: Mutex::new(Vec::new()),
         failures: HashSet::from(["app/gone/fail".into()]),
     });
-    let (mut collector, _) = collector(
+    let (collector, _) = collector(
         storage.clone(),
         vec![
             Ok(LivenessSnapshot::default()),
             Ok(LivenessSnapshot::default()),
         ],
     );
-    let stats = collector.reconcile(20_000).await.unwrap();
+    let stats = collector.object_gc(20_000).await.unwrap();
     assert_eq!((stats.deleted, stats.failures), (1, 1));
     assert_eq!(&*storage.deleted.lock().unwrap(), &["app/gone/delete"]);
 }
@@ -451,7 +526,7 @@ async fn gone_session_cleanup_does_not_wait_for_existing_reader() {
         .await
         .unwrap();
     let mut reader = storage.read_object(&mut metadata.clone()).await.unwrap();
-    let (mut collector, _) = collector(
+    let (collector, _) = collector(
         controller,
         vec![
             Ok(LivenessSnapshot::default()),
@@ -460,7 +535,7 @@ async fn gone_session_cleanup_does_not_wait_for_existing_reader() {
     );
     let stats = tokio::time::timeout(
         Duration::from_secs(5),
-        collector.reconcile(metadata.creation_time + 20_000),
+        collector.object_gc(metadata.creation_time + 20_000),
     )
     .await
     .unwrap()
@@ -525,14 +600,14 @@ fn exact_owner_response_requires_complete_identity_and_total() {
 #[tokio::test]
 async fn failed_owner_does_not_starve_later_candidates() {
     let storage = storage(vec![object("app/broken/a", 1), object("app/gone/b", 1)]);
-    let (mut collector, _) = collector(
+    let (collector, _) = collector(
         storage.clone(),
         vec![
             Err(FlameError::Network("unreadable owner".into())),
             Ok(LivenessSnapshot::default()),
         ],
     );
-    let stats = collector.reconcile(20_000).await.unwrap();
+    let stats = collector.object_gc(20_000).await.unwrap();
     assert_eq!((stats.failures, stats.deleted), (1, 1));
     assert_eq!(&*storage.deleted.lock().unwrap(), &["app/gone/b"]);
 }

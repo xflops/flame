@@ -38,7 +38,8 @@ recreation produce a new UUID. Payloads persist across server restart.
 | [`storage/part_reader.rs`](src/storage/part_reader.rs) | Part reader contract, positional filesystem reads, and checksum validation. |
 | [`storage/part_writer.rs`](src/storage/part_writer.rs) | Physical part allocation, parallel positional writes, and durability operations. |
 | [`controller/grpc.rs`](src/controller/grpc.rs) | RPC framing and the three GET handlers. |
-| [`controller/gc.rs`](src/controller/gc.rs) | Garbage collection through internal storage deletion. |
+| [`controller/gc.rs`](src/controller/gc.rs) | Owner liveness validation, object collection and conditional volume cleanup policy. |
+| [`metadata/mod.rs`](src/metadata/mod.rs) | One configured lazy frontend client shared by controller/GC and VolumeCache. |
 
 ## Configuration
 
@@ -184,8 +185,9 @@ in-flight write may fail; it cannot republish collected metadata. A late upload
 for an absent session is collected in a later cycle. Storage write tasks retain ownership
 independently of the client waiting for them.
 
-GC lists object metadata and validates current application/session snapshots from
-FSM. Session objects remain while their session exists, including closed sessions.
+GC lists object metadata and validates exact application/session owner pages from
+FSM through the shared metadata client. GC owns response validation and liveness
+classification. Session objects remain while their session exists, including closed sessions.
 After the session is absent and a short creation grace has passed, GC confirms
 absence with a fresh snapshot and removes the object. The reserved `pkg` namespace
 belongs to its application instead. Failed or malformed frontend responses cannot
@@ -203,3 +205,101 @@ parts, corruption, failed input/commit, UUID races, captured-inode snapshots,
 namespace deletion, GC revalidation, and filesystem recovery. Helm templates and
 CI configurations use filesystem storage. See the [design](../docs/designs/RFE703-object-cache-refactor/FS.md)
 for the contracts and verification matrix.
+
+## Named volume files
+
+The same cache listener also hosts `VolumeService.PutFile` and `GetFile`. These
+operate on regular files in CSI volumes and do not use cached-object records,
+ObjectRef routing, or object garbage collection. Configure local CSI Node
+endpoints separately from object storage:
+
+```yaml
+cache:
+  endpoint: grpc://0.0.0.0:9090
+  storage: fs:///var/lib/flame/cache
+  volumes:
+    nfs: unix:///run/flame-csi/nfs/node.sock
+  gc:
+    interval: 60s
+```
+
+The gRPC handlers delegate to `VolumeCache`, which owns upload/header parsing,
+path validation, fresh `metadata.get_volume` lookups, permission checks and file
+I/O. Top-level `metadata/mod.rs` builds one configured lazy frontend client exposing
+`get_volume`, `list_volumes`, `list_applications` and `list_sessions`; the controller/GC and
+`VolumeCache` share its `Arc`. TLS, query deadlines, volume-name normalization
+and returned-name validation are centralized there. Transfers require a Ready
+volume and reject writes to read-only volumes. There is no session requirement or fixed cache
+owner; any replica with a compatible Node driver can serve the shared backend.
+A same-name replacement gets a different local publication through its UUID.
+
+The shared `common::volumes::VolumeManager` journals CSI intent beneath
+`/var/flame/volumes/cache` before making Node RPCs. `FLAME_VOLUME_ROOT` replaces `/var/flame/volumes`; this state is
+independent of `cache.storage`. Each deployment replica uses its own local
+publication root and needs mount privileges. Startup cleans previous journals
+before listening. Keep this directory across restart.
+Volume-free servers create no mount state when the root does not exist.
+
+FOC's volume manager owns publications, file transfers and journals and queries
+the shared metadata client. Existing GC owns liveness classification, exact
+owner-page validation and volume cleanup policy. Each GC pass reconciles objects
+and volumes concurrently through the same metadata `Arc`, without another
+frontend connection. GC snapshots the manager's publications and calls conditional `unpublish(id, snapshot)` when cleanup is needed. Snapshot
+identity protects newer publications, including a republished UUID, from stale
+GC decisions. FEM and FOC use the same publication, journal replay and unpublish
+implementation. Healthy publications stay mounted across requests while their volume still exists with
+the same UUID and is not Deleting. At each `cache.gc.interval` pass, GC first
+attempts cleanup of pending (`None`) publication intents without metadata. For
+mounted (`Some`) publications, it queries only their canonical names through
+shared `metadata.list_volumes`, deduplicated and sorted into batches of at most
+1,000 names. Each request uses page number 1 and a limit equal to its batch size,
+with at most one record per filtered name. Every batch must be complete, with
+matching paging/total and record count, no unexpected or duplicate names, and
+valid UUIDs. GC collects and validates all batches before selecting any mounted
+publication for cleanup. A name absent from a complete result, Deleting, or a
+different UUID triggers conditional unpublish, regardless of active transfers.
+Failed, malformed or incomplete lists preserve all healthy mounts for retry;
+no mounted names means no listing. There is no file-I/O lease or active-operation
+count. Busy or failed unpublish
+retains durable intent and retries on a later pass; its target stays unavailable
+for new file operations until cleanup finishes. GC never deletes volume contents.
+
+Backend deletion and cache unmount may race transfers, which may fail, partly
+progress, or finish. A transfer can encounter the underlying local target
+directory after unmount. Shared cleanup removes only empty target directories,
+never their contents; failed removal stays journaled for retry. Transfers do not
+add a Session Manager deletion barrier.
+
+I/O workers own their file descriptors through close, including after RPC
+cancellation. They do not prevent the cache's GC from attempting unpublish. No
+FSM callback or distributed mount-owner registry is needed.
+
+File paths are volume-relative, require existing parent directories, and reject
+absolute paths, dot/parent/empty components, symlinks and special files. File
+operations use held directory descriptors to resist path replacement. PUT
+streams into private staging within the destination parent and verifies length
+and SHA-256 before atomic publication. It returns the shared Flame Result with
+code zero on success; SDKs also reject any nonzero result code. No-overwrite is
+atomic. GET hashes and rewinds the same open file, then streams a shared header and chunks of at most
+1 MiB. SDKs verify the full successful response before publishing a local file.
+Uploads are not automatically retried after ambiguous errors. Applications must
+coordinate concurrent writes; downloads are not snapshot reads.
+
+### Optional gateway affinity
+
+Both SDKs send the canonical volume name in `x-flame-volume` on PutFile and
+GetFile. A gateway can hash that header to keep repeated file calls on one FOC
+and reuse its retained mount. The header is a routing hint; the volume name in
+the RPC body remains the authority for lookup and permissions. Serving through a
+gateway is optional and affinity is not needed for correctness.
+
+[`envoy.yaml`](envoy.yaml) is a two-FOC example with a fixed 4096-entry hash ring
+(`minimum_ring_size` and `maximum_ring_size` are both 4096). Ring entries control
+hash distribution; they are not cache replicas, volume limits, or mount limits.
+Each FOC needs its own local publication root and compatible CSI Node access.
+A topology change can send later requests to another replica and leave duplicate
+local mounts. Each replica independently collects its stale publications when
+the volume is gone, deleting, or replaced; healthy same-UUID mounts remain reusable.
+No distributed owner registry or cleanup callback is introduced.
+An interrupted PUT is never automatically replayed, including after rerouting,
+because its write may already have committed.

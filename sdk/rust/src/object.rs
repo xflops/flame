@@ -24,7 +24,7 @@ use bytes::Bytes;
 use futures::stream;
 use serde_derive::{Deserialize, Serialize as DeriveSerialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tonic::transport::Channel;
+use tonic::transport::{Channel, Endpoint};
 use tonic::Request;
 use url::Url;
 
@@ -380,13 +380,13 @@ pub async fn upload_package(
 }
 
 #[derive(Debug, Clone)]
-struct CacheConfig {
-    endpoint: CacheEndpoint,
-    tls: Option<FlameClientTls>,
+pub(crate) struct CacheConfig {
+    pub(crate) endpoint: CacheEndpoint,
+    pub(crate) tls: Option<FlameClientTls>,
 }
 
 #[derive(Debug, Clone)]
-struct CacheEndpoint {
+pub(crate) struct CacheEndpoint {
     scheme: String,
     host: String,
     port: u16,
@@ -451,7 +451,10 @@ impl CacheEndpoint {
     }
 }
 
-fn cache_request<T>(endpoint: &CacheEndpoint, message: T) -> Result<Request<T>, FlameError> {
+pub(crate) fn cache_request<T>(
+    endpoint: &CacheEndpoint,
+    message: T,
+) -> Result<Request<T>, FlameError> {
     let mut request = Request::new(message);
     if let Some(target) = endpoint.target.as_deref() {
         let value = target.parse().map_err(|e| {
@@ -501,7 +504,7 @@ fn cache_from_context(context: &FlameContext) -> Result<CacheConfig, FlameError>
     })
 }
 
-fn cache_endpoint(cache: &FlameClientCache) -> Result<CacheEndpoint, FlameError> {
+pub(crate) fn cache_endpoint(cache: &FlameClientCache) -> Result<CacheEndpoint, FlameError> {
     let endpoint = cache
         .endpoint
         .as_deref()
@@ -564,10 +567,16 @@ fn optional_context() -> Result<Option<FlameContext>, FlameError> {
     FlameContext::load(Some(config_path.to_string_lossy().into_owned())).map(Some)
 }
 
-async fn connect_cache(
+/// Build the selected cache transport once without requiring cache availability.
+pub(crate) fn cache_channel(config: &FlameClientCache) -> Result<Channel, FlameError> {
+    let endpoint = cache_endpoint(config)?;
+    Ok(cache_transport(&endpoint, config.tls.as_ref())?.connect_lazy())
+}
+
+fn cache_transport(
     endpoint: &CacheEndpoint,
     tls: Option<&FlameClientTls>,
-) -> Result<Channel, FlameError> {
+) -> Result<Endpoint, FlameError> {
     let transport_endpoint = if matches!(endpoint.scheme.as_str(), "grpcs" | "grpcs-proxy") {
         format!("https://{}:{}", endpoint.uri_host(), endpoint.port)
     } else {
@@ -585,7 +594,14 @@ async fn connect_cache(
             .map_err(|e| FlameError::Internal(format!("cache TLS config error: {}", e)))?;
     }
 
-    builder
+    Ok(builder)
+}
+
+pub(crate) async fn connect_cache(
+    endpoint: &CacheEndpoint,
+    tls: Option<&FlameClientTls>,
+) -> Result<Channel, FlameError> {
+    cache_transport(endpoint, tls)?
         .connect()
         .await
         .map_err(|e| FlameError::Internal(format!("failed to connect to object cache: {}", e)))

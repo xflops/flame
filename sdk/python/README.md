@@ -171,3 +171,54 @@ If you encounter issues with the package name showing as "UNKNOWN":
    ```bash
    python3 -m pip install . --user --no-build-isolation
    ```
+
+## Named volumes and files
+
+`flamepy.create_volume(VolumeAttributes(...))` accepts asynchronous provisioning;
+inspect `volume.state` or call `get_volume(name)` until it is `VolumeState.READY`.
+`list_volumes(VolumeFilter(...))` lists metadata pages. `delete_volume(name)`
+accepts deletion only after referencing sessions and executors finish cleanup.
+Equivalent async operations are exported by `flamepy.core.aio` and its
+`Connection`.
+
+```python
+import flamepy
+
+volume = flamepy.get_volume("workspace")  # An existing Ready volume.
+volume.put_file("./input.bin", "input.bin")
+volume.get_file("output.bin", "./output.bin", overwrite=False)
+```
+
+File methods use the configured cache endpoint and TLS, without an open session.
+They transfer regular files in chunks of at most 1 MiB with exact length and
+SHA-256 verification. Remote paths are relative to the volume root; parents must
+already exist. Absolute paths, traversal, symlinks and special files are
+rejected. Downloads publish atomically after a successful complete response;
+errors/cancellation preserve an existing destination. No-overwrite is the
+default and is atomic. Failed uploads are not retried automatically because a
+lost response may follow a committed write. The initial file transport supports
+direct `grpc://`, `grpcs://`, and `grpc+tls://` cache endpoints; object-reference
+proxy routing is separate.
+
+PUT and GET include the canonical volume name in `x-flame-volume` gRPC
+metadata for optional gateway affinity. The configured cache endpoint may be
+an [Envoy gateway](../../object_cache/README.md#named-volume-files); each FOC
+still resolves the request body name through Session Manager.
+
+```python
+from flamepy import VolumeMount
+from flamepy.agent import Sandbox
+
+with Sandbox.create(volumes={"workspace": VolumeMount(mount_path="/workspace")}) as box:
+    box.volumes["workspace"].put_file("./input.bin", "input.bin")
+    result = box.run("cp /workspace/input.bin /workspace/output.bin")
+    if result.exit_code:
+        raise RuntimeError(result.stderr.decode())
+    box.volumes["workspace"].get_file("output.bin", "./output.bin")
+```
+
+The sandbox volume map is immutable and restored by `Sandbox.connect`. Its
+handles include mount metadata but file access uses independent volume
+permissions, so session closure does not revoke direct file access. Handles
+resolve by name on each operation; an old handle may access a replacement
+volume with the same name.

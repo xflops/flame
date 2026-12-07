@@ -70,7 +70,7 @@ impl<'a, T> IntoIterator for &'a Page<T> {
     }
 }
 impl<T> Page<T> {
-    fn new(items: Vec<T>, paging: Option<rpc::Paging>) -> Result<Self, FlameError> {
+    pub(crate) fn new(items: Vec<T>, paging: Option<rpc::Paging>) -> Result<Self, FlameError> {
         let paging: Paging = paging
             .ok_or_else(|| invalid_paging("missing paging"))?
             .into();

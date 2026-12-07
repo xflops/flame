@@ -5,7 +5,7 @@ import logging
 import os
 import threading
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
-from typing import Any, Dict, Iterable, Optional, Union
+from typing import Any, Dict, Iterable, Mapping, Optional, Union
 
 from flamepy.core._bridge import LoopThread
 from flamepy.core.aio import client as aio_client
@@ -29,7 +29,11 @@ from flamepy.core.types import (
     TaskFilter,
     TaskID,
     TaskOptions,
+    VolumeAttributes,
+    VolumeFilter,
+    VolumeMount,
 )
+from flamepy.core.volume import Volume
 
 logger = logging.getLogger(__name__)
 _MAX_CALLBACK_JOBS = 256
@@ -38,6 +42,22 @@ _CALLBACK_WORKERS = 4
 
 def connect(addr: str, tls_config: Optional[FlameClientTls] = None) -> "Connection":
     return Connection.connect(addr, tls_config)
+
+
+def create_volume(attributes: VolumeAttributes) -> Volume:
+    return ConnectionInstance.instance().create_volume(attributes)
+
+
+def get_volume(name: str) -> Volume:
+    return ConnectionInstance.instance().get_volume(name)
+
+
+def list_volumes(filter: Optional[VolumeFilter] = None) -> Page[Volume]:
+    return ConnectionInstance.instance().list_volumes(filter)
+
+
+def delete_volume(name: str) -> None:
+    return ConnectionInstance.instance().delete_volume(name)
 
 
 def create_session(
@@ -49,8 +69,9 @@ def create_session(
     batch_size: int = 1,
     resreq: Optional[ResourceRequirement] = None,
     tokens: Optional[Dict[str, str]] = None,
+    volumes: Optional[Mapping[str, VolumeMount]] = None,
 ) -> "Session":
-    return ConnectionInstance.instance().create_session(SessionAttributes(id=session_id, application=application, common_data=common_data, tokens=tokens or {}, min_instances=min_instances, max_instances=max_instances, batch_size=batch_size, resreq=resreq))
+    return ConnectionInstance.instance().create_session(SessionAttributes(id=session_id, application=application, common_data=common_data, tokens=tokens or {}, min_instances=min_instances, max_instances=max_instances, batch_size=batch_size, resreq=resreq, volumes=dict(volumes or {})))
 
 
 def open_session(session_id: SessionID, spec: Optional[SessionAttributes] = None) -> "Session":
@@ -236,6 +257,19 @@ class Connection:
             # not wait for those user functions to return.
             self._callback_executor.shutdown(wait=False)
             self._bridge.close()
+
+    def create_volume(self, attributes: VolumeAttributes) -> Volume:
+        return Volume._from_async(self._call(self._aio.create_volume(attributes)))
+
+    def get_volume(self, name: str) -> Volume:
+        return Volume._from_async(self._call(self._aio.get_volume(name)))
+
+    def list_volumes(self, filter: Optional[VolumeFilter] = None) -> Page[Volume]:
+        page = self._call(self._aio.list_volumes(filter))
+        return Page(items=[Volume._from_async(volume) for volume in page.items], paging=page.paging)
+
+    def delete_volume(self, name: str) -> None:
+        return self._call(self._aio.delete_volume(name))
 
     def register_application(self, name: str, app_attrs: Union[ApplicationAttributes, Dict[str, Any]]) -> None:
         return self._call(self._aio.register_application(name, app_attrs))

@@ -1,0 +1,73 @@
+# Local plaintext example: two FOC replicas on 9091/9092, gateway on 9090.
+# Each FOC needs its own FLAME_VOLUME_ROOT and advertised cache endpoint.
+# Configure TLS and service discovery for the deployment before exposing it.
+static_resources:
+  listeners:
+    - name: cache
+      address:
+        socket_address:
+          address: 127.0.0.1
+          port_value: 9090
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: cache
+                codec_type: AUTO
+                # File hashing and streaming may exceed the default idle timeout.
+                stream_idle_timeout: 0s
+                route_config:
+                  name: cache
+                  virtual_hosts:
+                    - name: cache
+                      domains: ["*"]
+                      routes:
+                        - match:
+                            prefix: /flame.v1.VolumeService/
+                          route:
+                            cluster: cache
+                            timeout: 0s
+                            hash_policy:
+                              - header:
+                                  header_name: x-flame-volume
+                        # Initial object calls may share the configured endpoint.
+                        # ObjectRef responses still advertise their owning FOC.
+                        - match:
+                            prefix: /flame.v1.ObjectCacheService/
+                          route:
+                            cluster: cache
+                            timeout: 0s
+                # No retry policy: a failed PUT may already have committed.
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: cache
+      type: STATIC
+      connect_timeout: 5s
+      lb_policy: RING_HASH
+      ring_hash_lb_config:
+        # Ring entries (virtual nodes), not a volume limit or replica count.
+        minimum_ring_size: 4096
+        maximum_ring_size: 4096
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: cache
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 9091
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: 127.0.0.1
+                      port_value: 9092
