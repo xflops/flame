@@ -53,7 +53,8 @@ class VolumeServiceServicer:
     """
 
     def PutFile(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
+        """Completes when the declared byte length and SHA-256 match; request EOF is not required.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')

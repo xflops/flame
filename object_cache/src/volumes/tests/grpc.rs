@@ -116,7 +116,7 @@ async fn manager_with_metadata(
 }
 
 #[tokio::test]
-async fn upload_requires_final_successful_eof_and_valid_envelopes() {
+async fn upload_rejects_invalid_envelopes_and_incomplete_payloads() {
     let directory = tempfile::tempdir().unwrap();
     let manager = manager(directory.path()).await;
     let root = manager
@@ -129,8 +129,12 @@ async fn upload_requires_final_successful_eof_and_valid_envelopes() {
     let target = root.join("data");
     std::fs::write(&target, b"old").unwrap();
     for messages in [
-        vec![chunk(b"new"), Err(Status::unavailable("lost request EOF"))],
-        vec![chunk(b"new"), upload_header(b"new", false)],
+        vec![],
+        vec![chunk(b"n")],
+        vec![chunk(b"n"), Err(Status::unavailable("request interrupted"))],
+        vec![chunk(b"n"), upload_header(b"new", false)],
+        vec![chunk(b"new+")],
+        vec![chunk(b"bad")],
         vec![Ok(PutFileRequest {
             payload: Some(put_file_request::Payload::Data(b"new".to_vec().into())),
             overwrite: true,
@@ -145,15 +149,36 @@ async fn upload_requires_final_successful_eof_and_valid_envelopes() {
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     }
-    manager
-        .upload(stream::iter([upload_header(b"new", true), chunk(b"new")]))
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read(target).unwrap(), b"new");
 }
 
 #[tokio::test]
-async fn cancelling_upload_after_all_bytes_never_commits_and_cleans_staging() {
+async fn upload_commits_verified_payload_without_request_eof() {
+    let directory = tempfile::tempdir().unwrap();
+    let manager = manager(directory.path()).await;
+    let root = manager
+        .acquire(volume("workspace"))
+        .await
+        .unwrap()
+        .source()
+        .unwrap()
+        .to_path_buf();
+    for data in [b"".as_slice(), b"new".as_slice()] {
+        let mut messages = vec![upload_header(data, true)];
+        if !data.is_empty() {
+            messages.push(chunk(data));
+        }
+        let input = stream::iter(messages).chain(stream::pending());
+        tokio::time::timeout(std::time::Duration::from_secs(2), manager.upload(input))
+            .await
+            .expect("verified upload must finish while the request stream stays open")
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("data")).unwrap(), data);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_partial_upload_preserves_destination_and_cleans_staging() {
     let directory = tempfile::tempdir().unwrap();
     let root;
     {
@@ -167,23 +192,23 @@ async fn cancelling_upload_after_all_bytes_never_commits_and_cleans_staging() {
             .to_path_buf();
         std::fs::write(root.join("data"), b"old").unwrap();
         let input =
-            stream::iter([upload_header(b"new", true), chunk(b"new")]).chain(stream::pending());
+            stream::iter([upload_header(b"new", true), chunk(b"n")]).chain(stream::pending());
         let uploading = {
             let manager = manager.clone();
             tokio::spawn(async move { manager.upload(input).await })
         };
-        let all_bytes_staged = || {
+        let partial_payload_staged = || {
             std::fs::read_dir(&root).unwrap().any(|entry| {
-                std::fs::read(entry.unwrap().path().join("data")).is_ok_and(|data| data == b"new")
+                std::fs::read(entry.unwrap().path().join("data")).is_ok_and(|data| data == b"n")
             })
         };
         for _ in 0..200 {
-            if all_bytes_staged() {
+            if partial_payload_staged() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        assert!(all_bytes_staged());
+        assert!(partial_payload_staged());
         uploading.abort();
         assert!(uploading.await.unwrap_err().is_cancelled());
     }
@@ -195,6 +220,96 @@ async fn cancelling_upload_after_all_bytes_never_commits_and_cleans_staging() {
     }
     assert_eq!(std::fs::read(root.join("data")).unwrap(), b"old");
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn tonic_upload_completes_at_declared_size_and_cleans_cancelled_partial_uploads() {
+    use rpc::flame::v1::volume_service_client::VolumeServiceClient;
+    use rpc::flame::v1::volume_service_server::VolumeServiceServer;
+    use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager = manager(directory.path()).await;
+    let root = manager
+        .acquire(volume("workspace"))
+        .await
+        .unwrap()
+        .source()
+        .unwrap()
+        .to_path_buf();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(VolumeServiceServer::new(GrpcVolumeServer::new(manager)))
+            .serve_with_incoming(TcpListenerStream::new(listener)),
+    );
+    let client = VolumeServiceClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+
+    for data in [vec![], b"new".to_vec(), vec![7; files::CHUNK_SIZE + 11]] {
+        let (sender, receiver) = tokio::sync::mpsc::channel(2);
+        sender
+            .send(upload_header(&data, true).unwrap())
+            .await
+            .unwrap();
+        let uploading = {
+            let mut client = client.clone();
+            tokio::spawn(async move { client.put_file(ReceiverStream::new(receiver)).await })
+        };
+        for part in data.chunks(files::CHUNK_SIZE) {
+            sender.send(chunk(part).unwrap()).await.unwrap();
+        }
+        // Keep the sender alive: successful completion depends on the declared
+        // size and checksum, including a header-only empty file, rather than EOF.
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), uploading)
+            .await
+            .expect("complete request must return success without request EOF")
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert_eq!(result.return_code, 0);
+        assert_eq!(std::fs::read(root.join("data")).unwrap(), data);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    std::fs::write(root.join("data"), b"old").unwrap();
+    let (sender, receiver) = tokio::sync::mpsc::channel(2);
+    sender
+        .send(upload_header(b"new", true).unwrap())
+        .await
+        .unwrap();
+    sender.send(chunk(b"n").unwrap()).await.unwrap();
+    let uploading = {
+        let mut client = client;
+        tokio::spawn(async move { client.put_file(ReceiverStream::new(receiver)).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if std::fs::read_dir(&root).unwrap().any(|entry| {
+                std::fs::read(entry.unwrap().path().join("data")).is_ok_and(|data| data == b"n")
+            }) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("partial payload must reach the worker before cancellation");
+    uploading.abort();
+    assert!(uploading.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while std::fs::read_dir(&root).unwrap().count() != 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("cancelled partial request must remove private staging");
+    assert_eq!(std::fs::read(root.join("data")).unwrap(), b"old");
+    assert!(sender.is_closed());
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

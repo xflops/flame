@@ -120,7 +120,8 @@ class Volume:
         with _open_source(local_path) as source:
             size, digest = await _io(_hash, source)
             source_error = None
-            completed = False
+            sent = 0
+            sent_digest = hashlib.sha256()
             chunks = asyncio.Queue(maxsize=1)
 
             async def produce():
@@ -133,24 +134,20 @@ class Volume:
                 await chunks.put(None)
 
             async def requests():
-                nonlocal completed
+                nonlocal sent
                 yield wire.PutFileRequest(header=wire.VolumeFileHeader(volume_name=self.name, path=path, size=size, sha256=digest), overwrite=overwrite)
                 while (chunk := await chunks.get()) is not None:
+                    sent += len(chunk)
+                    sent_digest.update(chunk)
                     yield wire.PutFileRequest(data=chunk)
                 if source_error is not None:
                     raise source_error
-                completed = True
 
             producer = asyncio.create_task(produce())
             try:
                 async with _channel() as channel:
                     try:
                         response = await VolumeServiceStub(channel).PutFile(requests(), metadata=((_VOLUME_HEADER, self.name),))
-                        if not completed:
-                            raise FlameError(FlameErrorCode.INTERNAL, "upload ended before the source file was consumed")
-                        from flamepy.core.aio.client import _raise_for_result
-
-                        _raise_for_result(response, "upload volume file")
                     except (grpc.RpcError, asyncio.CancelledError) as error:
                         if source_error is not None:
                             raise source_error
@@ -161,6 +158,13 @@ class Volume:
                 producer.cancel()
                 # Join pending file reads before the descriptor's context exits.
                 await asyncio.gather(producer, return_exceptions=True)
+            if source_error is not None:
+                raise source_error
+            if sent != size or sent_digest.digest() != digest:
+                raise FlameError(FlameErrorCode.INTERNAL, "volume upload source changed during transfer")
+            from flamepy.core.aio.client import _raise_for_result
+
+            _raise_for_result(response, "upload volume file")
 
     async def get_file(self, path: str, local_path, overwrite: bool = False) -> None:
         """Publish a local file only after a complete successful verified GET."""

@@ -8,6 +8,7 @@ option go_package = "github.com/flame-sh/flame/sdk/go/rpc/v1";
 
 // Regular-file operations hosted by the object-cache process.
 service VolumeService {
+  // Completes when the declared byte length and SHA-256 match; request EOF is not required.
   rpc PutFile(stream PutFileRequest) returns (Result);
   rpc GetFile(GetFileRequest) returns (stream GetFileResponse);
 }

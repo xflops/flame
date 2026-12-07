@@ -53,7 +53,7 @@ jobs:
       - name: Install shellcheck and dash
         run: sudo apt-get update && sudo apt-get install -y shellcheck dash
       - name: Validate standalone NFS fixture
-        run: bash -n ci/storage/e2e.sh && shellcheck ci/storage/e2e.sh
+        run: bash -n ci/storage/*.sh && shellcheck ci/storage/*.sh
       - name: Test build.sh, setup.sh and sdk.sh
         working-directory: scripts/tests
         run: python3 -m unittest discover -s . -p 'test_*.py' -v
@@ -87,6 +87,7 @@ jobs:
         run: ci/docker/generate-certs.sh -o ci/docker/certs
       - name: Rust SDK core, unit and macro tests
         run: |
+          cargo test -p flame-rs --lib --no-default-features
           cargo test -p flame-rs --lib
           cargo test -p flame-rs --lib --all-features
           cargo test -p flame-rs --test integration_test --all-features macros::
@@ -118,7 +119,7 @@ jobs:
       - name: Python unit tests
         run: uv run --extra dev --with numpy pytest tests
       - name: CSI fault proxy tests
-        run: uv run --extra dev python -m unittest discover -s ../../ci/storage -p 'test_*.py'
+        run: uv run --extra dev python -m unittest discover -s ../../ci/storage/src -p 'test_*.py'
       - name: Python build
         run: uv build
 
@@ -280,15 +281,15 @@ jobs:
       CI_ARCH: arm64
     steps: *build-binaries-steps
 
-  storage-lifecycle-e2e:
-    name: NFS CSI Lifecycle E2E
+  nfs-csi-e2e:
+    name: NFS CSI E2E
     needs:
       - build-binaries-amd64
     # Report failure when the package prerequisite failed; a skipped check must
     # not appear to satisfy the required real-NFS acceptance check.
     if: always() && !cancelled()
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Require the native package
         env:
@@ -306,7 +307,19 @@ jobs:
           enable-cache: true
           cache-dependency-glob: sdk/python/pyproject.toml
       - name: Install NFS and TLS test dependencies
-        run: sudo apt-get update && sudo apt-get install -y nfs-kernel-server nfs-common openssl
+        run: sudo apt-get update && sudo apt-get install -y nfs-kernel-server nfs-common openssl protobuf-compiler jq
+      - name: Verify storage fixture protocols
+        run: uv run --project sdk/python python -m unittest discover -s ci/storage/src -p 'test_*.py'
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+      - name: Prepare Rust SDK volume transfer acceptance binary
+        run: |
+          cargo test -p flame-rs --test volume_files_e2e --no-default-features --no-run --message-format=json > "$RUNNER_TEMP/volume-files-build.jsonl"
+          rust_test="$(jq -rs -e '[.[] | select(.reason == "compiler-artifact" and .target.name == "volume_files_e2e" and .profile.test == true and .executable != null) | .executable] | unique | if length == 1 then .[0] else error("expected one Rust acceptance executable") end' "$RUNNER_TEMP/volume-files-build.jsonl")"
+          test -x "$rust_test"
+          echo "STORAGE_RUST_TEST=$rust_test" >> "$GITHUB_ENV"
       - name: Download the native package
         uses: actions/download-artifact@v8
         with:
@@ -318,14 +331,14 @@ jobs:
       - name: Exercise standalone volume lifecycle and recovery
         timeout-minutes: 8
         run: |
-          uv run --project sdk/python python ci/storage/lifecycle.py \
+          uv run --project sdk/python python ci/storage/src/lifecycle.py \
             --binary flame-package/package/bin/flame-session-manager \
             --state "$RUNNER_TEMP/flame-storage-e2e"
       - name: Exercise real Node publications through retained Host service
         timeout-minutes: 5
         run: |
           python_bin="$(uv run --project sdk/python python -c 'import sys; print(sys.executable)')"
-          sudo env PATH="$PATH" "$python_bin" ci/storage/mounts.py \
+          sudo env PATH="$PATH" "$python_bin" ci/storage/src/mounts.py \
             --binary flame-package/package/bin/flame-session-manager \
             --worker flame-package/package/bin/flame-executor-manager \
             --state "$RUNNER_TEMP/flame-storage-e2e"
@@ -333,21 +346,38 @@ jobs:
         run: |
           bash ci/cri/e2e.sh install-dependencies
           bash ci/cri/e2e.sh configure-runtime
+          bash ci/storage/e2e.sh install-crictl
       - name: Build and cache the volume service image
         run: |
           docker run -d --name flame-storage-registry --label "io.xflops.flame.storage-fixture=$RUNNER_TEMP/flame-storage-e2e" -p 5000:5000 registry:2
-          docker build -f ci/storage/Dockerfile -t localhost:5000/flame-storage-service:ci .
+          docker build -f ci/storage/docker/Dockerfile -t localhost:5000/flame-storage-service:ci .
           docker push localhost:5000/flame-storage-service:ci
+          docker image inspect localhost:5000/flame-storage-service:ci --format '{{index .RepoDigests 0}}' > "$RUNNER_TEMP/flame-storage-e2e/sandbox-image"
+          grep -Eq '^localhost:5000/flame-storage-service@sha256:[a-f0-9]{64}$' "$RUNNER_TEMP/flame-storage-e2e/sandbox-image"
           sudo ctr --namespace k8s.io images pull --plain-http localhost:5000/flame-storage-service:ci
           sudo ctr --namespace k8s.io images pull registry.k8s.io/pause:3.10.2
       - name: Exercise CRI container creation mounts and retained reuse
         timeout-minutes: 5
         run: |
           python_bin="$(uv run --project sdk/python python -c 'import sys; print(sys.executable)')"
-          sudo env PATH="$PATH" "$python_bin" ci/storage/mounts.py \
+          sudo env PATH="$PATH" "$python_bin" ci/storage/src/mounts.py \
             --binary flame-package/package/bin/flame-session-manager \
             --worker flame-package/package/bin/flame-executor-manager \
             --state "$RUNNER_TEMP/flame-storage-e2e" --shim cri
+      - name: Exercise SDK file transfers, real gateway affinity and flmbox NFS mounts
+        timeout-minutes: 12
+        run: |
+          command -v runsc
+          runsc --version
+          python_bin="$(uv run --project sdk/python python -c 'import sys; print(sys.executable)')"
+          sudo env PATH="$PATH" FLAME_STORAGE_PYTHON="$python_bin" bash ci/storage/e2e.sh run-transfers \
+            --binary flame-package/package/bin/flame-session-manager \
+            --cache flame-package/package/bin/flame-object-cache \
+            --worker flame-package/package/bin/flame-executor-manager \
+            --sandbox flame-package/package/bin/flmbox \
+            --rust-test "$STORAGE_RUST_TEST" \
+            --state "$RUNNER_TEMP/flame-storage-e2e" \
+            --sandbox-image "$(cat "$RUNNER_TEMP/flame-storage-e2e/sandbox-image")"
       - name: Collect NFS and Flame diagnostics
         if: always()
         run: bash ci/storage/e2e.sh diagnostics
@@ -358,7 +388,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: nfs-csi-lifecycle-logs
+          name: nfs-csi-logs
           path: ${{ runner.temp }}/flame-storage-e2e/logs/
           retention-days: 7
 
@@ -553,7 +583,7 @@ jobs:
   host-shim-benchmark:
     name: Host Shim Benchmark
     needs:
-      - storage-lifecycle-e2e
+      - nfs-csi-e2e
       - python-system-priority
       - python-system-drf
     runs-on: ubuntu-26.04
@@ -898,7 +928,7 @@ jobs:
   cri-shim-benchmark:
     name: CRI Shim Benchmark
     needs:
-      - storage-lifecycle-e2e
+      - nfs-csi-e2e
       - python-system-priority
       - python-system-drf
     runs-on: ubuntu-26.04
