@@ -104,12 +104,21 @@ impl rpc::volume_service_server::VolumeService for FileServer {
             .unwrap()
             .to_owned();
         let mut input = request.into_inner();
+        let mut expected = None;
+        let mut received = 0;
         while let Some(message) = input.message().await? {
             if let Some(rpc::put_file_request::Payload::Header(header)) = &message.payload {
                 assert_eq!(route, "data");
                 assert_eq!(route, header.volume_name);
+                expected = Some(header.size);
+            } else if let Some(rpc::put_file_request::Payload::Data(data)) = &message.payload {
+                received += data.len() as u64;
             }
             self.messages.lock().unwrap().push(message);
+            if expected == Some(received) {
+                // A valid upload can be acknowledged without request EOF.
+                break;
+            }
         }
         if self.put_error {
             Err(tonic::Status::unavailable("lost response after commit"))

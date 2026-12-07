@@ -182,6 +182,10 @@ impl Upload {
         Ok(())
     }
 
+    pub(super) fn is_completed(&self) -> bool {
+        self.size == self.header.size
+    }
+
     pub(super) fn finish(mut self, overwrite: bool) -> Result<(), Status> {
         if self.size != self.header.size
             || std::mem::take(&mut self.hash).finalize().as_slice() != self.header.sha256

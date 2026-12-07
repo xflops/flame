@@ -114,47 +114,37 @@ impl VolumeCache {
             return Err(Status::permission_denied("volume is read-only"));
         }
         let worker = {
-            let (tx, mut rx) = mpsc::channel(2);
-            let worker = tokio::task::spawn_blocking(move || {
+            let (tx, mut rx) = mpsc::channel::<Result<PutFileRequest, Status>>(2);
+            let mut worker = tokio::task::spawn_blocking(move || {
                 let mut file =
                     files::Upload::new(publication.source().map_err(Status::from)?, header)?;
-                while let Some(message) = rx.blocking_recv() {
-                    match message {
-                        UploadMessage::Request(Ok(request)) => {
-                            if request.overwrite {
-                                return Err(Status::invalid_argument(
-                                    "overwrite is only permitted on the initial header",
-                                ));
-                            }
-                            match request.payload {
-                                Some(put_file_request::Payload::Data(data)) => file.write(&data)?,
-                                _ => {
-                                    return Err(Status::invalid_argument(
-                                        "expected a file data chunk",
-                                    ))
-                                }
-                            }
-                        }
-                        UploadMessage::Request(Err(error)) => return Err(error),
-                        UploadMessage::Finish => return file.finish(overwrite),
+                while !file.is_completed() {
+                    let request = rx.blocking_recv().ok_or_else(|| {
+                        Status::data_loss("upload ended before declared file length")
+                    })??;
+                    if request.overwrite {
+                        return Err(Status::invalid_argument(
+                            "overwrite is only permitted on the initial header",
+                        ));
+                    }
+                    match request.payload {
+                        Some(put_file_request::Payload::Data(data)) => file.write(&data)?,
+                        _ => return Err(Status::invalid_argument("expected a file data chunk")),
                     }
                 }
-                // Reaching the declared size alone never commits a cancelled RPC.
-                Err(Status::cancelled(
-                    "upload ended before successful request EOF",
-                ))
+                file.finish(overwrite)
             });
             loop {
-                let message = match stream.next().await {
-                    Some(request) => UploadMessage::Request(request),
-                    None => UploadMessage::Finish,
-                };
-                let finished = matches!(
-                    message,
-                    UploadMessage::Finish | UploadMessage::Request(Err(_))
-                );
-                if tx.send(message).await.is_err() || finished {
-                    break;
+                tokio::select! {
+                    result = &mut worker => {
+                        return result.map_err(|_| Status::internal("upload I/O worker failed"))?;
+                    }
+                    request = stream.next() => {
+                        let Some(request) = request else { break };
+                        if tx.send(request).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
             worker
@@ -297,11 +287,6 @@ impl VolumeCache {
         mounts.remove(id);
         Ok(())
     }
-}
-
-enum UploadMessage {
-    Request(Result<PutFileRequest, Status>),
-    Finish,
 }
 
 fn storage(error: impl std::fmt::Display) -> FlameError {

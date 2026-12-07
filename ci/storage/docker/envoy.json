@@ -1,0 +1,162 @@
+{
+  "admin": {
+    "address": {
+      "socket_address": {
+        "address": "127.0.0.1",
+        "port_value": 19099
+      }
+    }
+  },
+  "static_resources": {
+    "listeners": [
+      {
+        "name": "volume-gateway",
+        "address": {
+          "socket_address": {
+            "address": "127.0.0.1",
+            "port_value": 19090
+          }
+        },
+        "filter_chains": [
+          {
+            "transport_socket": {
+              "name": "envoy.transport_sockets.tls",
+              "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+                "common_tls_context": {
+                  "tls_certificates": [
+                    {
+                      "certificate_chain": {
+                        "filename": "/etc/flame-certs/server.crt"
+                      },
+                      "private_key": {
+                        "filename": "/etc/flame-certs/server.key"
+                      }
+                    }
+                  ],
+                  "alpn_protocols": [
+                    "h2"
+                  ]
+                }
+              }
+            },
+            "filters": [
+              {
+                "name": "envoy.filters.network.http_connection_manager",
+                "typed_config": {
+                  "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                  "stat_prefix": "volume_gateway",
+                  "codec_type": "HTTP2",
+                  "stream_idle_timeout": "0s",
+                  "route_config": {
+                    "name": "volumes",
+                    "virtual_hosts": [
+                      {
+                        "name": "volumes",
+                        "domains": [
+                          "*"
+                        ],
+                        "routes": [
+                          {
+                            "match": {
+                              "prefix": "/"
+                            },
+                            "route": {
+                              "cluster": "volume-caches",
+                              "timeout": "0s",
+                              "hash_policy": [
+                                {
+                                  "header": {
+                                    "header_name": "x-flame-volume"
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "http_filters": [
+                    {
+                      "name": "envoy.filters.http.router",
+                      "typed_config": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "clusters": [
+      {
+        "name": "volume-caches",
+        "type": "STATIC",
+        "connect_timeout": "2s",
+        "lb_policy": "RING_HASH",
+        "ring_hash_lb_config": {
+          "minimum_ring_size": 4096,
+          "maximum_ring_size": 4096
+        },
+        "http2_protocol_options": {},
+        "transport_socket": {
+          "name": "envoy.transport_sockets.tls",
+          "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext",
+            "common_tls_context": {
+              "alpn_protocols": [
+                "h2"
+              ],
+              "validation_context": {
+                "trusted_ca": {
+                  "filename": "/etc/flame-certs/ca.crt"
+                },
+                "match_typed_subject_alt_names": [
+                  {
+                    "san_type": "IP_ADDRESS",
+                    "matcher": {
+                      "exact": "127.0.0.1"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "load_assignment": {
+          "cluster_name": "volume-caches",
+          "endpoints": [
+            {
+              "lb_endpoints": [
+                {
+                  "endpoint": {
+                    "address": {
+                      "socket_address": {
+                        "address": "127.0.0.1",
+                        "port_value": 19091
+                      }
+                    }
+                  }
+                },
+                {
+                  "endpoint": {
+                    "address": {
+                      "socket_address": {
+                        "address": "127.0.0.1",
+                        "port_value": 19092
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 import uuid
@@ -14,7 +13,13 @@ import grpc
 from flamepy.proto import frontend_pb2 as frontend
 from flamepy.proto import frontend_pb2_grpc
 from flamepy.proto import types_pb2 as types
-from lifecycle import SessionManager, eventually, expect_error, write_config
+from lifecycle import (
+    assert_process_alive,
+    eventually,
+    expect_error,
+    frontend_ready,
+    invoke_fixture,
+)
 
 
 def journals_clean(root: Path) -> bool:
@@ -66,29 +71,10 @@ def application_spec(shim: str, image: str) -> types.ApplicationSpec:
 
 
 def run(binary: Path, worker: Path, state: Path, shim: str, image: str):
-    assert os.geteuid() == 0, "NodePublish acceptance requires root/mount privileges"
     cri = shim == "cri"
     root = state / "runtime-volumes"
     journal_root = root / shim
     frontend_address = "10.250.0.1:18080" if cri else "127.0.0.1:18080"
-    write_config(state)
-    config_path = state / "cluster.yaml"
-    config = json.loads(config_path.read_text())
-    endpoint = f"unix://{state}/socket/csi.sock"
-    if cri:
-        config["cluster"]["endpoint"] = f"https://{frontend_address}"
-        config["cluster"]["advertise"] = "10.250.0.1"
-    config["cluster"]["volumes"] = {"nfs": endpoint}
-    config["cluster"]["executors"] = {
-        "shims": [shim],
-        "devices": [],
-        "volumes": {"nfs": endpoint},
-    }
-    config_path.write_text(json.dumps(config, indent=2))
-    (state / "python-bin").write_text(sys.executable)
-    manager = SessionManager(binary, state)
-    process = None
-    log = (state / f"logs/mount-{shim}-executor-manager.log").open("ab")
     sessions = []
     try:
         credentials = grpc.ssl_channel_credentials(
@@ -96,8 +82,8 @@ def run(binary: Path, worker: Path, state: Path, shim: str, image: str):
         )
         with grpc.secure_channel(frontend_address, credentials) as channel:
             api = frontend_pb2_grpc.FrontendStub(channel)
-            manager.start()
-            manager.ready(channel)
+            invoke_fixture(state, "manager-start", binary, shim)
+            frontend_ready(state, channel)
             volumes = []
             for name in ("mount-a", "mount-b"):
                 volume = api.CreateVolume(
@@ -135,20 +121,7 @@ def run(binary: Path, worker: Path, state: Path, shim: str, image: str):
                 ),
                 timeout=10,
             )
-            process = subprocess.Popen(
-                [str(worker), "--config", str(config_path)],
-                cwd=state,
-                env={
-                    **os.environ,
-                    "FLAME_HOME": str(state / "home"),
-                    "FLAME_VOLUME_ROOT": str(root),
-                    "FLAME_SOCKET_DIR": str(state / "shim"),
-                    "RUST_LOG": "info",
-                },
-                stdout=log,
-                stderr=subprocess.STDOUT,
-            )
-            (state / "executor-manager.pid").write_text(str(process.pid))
+            invoke_fixture(state, "worker-start", worker, shim)
 
             def session(name, destination, read_only):
                 value = api.CreateSession(
@@ -259,7 +232,7 @@ def run(binary: Path, worker: Path, state: Path, shim: str, image: str):
             api.UnregisterApplication(
                 frontend.UnregisterApplicationRequest(name="mount-service"), timeout=10
             )
-            assert process.poll() is None, "FEM exited during volume test"
+            assert_process_alive(state, "executor-manager")
             print(
                 f"PASS: real NFS NodePublish, {shim} retained-service reuse, "
                 "RO enforcement and confirmed cleanup",
@@ -267,16 +240,8 @@ def run(binary: Path, worker: Path, state: Path, shim: str, image: str):
             )
     finally:
         # Stop the worker before SM; shell cleanup handles interrupted test processes.
-        if process is not None:
-            process.terminate()
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=10)
-        (state / "executor-manager.pid").unlink(missing_ok=True)
-        manager.stop()
-        log.close()
+        invoke_fixture(state, "worker-stop")
+        invoke_fixture(state, "manager-stop")
 
 
 if __name__ == "__main__":

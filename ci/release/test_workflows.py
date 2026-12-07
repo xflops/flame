@@ -14,7 +14,7 @@ VERIFY = {"verify-image-publishing", "verify-scripts", "verify-rust", "verify-py
 BUILDS = {f"build-{kind}-{arch}" for kind in ("images", "binaries") for arch in ARCHITECTURES}
 POLICY_JOBS = {f"{kind}-{policy}" for kind in ("rust-e2e", "python-e2e", "python-system") for policy in POLICIES}
 BENCHMARKS = {"host-shim-benchmark", "cri-shim-benchmark"}
-REQUIRED = VERIFY | BUILDS | POLICY_JOBS | BENCHMARKS | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e", "storage-lifecycle-e2e"}
+REQUIRED = VERIFY | BUILDS | POLICY_JOBS | BENCHMARKS | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e", "nfs-csi-e2e"}
 PUBLISHERS = {"publish-images", "publish-package"}
 
 
@@ -63,7 +63,7 @@ class MainPublicationTest(unittest.TestCase):
                 self.assertNotIn("continue-on-error", job)
                 self.assertEqual(job["env"]["SOURCE_SHA"], "${{ github.sha }}")
         for name in REQUIRED:
-            if name == "storage-lifecycle-e2e":
+            if name == "nfs-csi-e2e":
                 self.assertEqual(self.jobs[name]["if"], "always() && !cancelled()")
                 guard = self.jobs[name]["steps"][0]
                 self.assertEqual(guard["env"]["PACKAGE_RESULT"], "${{ needs.build-binaries-amd64.result }}")
@@ -72,23 +72,28 @@ class MainPublicationTest(unittest.TestCase):
                 self.assertNotIn("if", self.jobs[name], f"{name} must succeed, not be conditionally skipped")
             self.assertNotIn("continue-on-error", self.jobs[name])
 
-    def test_storage_lifecycle_uses_real_fixture_with_failure_diagnostics_and_cleanup(self):
-        job = self.jobs["storage-lifecycle-e2e"]
+    def test_nfs_csi_uses_real_fixture_with_failure_diagnostics_and_cleanup(self):
+        job = self.jobs["nfs-csi-e2e"]
         self.assertEqual(dependencies(job), ["build-binaries-amd64"])
         self.assertEqual(job["runs-on"], "ubuntu-26.04")
-        self.assertEqual(job["timeout-minutes"], "25")
+        self.assertEqual(job["timeout-minutes"], "45")
         steps = job["steps"]
         fixture = next(step for step in steps if step.get("run") == "bash ci/storage/e2e.sh setup")
         self.assertNotIn("if", fixture)
-        acceptance = next(step for step in steps if "python ci/storage/lifecycle.py" in step.get("run", ""))
+        acceptance = next(step for step in steps if "python ci/storage/src/lifecycle.py" in step.get("run", ""))
         self.assertNotIn("if", acceptance)
         self.assertNotIn("continue-on-error", acceptance)
-        mounts = [step for step in steps if "ci/storage/mounts.py" in step.get("run", "")]
+        mounts = [step for step in steps if "ci/storage/src/mounts.py" in step.get("run", "")]
         self.assertEqual(len(mounts), 2)
         self.assertEqual(sum("--shim cri" in step["run"] for step in mounts), 1)
         for step in mounts:
             self.assertNotIn("if", step)
             self.assertNotIn("continue-on-error", step)
+        transfers = next(step for step in steps if "ci/storage/e2e.sh run-transfers" in step.get("run", ""))
+        self.assertNotIn("if", transfers)
+        self.assertNotIn("continue-on-error", transfers)
+        for argument in ("--cache", "--worker", "--sandbox", "--rust-test", "--sandbox-image"):
+            self.assertIn(argument, transfers["run"])
         for command in ("diagnostics", "cleanup"):
             step = next(step for step in steps if step.get("run") == f"bash ci/storage/e2e.sh {command}")
             self.assertEqual(step["if"], "always()")
@@ -151,7 +156,7 @@ class MainPublicationTest(unittest.TestCase):
         for policy in POLICIES:
             self.assertEqual(set(dependencies(self.jobs[f"python-system-{policy}"])), expected)
         for name in BENCHMARKS:
-            self.assertEqual(set(dependencies(self.jobs[name])), {f"python-system-{policy}" for policy in POLICIES} | {"storage-lifecycle-e2e"})
+            self.assertEqual(set(dependencies(self.jobs[name])), {f"python-system-{policy}" for policy in POLICIES} | {"nfs-csi-e2e"})
 
     def test_codeql_languages_remain_explicit_and_weekly_scan_is_separate(self):
         weekly = workflow("codeql.yaml")

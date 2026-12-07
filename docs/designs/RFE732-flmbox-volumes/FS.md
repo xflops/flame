@@ -390,13 +390,18 @@ avoid buffering the file. Worker file I/O never passes through this server.
 
 Both directions use VolumeFileHeader with the volume name, relative path, exact
 size and SHA-256. Require one header as the first message; reject missing,
-duplicate or out-of-order headers and invalid digest lengths. GET has no completion footer; PUT returns the shared Flame Result. Empty files still have a header and
+duplicate or out-of-order headers before upload completion and invalid digest lengths. GET has no completion footer; PUT returns the shared Flame Result. Empty files still have a header and
 the SHA-256 of empty content. Zero data chunks are valid for them.
 
 For PUT, the SDK hashes the local file in a bounded-memory pass before sending
 the header and chunks. The server writes a temporary file beneath the destination
 parent, counts bytes and hashes the received data. It requires the declared
 length/digest to match before syncing and atomically publishing the file.
+PUT completes as soon as that declared payload is valid; request EOF is not a
+completion condition. An empty upload may complete from its header alone.
+Cancellation after all valid bytes arrive may still publish the file. An
+incomplete payload or a chunk exceeding the remaining length fails without
+replacing the destination.
 A Flame Result with return_code = 0 acknowledges successful publication.
 Clients reject a nonzero result; transport and validation failures use gRPC status.
 Default no-overwrite requires an atomic no-replace operation; an existence check

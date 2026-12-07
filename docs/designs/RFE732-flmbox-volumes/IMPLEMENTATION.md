@@ -184,7 +184,7 @@ Idle. Map guards are released before CSI I/O. Runtime mount/unmount
 cleanup is implemented in Phase 3; request paths carry volume maps without
 phase-based rejection.
 
-NFS CSI Lifecycle E2E runs an official pinned driver against a real Linux NFS
+NFS CSI E2E runs an official pinned driver against a real Linux NFS
 export without kubelet. It exercises frontend TLS, CRUD, aliases/conflicts,
 actual backend
 directories, and lost successful Create/Delete replies followed by Session
@@ -282,7 +282,8 @@ before clearing reservations. Failures/restarts must preserve this ordering.
   endpoint; any replica may mount the shared volume on demand with its local
   Node plugin. No persisted transfer endpoint, sticky owner or placement check
   is needed.
-- PUT verifies size/SHA-256 before atomic server publication. GET sends the
+- PUT verifies size/SHA-256 and publishes immediately once the declared payload
+  is complete, including empty header-only uploads; request EOF is not required. GET sends the
   shared header first; the SDK verifies all received bytes after successful
   gRPC completion before local publication. Define atomic no-overwrite behavior
   and preserve ambiguous-write errors without blind retries.
@@ -359,7 +360,11 @@ remain Phase 5 requirements.
 
 ## Phase 5: Integration acceptance
 
-**Status:** Pending. Prepare the NFS fixture early; tests accompany every phase.
+**Status:** Acceptance implementation is in progress. The required standalone NFS
+job now includes cross-SDK file transfers, two TLS cache replicas behind Envoy,
+crash recovery, cancellation, deletion/GC races, and real Host/flmbox consumers.
+Rootless fixture checks and Rust acceptance compilation are verified locally;
+the full Linux/NFS workflow must pass before this phase is complete.
 
 - Extend .github/workflows/e2e.yaml fast and SDK suites, including Rust core
   without optional macros. Preserve existing object and compute coverage.
@@ -421,7 +426,7 @@ retrying failed unpublish from durable intent and reconciling after restart.
 | Independent handles | Direct put/get work before sandbox creation and after closure |
 | Regular-file I/O | Shared VolumeFileHeader in both directions; bounded-memory binary/empty/large transfers; PUT returns Flame Result and GET has no footer |
 | Download integrity | Compare final size/SHA-256 with initial header after EOF and successful gRPC; mismatches/truncation preserve local destination |
-| Header validation | Reject missing/duplicate/late headers, invalid digest length and extra bytes; empty files use the empty-content digest |
+| Header validation | Reject missing/duplicate/late headers, invalid digest length and chunks exceeding the remaining length; valid uploads complete without EOF and empty files complete from the header |
 | Path safety | Reject absolute/traversal/symlink/special paths; resist replacement races |
 | Retry behavior | Lost PUT response stays ambiguous; SDK does not blindly repeat writes |
 | Mount GC | Retain healthy same-UUID mounts; names absent from complete filtered ListVolumes results, Deleting or replacement trigger conditional unpublish even during transfers; failed/malformed/incomplete lists retain all healthy mounts; failed cleanup keeps durable intent for retry |

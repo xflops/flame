@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import json
 import os
 import subprocess
 import threading
@@ -108,83 +107,34 @@ def expect_error(operation: Callable[[], object], code: grpc.StatusCode | None =
     raise AssertionError(f"Expected RPC failure ({code})")
 
 
-class SessionManager:
-    def __init__(self, binary: Path, state: Path):
-        self.binary = binary
-        self.state = state
-        self.process: subprocess.Popen | None = None
-        self.log = None
-
-    def start(self):
-        assert self.process is None
-        self.log = (self.state / "logs/session-manager.log").open("ab")
-        self.process = subprocess.Popen(
-            [str(self.binary), "--config", str(self.state / "cluster.yaml")],
-            cwd=self.state,
-            env={
-                **os.environ,
-                "FLAME_HOME": str(self.state / "home"),
-                "RUST_LOG": "info",
-            },
-            stdout=self.log,
-            stderr=subprocess.STDOUT,
-        )
-        (self.state / "session-manager.pid").write_text(str(self.process.pid))
-
-    def stop(self):
-        if self.process is None:
-            return
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=10)
-        self.process = None
-        self.log.close()
-        self.log = None
-        (self.state / "session-manager.pid").unlink(missing_ok=True)
-
-    def ready(self, channel):
-        eventually(
-            "frontend readiness",
-            lambda: frontend_pb2_grpc.FrontendStub(channel).ListVolumes(
-                frontend.ListVolumesRequest(), timeout=3
-            ),
-            lambda _: True,
-            timeout=30,
-        )
-        assert self.process is not None and self.process.poll() is None, (
-            "Session Manager exited"
-        )
+def invoke_fixture(state: Path, command: str, *args):
+    """Run fixture operations owned by the shell orchestration."""
+    return subprocess.run(
+        ["bash", str(Path(__file__).resolve().parents[1] / "e2e.sh"),
+         command, *map(str, args)],
+        env={**os.environ, "FLAME_STORAGE_E2E_DIR": str(state)},
+        check=True,
+        timeout=150 if command == "rust-test" else 90,
+    )
 
 
-def write_config(state: Path):
-    # JSON scalars/maps are valid YAML; quoting also handles arbitrary absolute paths.
-    config = {
-        "cluster": {
-            "name": "storage-e2e",
-            "endpoint": "https://127.0.0.1:18080",
-            "advertise": "127.0.0.1",
-            "storage": f"fs://{state}/metadata",
-            "volumes": {"nfs": f"unix://{state}/proxy.sock"},
-            "tls": {
-                name: str(state / "certs" / filename)
-                for name, filename in (
-                    ("cert_file", "server.crt"),
-                    ("key_file", "server.key"),
-                    ("ca_file", "ca.crt"),
-                )
-            },
-        }
-    }
-    (state / "cluster.yaml").write_text(json.dumps(config, indent=2))
+def assert_process_alive(state: Path, name: str):
+    os.kill(int((state / f"{name}.pid").read_text()), 0)
+
+
+def frontend_ready(state: Path, channel):
+    eventually(
+        "frontend readiness",
+        lambda: frontend_pb2_grpc.FrontendStub(channel).ListVolumes(
+            frontend.ListVolumesRequest(), timeout=3
+        ),
+        lambda _: True,
+        timeout=30,
+    )
+    assert_process_alive(state, "session-manager")
 
 
 def run(binary: Path, state: Path):
-    assert binary.is_file(), binary
-    assert (state / "socket/csi.sock").is_socket(), "Run ci/storage/e2e.sh setup first"
-    write_config(state)
     proxy = LostReplyProxy(f"unix://{state}/socket/csi.sock")
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(max_workers=8))
     server.add_generic_rpc_handlers((proxy,))
@@ -192,12 +142,11 @@ def run(binary: Path, state: Path):
     server.start()
     ca = (state / "certs/ca.crt").read_bytes()
     credentials = grpc.ssl_channel_credentials(root_certificates=ca)
-    manager = SessionManager(binary, state)
     try:
         with grpc.secure_channel("127.0.0.1:18080", credentials) as channel:
             api = frontend_pb2_grpc.FrontendStub(channel)
-            manager.start()
-            manager.ready(channel)
+            invoke_fixture(state, "manager-start", binary, "lifecycle")
+            frontend_ready(state, channel)
             assert not api.ListVolumes(
                 frontend.ListVolumesRequest(), timeout=10
             ).volumes
@@ -244,9 +193,9 @@ def run(binary: Path, state: Path):
 
             # The completed backend side effect survives a server restart;
             # retries must reuse the UUID and must not allocate a second directory.
-            manager.stop()
-            manager.start()
-            manager.ready(channel)
+            invoke_fixture(state, "manager-stop")
+            invoke_fixture(state, "manager-start", binary, "lifecycle")
+            frontend_ready(state, channel)
             recovered = api.GetVolume(
                 frontend.GetVolumeRequest(name="workspace"), timeout=10
             )
@@ -307,9 +256,9 @@ def run(binary: Path, state: Path):
             assert not (state / "export" / original_id).exists(), (
                 "CSI did not delete the NFS subdirectory"
             )
-            manager.stop()
-            manager.start()
-            manager.ready(channel)
+            invoke_fixture(state, "manager-stop")
+            invoke_fixture(state, "manager-start", binary, "lifecycle")
+            frontend_ready(state, channel)
             proxy.release["DeleteVolume"].set()
 
             def absent():
@@ -356,7 +305,7 @@ def run(binary: Path, state: Path):
                 flush=True,
             )
     finally:
-        manager.stop()
+        invoke_fixture(state, "manager-stop")
         server.stop(grace=1).wait(timeout=5)
         proxy.close()
 

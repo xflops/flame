@@ -255,10 +255,7 @@ impl Volume {
                 }
                 let mut bytes = vec![0; CHUNK_SIZE];
                 match file.read(&mut bytes).await {
-                    Ok(0) => {
-                        state.lock().expect("upload progress lock").complete = true;
-                        None
-                    }
+                    Ok(0) => None,
                     Ok(count) => {
                         bytes.truncate(count);
                         {
@@ -295,10 +292,7 @@ impl Volume {
                 "volume upload source: {error}"
             )));
         }
-        if !progress.complete
-            || progress.size != size
-            || progress.digest.clone().finalize().as_slice() != digest
-        {
+        if progress.size != size || progress.digest.clone().finalize().as_slice() != digest {
             return Err(invalid("volume upload source changed during transfer"));
         }
         if result.return_code != 0 {
@@ -379,7 +373,6 @@ impl Volume {
 struct UploadProgress {
     size: u64,
     digest: Sha256,
-    complete: bool,
     error: Option<String>,
 }
 

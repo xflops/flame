@@ -24,8 +24,11 @@ class Files(service.VolumeServiceServicer):
         self.fail_upload = False
         self.upload_result = types.Result()
         self.routes = []
+        self.upload = None
 
     async def PutFile(self, requests, context):  # noqa: N802
+        if self.upload is not None:
+            return await self.upload(requests, context)
         messages = [message async for message in requests]
         self.uploads.append(messages)
         assert messages[0].WhichOneof("payload") == "header"
@@ -87,6 +90,91 @@ def test_binary_empty_and_sync_async_interoperate(tmp_path, monkeypatch):
             assert output.read_bytes() == content
         assert not list(tmp_path.glob(".flame-volume-*"))
         assert set(files.routes) == {("put", "workspace"), ("get", "workspace")}
+
+    asyncio.run(serving(monkeypatch, operation))
+
+
+@pytest.mark.parametrize("content", [b"", bytes(range(256)) * 5000])
+def test_put_accepts_verified_size_ack_before_source_eof(tmp_path, monkeypatch, content):
+    async def operation(files):
+        source = tmp_path / "source"
+        source.write_bytes(content)
+        eof_started = threading.Event()
+        release_eof = threading.Event()
+        original = transport._open_source
+
+        class Source:
+            def __init__(self):
+                self.file = original(source)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.file.close()
+
+            def read(self, size):
+                chunk = self.file.read(size)
+                if not chunk:
+                    eof_started.set()
+                    assert release_eof.wait(5)
+                    assert not self.file.closed
+                return chunk
+
+        async def accept(requests, context):
+            first = await anext(requests)
+            data = bytearray()
+            while len(data) < first.header.size:
+                data.extend((await anext(requests)).data)
+            assert bytes(data) == content
+            assert hashlib.sha256(data).digest() == first.header.sha256
+            assert await asyncio.to_thread(eof_started.wait, 5)
+            # The server returns while the source's EOF read is still blocked.
+            asyncio.get_running_loop().call_later(0.05, release_eof.set)
+            return types.Result()
+
+        files.upload = accept
+        monkeypatch.setattr(transport, "_open_source", lambda _: Source())
+        monkeypatch.setattr(transport, "_hash", lambda _: (len(content), hashlib.sha256(content).digest()))
+        try:
+            await transport.Volume("v").put_file(source, "file")
+        finally:
+            release_eof.set()
+
+    asyncio.run(serving(monkeypatch, operation))
+
+
+@pytest.mark.parametrize("fault", ["header-only", "truncated", "digest", "read-error"])
+def test_put_success_cannot_hide_incomplete_or_changed_source(tmp_path, monkeypatch, fault):
+    async def operation(files):
+        source = tmp_path / "source"
+        source.write_bytes(b"abc")
+        if fault == "truncated":
+            monkeypatch.setattr(transport, "_hash", lambda _: (4, hashlib.sha256(b"abcd").digest()))
+        elif fault == "digest":
+            monkeypatch.setattr(transport, "_hash", lambda _: (3, hashlib.sha256(b"xyz").digest()))
+        elif fault == "read-error":
+            monkeypatch.setattr(transport, "_hash", lambda _: (3, hashlib.sha256(b"abc").digest()))
+            original = transport._io
+
+            async def fail_read(function, *args):
+                if getattr(function, "__name__", "") == "read":
+                    raise OSError("source read failed")
+                return await original(function, *args)
+
+            monkeypatch.setattr(transport, "_io", fail_read)
+
+        class Acknowledge:
+            async def PutFile(self, requests, metadata):  # noqa: N802
+                await anext(requests)
+                if fault != "header-only":
+                    async for _ in requests:
+                        pass
+                return types.Result()
+
+        monkeypatch.setattr(transport, "VolumeServiceStub", lambda _: Acknowledge())
+        with pytest.raises((FlameError, OSError), match="changed|source read failed"):
+            await transport.Volume("v").put_file(source, "file")
 
     asyncio.run(serving(monkeypatch, operation))
 
