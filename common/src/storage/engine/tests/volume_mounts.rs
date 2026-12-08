@@ -32,6 +32,55 @@ fn duplicate_mounts() -> HashMap<String, VolumeMount> {
     values
 }
 
+#[tokio::test]
+async fn executor_version_overflow_and_delete_are_handled_by_engine() {
+    let directory = tempfile::tempdir().unwrap();
+    let filesystem = format!("fs://{}", directory.path().display());
+    for url in ["none", filesystem.as_str()] {
+        let engine = connect(url).await.unwrap();
+        engine
+            .create_node(&Node {
+                name: "node".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let executor = Executor {
+            id: "executor".into(),
+            node: "node".into(),
+            version: u64::MAX,
+            ..Default::default()
+        };
+        engine.create_executor(&executor).await.unwrap();
+        assert!(matches!(
+            engine.update_executor(&executor).await,
+            Err(FlameError::InvalidState(_))
+        ));
+        if url != "none" {
+            assert_eq!(
+                engine
+                    .get_executor(&executor.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                u64::MAX
+            );
+            assert!(matches!(
+                engine
+                    .update_executor_state(&executor.id, crate::apis::ExecutorState::Idle)
+                    .await,
+                Err(FlameError::InvalidState(_))
+            ));
+        }
+        engine.delete_executor(&executor.id).await.unwrap();
+        assert!(matches!(
+            engine.update_executor(&executor).await,
+            Err(FlameError::NotFound(_))
+        ));
+    }
+}
+
 fn session(volumes: HashMap<String, VolumeMount>) -> SessionAttributes {
     SessionAttributes {
         id: "SessionCase".into(),
@@ -138,6 +187,10 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
         changing.volumes = mounts("WORKSPACE");
         let updated = engine.update_executor(&changing).await.unwrap();
         assert_eq!(updated.volumes, created.volumes);
+        assert_eq!(updated.version, created.version + 1);
+        // A stale input cannot reuse a revision assigned by the engine.
+        let next = engine.update_executor(&changing).await.unwrap();
+        assert_eq!(next.version, updated.version + 1);
         changing.volumes = duplicate_mounts();
         assert!(matches!(
             engine.update_executor(&changing).await,

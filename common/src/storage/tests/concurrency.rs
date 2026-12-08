@@ -30,6 +30,7 @@ struct ControlledEngine {
     detail_gate: Option<Arc<Gate>>,
     delete_gate: Option<Arc<Gate>>,
     executor_delete_gate: Option<Arc<Gate>>,
+    executor_update_gate: Option<Arc<Gate>>,
     volume_faults: Option<Arc<VolumeFaults>>,
 }
 #[derive(Default)]
@@ -282,7 +283,14 @@ impl Engine for ControlledEngine {
         self.inner.get_executor(id).await
     }
     async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
-        self.inner.update_executor(executor).await
+        let updated = self.inner.update_executor(executor).await?;
+        if updated.version == 1 {
+            if let Some(gate) = &self.executor_update_gate {
+                gate.started.notify_one();
+                gate.release.notified().await;
+            }
+        }
+        Ok(updated)
     }
     async fn update_executor_state(
         &self,
@@ -313,6 +321,7 @@ pub(super) fn fail_after_volume_delete(inner: EnginePtr) -> EnginePtr {
         detail_gate: None,
         delete_gate: None,
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: None,
     })
 }
@@ -349,6 +358,7 @@ async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_cap
         detail_gate: None,
         delete_gate: None,
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: None,
     });
     assert!(storage.close_session("old".into()).await.is_err());
@@ -383,6 +393,7 @@ async fn resume_is_not_visible_to_launch_observers_before_commit() {
         detail_gate: None,
         delete_gate: None,
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: None,
     });
     let storage = Arc::new(storage);
@@ -518,6 +529,7 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
         detail_gate: None,
         delete_gate: Some(gate.clone()),
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: None,
     });
     let storage = Arc::new(storage);
@@ -607,6 +619,7 @@ async fn cancelled_removal_releases_admission_and_retains_cache_for_retry() {
         detail_gate: None,
         delete_gate: Some(gate.clone()),
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: None,
     });
     let storage = Arc::new(storage);
@@ -658,6 +671,7 @@ async fn failed_removal_releases_locks_and_old_pointer_cannot_delete_recreation(
         detail_gate: None,
         delete_gate: None,
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: None,
     });
     assert!(storage.delete_session(&pointer).await.is_err());
@@ -708,6 +722,54 @@ fn executor_mounts() -> HashMap<String, crate::apis::VolumeMount> {
 }
 
 #[tokio::test]
+async fn executor_cache_keeps_newer_engine_update_when_older_finishes_late() {
+    let directory = tempfile::tempdir().unwrap();
+    for url in [
+        "none".to_string(),
+        format!("fs://{}", directory.path().display()),
+    ] {
+        let context = FlameClusterContext {
+            cluster: crate::ctx::FlameCluster {
+                storage: url,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut storage = (*new_ptr(&context).await.unwrap()).clone();
+        let executor = executor_fixture(&storage).await;
+        let gate = Arc::new(Gate::default());
+        storage.engine = Arc::new(ControlledEngine {
+            inner: storage.engine.clone(),
+            close_error: false,
+            delete_error: false,
+            resume_gate: None,
+            detail_gate: None,
+            delete_gate: None,
+            executor_delete_gate: None,
+            executor_update_gate: Some(gate.clone()),
+            volume_faults: None,
+        });
+        let storage = Arc::new(storage);
+        let first = {
+            let storage = storage.clone();
+            let mut executor = executor.clone();
+            executor.state = ExecutorState::Idle;
+            tokio::spawn(async move { storage.update_executor(&executor).await })
+        };
+        gate.started.notified().await;
+        let mut newer = executor.clone();
+        newer.state = ExecutorState::Releasing;
+        assert_eq!(storage.update_executor(&newer).await.unwrap().version, 2);
+        gate.release.notify_one();
+        assert_eq!(first.await.unwrap().unwrap().version, 1);
+        let cached = storage.get_executor_ptr(executor.id).unwrap();
+        let cached = lock_ptr!(cached).unwrap();
+        assert_eq!(cached.version, 2);
+        assert_eq!(cached.state, ExecutorState::Releasing);
+    }
+}
+
+#[tokio::test]
 async fn executor_delete_serializes_with_new_mount_use_without_resurrection() {
     // Exercise both durable records and the non-durable engine, which otherwise
     // accepts an executor update without checking whether it still exists.
@@ -736,6 +798,7 @@ async fn executor_delete_serializes_with_new_mount_use_without_resurrection() {
             detail_gate: None,
             delete_gate: None,
             executor_delete_gate: Some(gate.clone()),
+            executor_update_gate: None,
             volume_faults: None,
         });
         let storage = Arc::new(storage);
@@ -876,6 +939,7 @@ fn inject_volume_faults(storage: &mut Storage, faults: Arc<VolumeFaults>) {
         detail_gate: None,
         delete_gate: None,
         executor_delete_gate: None,
+        executor_update_gate: None,
         volume_faults: Some(faults),
     });
 }

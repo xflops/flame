@@ -28,6 +28,10 @@ pub struct VoidState {
 
 #[async_trait]
 impl State for VoidState {
+    fn executor(&self) -> Executor {
+        self.executor.clone()
+    }
+
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("VoidState::execute");
 

@@ -541,6 +541,8 @@ mod tests {
             shim_instance: None,
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state: ExecutorState::Idle,
         };
 
@@ -553,6 +555,29 @@ mod tests {
         assert_eq!(rpc_executor.spec.as_ref().unwrap().application, "test-app");
         let restored = Executor::try_from(&rpc_executor).unwrap();
         assert_eq!(restored.application, "test-app");
+    }
+
+    #[tokio::test]
+    async fn executor_response_uses_executor_version() {
+        let manager = ExecutorManager::for_test(
+            context_with_shims(vec![Shim::Host]),
+            Arc::new(DeviceManagers::default()),
+        );
+        let handler = StreamHandler::new(manager).unwrap();
+        let executor = crate::devices::test_executor(Default::default());
+        for version in [Some(0), Some(1), None] {
+            let mut encoded = proto::Executor::from(&executor);
+            encoded.metadata.as_mut().unwrap().version = version;
+            let response = proto::WatchNodeResponse {
+                response: Some(proto::watch_node_response::Response::Executor(encoded)),
+            };
+            let Some(ExecutorMessage::Update(decoded)) = handler.handle_response(response).unwrap()
+            else {
+                panic!("expected executor update");
+            };
+            assert_eq!(decoded.id, executor.id);
+            assert_eq!(decoded.version, version.unwrap_or(0));
+        }
     }
     #[tokio::test]
     async fn heartbeats_report_configured_drivers_without_connecting_and_stop_with_receiver() {

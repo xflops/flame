@@ -62,11 +62,15 @@ impl HostInstance {
 
     /// Await termination before the executor's device assignment can be returned.
     async fn stop(&mut self) -> Result<(), FlameError> {
+        self.stop_with_signal(false).await
+    }
+
+    async fn stop_with_signal(&mut self, force: bool) -> Result<(), FlameError> {
         #[cfg(unix)]
         let process_group = self.process_group;
         #[cfg(unix)]
         if let Some(group) = process_group {
-            signal_group(group, Signal::SIGTERM)?;
+            signal_group(group, if force { Signal::SIGKILL } else { Signal::SIGTERM })?;
         }
         #[cfg(not(unix))]
         self.child.start_kill()?;
@@ -637,6 +641,22 @@ impl Shim for HostShim {
         self.work_dir = None;
         Ok(())
     }
+
+    async fn interrupt_instance(&mut self) -> Result<(), FlameError> {
+        if let Some(instance) = self.instance.as_mut() {
+            instance.stop_with_signal(true).await?;
+        }
+        if let Some(group) = &self.cgroup {
+            group.remove().await?;
+        } else {
+            destroy_instance(&self.executor.id).await?;
+        }
+        self.instance_client = None;
+        self.cgroup = None;
+        self.instance = None;
+        self.work_dir = None;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -659,6 +679,8 @@ mod tests {
             dev_mgr: None,
             shim_instance: None,
             volume_manager: None,
+            version: 0,
+            signal: None,
             volume_mounts: Vec::new(),
             assignments: Default::default(),
             state: ExecutorState::Idle,

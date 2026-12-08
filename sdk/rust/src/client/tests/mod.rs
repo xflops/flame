@@ -700,6 +700,7 @@ fn session_try_from_parses_creation_time_as_millis() {
         metadata: Some(rpc::Metadata {
             id: "ssn-1".to_string(),
             name: String::new(),
+            version: None,
         }),
         spec: Some(rpc::SessionSpec {
             volumes: Default::default(),
@@ -736,6 +737,7 @@ fn session_try_from_extracts_events() {
         metadata: Some(rpc::Metadata {
             id: "ssn-1".to_string(),
             name: String::new(),
+            version: None,
         }),
         spec: Some(rpc::SessionSpec {
             volumes: Default::default(),
@@ -793,6 +795,7 @@ fn executor_try_from_preserves_application() {
         metadata: Some(rpc::Metadata {
             id: "executor-1".to_string(),
             name: String::new(),
+            version: None,
         }),
         spec: Some(rpc::ExecutorSpec {
             node: "node-1".to_string(),
@@ -822,6 +825,7 @@ fn session_try_from_extracts_resreq() {
         metadata: Some(rpc::Metadata {
             id: "ssn-1".to_string(),
             name: String::new(),
+            version: None,
         }),
         spec: Some(rpc::SessionSpec {
             volumes: Default::default(),
@@ -869,6 +873,7 @@ fn application_try_from_parses_creation_time_as_millis() {
         metadata: Some(rpc::Metadata {
             id: String::new(),
             name: "app-1".to_string(),
+            version: None,
         }),
         spec: Some(rpc::ApplicationSpec {
             shim: rpc::Shim::Host as i32,

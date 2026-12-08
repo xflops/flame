@@ -36,6 +36,11 @@ async fn memory_controller() -> ControllerPtr {
         .await
         .unwrap();
     controller
+        .storage()
+        .update_node_state(NODE, NodeState::Ready)
+        .await
+        .unwrap();
+    controller
 }
 
 async fn open(controller: &ControllerPtr, ssn_id: &str) {

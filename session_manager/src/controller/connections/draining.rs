@@ -71,9 +71,13 @@ impl ConnectionStates for DrainingState {
 
     async fn close(&self) -> Result<(), FlameError> {
         let mut conn = lock_ptr!(self.connection)?;
-
-        conn.state = ConnectionState::Closed;
-        conn.drain_cancel = None;
+        if conn.state != ConnectionState::Draining {
+            return Err(FlameError::InvalidState(format!(
+                "Node <{}> is no longer draining",
+                conn.node_name
+            )));
+        }
+        conn.close();
 
         tracing::info!(
             "Node <{}> connection closed, transitioning from Draining to Closed",

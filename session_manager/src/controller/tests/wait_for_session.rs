@@ -36,6 +36,11 @@ async fn persistent_lifecycle_executor() -> (tempfile::TempDir, ControllerPtr, E
         .await
         .unwrap();
     controller
+        .storage()
+        .update_node_state("persist-binding-node", NodeState::Ready)
+        .await
+        .unwrap();
+    controller
         .create_session(create_test_session_attr(&session_id))
         .await
         .unwrap();

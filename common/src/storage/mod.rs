@@ -256,8 +256,7 @@ impl Storage {
                     let mut recovered = executor.clone();
                     recovered.set_state(ExecutorState::Idle);
                     recovered.ssn_id = None;
-                    self.engine.update_executor(&recovered).await?;
-                    recovered
+                    self.engine.update_executor(&recovered).await?
                 } else {
                     executor
                 };
@@ -436,6 +435,7 @@ impl Storage {
                 res.push(Executor {
                     volumes: exec.volumes.clone(),
                     id: exec.id.clone(),
+                    version: exec.version,
                     node: exec.node.clone(),
                     resreq: exec.resreq.clone(),
                     shim: exec.shim,
@@ -1348,6 +1348,7 @@ impl Storage {
         let e = Executor {
             volumes: mounts,
             id: Uuid::new_v4().to_string(),
+            version: 0,
             node: node_name.clone(),
             resreq,
             shim,
@@ -1379,7 +1380,8 @@ impl Storage {
         Ok(exe.clone())
     }
 
-    pub async fn update_executor(&self, executor: &Executor) -> Result<(), FlameError> {
+    /// Persist an executor update and return the revision assigned by the engine.
+    pub async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         trace_fn!("Storage::update_executor");
         let _sessions = if executor.volumes.is_empty() {
             None
@@ -1418,14 +1420,19 @@ impl Storage {
         let exe_map = lock_ptr!(self.executors)?;
         if let Some(exe_ptr) = exe_map.get(&executor.id) {
             let mut exe = lock_ptr!(exe_ptr)?;
-            exe.set_state(executor.state);
-            exe.task_id = executor.task_id;
-            exe.ssn_id = executor.ssn_id.clone();
-            exe.volumes = executor.volumes.clone();
-            exe.latest_updated_timestamp = executor.latest_updated_timestamp;
+            // Concurrent writes can finish publishing their cache entries in a
+            // different order from the engine commits.
+            if executor.version > exe.version {
+                exe.version = executor.version;
+                exe.set_state(executor.state);
+                exe.task_id = executor.task_id;
+                exe.ssn_id = executor.ssn_id.clone();
+                exe.volumes = executor.volumes.clone();
+                exe.latest_updated_timestamp = executor.latest_updated_timestamp;
+            }
         }
 
-        Ok(())
+        Ok(executor)
     }
 
     pub async fn delete_executor(&self, id: ExecutorID) -> Result<(), FlameError> {

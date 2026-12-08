@@ -273,6 +273,11 @@ pub trait Shim: Send + 'static {
     /// Destroys the application-scoped runtime service when its executor is
     /// released (or when cleaning up that executor after manager restart).
     async fn destroy_instance(&mut self) -> Result<(), FlameError>;
+
+    /// Forcefully stop the runtime before reclaiming executor resources.
+    async fn interrupt_instance(&mut self) -> Result<(), FlameError> {
+        self.destroy_instance().await
+    }
 }
 
 #[cfg(test)]
@@ -304,6 +309,8 @@ mod tests {
             dev_mgr: None,
             shim_instance: None,
             volume_manager: None,
+            version: 0,
+            signal: None,
             volume_mounts: Vec::new(),
             state: ExecutorState::Idle,
         }

@@ -57,6 +57,83 @@ mod create_executor {
     use super::*;
 
     #[tokio::test]
+    async fn executor_versions_increase_across_concurrent_updates_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = test_context();
+        ctx.cluster.storage = format!("fs://{}", root.path().display());
+        let storage = storage::new_ptr(&ctx).await.unwrap();
+        storage
+            .create_session(create_session_attr("version-session"))
+            .await
+            .unwrap();
+        storage
+            .register_node(&create_test_node("version-node"))
+            .await
+            .unwrap();
+        let mut executor = storage
+            .create_executor("version-node".into(), "version-session".into())
+            .await
+            .unwrap();
+        assert_eq!(executor.version, 0);
+        {
+            let reopened = storage::new_ptr(&ctx).await.unwrap();
+            reopened.load_data().await.unwrap();
+            let current = reopened.get_executor_ptr(executor.id.clone()).unwrap();
+            assert_eq!(lock_ptr!(current).unwrap().version, 0);
+        }
+        executor.state = ExecutorState::Idle;
+        let (first, second) = tokio::join!(
+            storage.update_executor(&executor),
+            storage.update_executor(&executor),
+        );
+        let mut versions = [first.unwrap().version, second.unwrap().version];
+        versions.sort();
+        assert_eq!(versions, [1, 2]);
+        storage.update_executor(&executor).await.unwrap();
+        let updated = storage.update_executor(&executor).await.unwrap();
+        assert_eq!(updated.version, 4);
+        let reopened = storage::new_ptr(&ctx).await.unwrap();
+        reopened.load_data().await.unwrap();
+        let current = reopened.get_executor_ptr(executor.id.clone()).unwrap();
+        let current = lock_ptr!(current).unwrap();
+        assert_eq!(current.version, 4);
+    }
+
+    #[tokio::test]
+    async fn legacy_executor_metadata_defaults_to_initial_version() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = test_context();
+        ctx.cluster.storage = format!("fs://{}", root.path().display());
+        let storage = storage::new_ptr(&ctx).await.unwrap();
+        storage
+            .create_session(create_session_attr("legacy-session"))
+            .await
+            .unwrap();
+        storage
+            .register_node(&create_test_node("legacy-node"))
+            .await
+            .unwrap();
+        let executor = storage
+            .create_executor("legacy-node".into(), "legacy-session".into())
+            .await
+            .unwrap();
+        let path = root
+            .path()
+            .join("nodes/legacy-node/executors")
+            .join(&executor.id)
+            .join("metadata");
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        metadata.as_object_mut().unwrap().remove("version");
+        std::fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+        let reopened = storage::new_ptr(&ctx).await.unwrap();
+        reopened.load_data().await.unwrap();
+        let current = reopened.get_executor_ptr(executor.id).unwrap();
+        let current = lock_ptr!(current).unwrap();
+        assert_eq!(current.version, 1);
+    }
+
+    #[tokio::test]
     async fn creates_executor_for_session() {
         let ctx = test_context();
         let storage = storage::new_ptr(&ctx).await.unwrap();

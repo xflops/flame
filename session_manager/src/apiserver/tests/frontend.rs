@@ -413,7 +413,7 @@ async fn delete_node_rpc_removes_stale_nodes_and_reports_rejections() {
     for (name, state) in [
         ("old-worker", apis::NodeState::NotReady),
         ("ready-worker", apis::NodeState::Ready),
-        ("occupied-worker", apis::NodeState::Unknown),
+        ("occupied-worker", apis::NodeState::Ready),
     ] {
         storage
             .register_node(&apis::Node {
@@ -426,6 +426,10 @@ async fn delete_node_rpc_removes_stale_nodes_and_reports_rejections() {
     }
     controller
         .create_executor("occupied-worker".into(), session_id)
+        .await
+        .unwrap();
+    storage
+        .update_node_state("occupied-worker", apis::NodeState::Unknown)
         .await
         .unwrap();
     for (name, code) in [

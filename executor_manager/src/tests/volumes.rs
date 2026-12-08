@@ -603,8 +603,8 @@ async fn releasing_stops_runtime_before_unpublish_and_preserves_failed_cleanup()
     executor.shim_instance = Some(stdng::async_ptr(StoppedRuntime(stopped.clone())));
     executor.state = common::apis::ExecutorState::Releasing;
     let shared = stdng::new_ptr(executor);
-    let mut state =
-        crate::states::from(crate::client::BackendClient::default(), shared.clone()).unwrap();
+    let snapshot = { stdng::lock_ptr!(shared).unwrap().clone() };
+    let mut state = crate::states::from(crate::client::BackendClient::default(), snapshot).unwrap();
     let error = match state.execute().await {
         Ok(_) => panic!("cleanup failure must block unregister"),
         Err(error) => error,

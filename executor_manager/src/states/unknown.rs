@@ -26,6 +26,10 @@ pub struct UnknownState {
 
 #[async_trait]
 impl State for UnknownState {
+    fn executor(&self) -> Executor {
+        self.executor.clone()
+    }
+
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("UnknownState::execute");
 

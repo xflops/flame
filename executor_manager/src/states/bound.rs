@@ -29,6 +29,10 @@ pub struct BoundState {
 
 #[async_trait]
 impl State for BoundState {
+    fn executor(&self) -> Executor {
+        self.executor.clone()
+    }
+
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("BoundState::execute");
 

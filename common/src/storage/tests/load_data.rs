@@ -79,6 +79,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
 
     let stale_timestamp = Utc::now() - chrono::Duration::minutes(10);
     let binding_executor = Executor {
+        version: 1,
         volumes: Default::default(),
         id: "binding-exec".to_string(),
         node: "recovery-node".to_string(),
@@ -100,6 +101,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
     tokio_test::block_on(engine.create_executor(&binding_executor))?;
 
     let idle_executor = Executor {
+        version: 1,
         volumes: Default::default(),
         id: "idle-exec".to_string(),
         node: "recovery-node".to_string(),
@@ -187,6 +189,7 @@ fn test_load_data_preserves_other_executor_states() -> Result<(), FlameError> {
 
     for (id, state) in &states_to_test {
         let executor = Executor {
+            version: 1,
             volumes: Default::default(),
             id: id.to_string(),
             node: "state-node".to_string(),

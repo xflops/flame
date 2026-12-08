@@ -29,6 +29,10 @@ pub struct ReleasingState {
 
 #[async_trait]
 impl State for ReleasingState {
+    fn executor(&self) -> Executor {
+        self.executor.clone()
+    }
+
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("ReleasingState::execute");
 
@@ -191,6 +195,8 @@ mod tests {
             shim_instance: Some(shim),
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state: ExecutorState::Releasing,
         };
         let mut state = ReleasingState {

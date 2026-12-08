@@ -31,6 +31,7 @@ fn application(name: &str, state: i32, time: i64) -> flame_rpc::Application {
         metadata: Some(flame_rpc::Metadata {
             id: name.into(),
             name: name.into(),
+            version: None,
         }),
         status: Some(flame_rpc::ApplicationStatus {
             state,
@@ -45,6 +46,7 @@ fn session(app: &str, id: &str, state: i32) -> flame_rpc::Session {
         metadata: Some(flame_rpc::Metadata {
             id: id.into(),
             name: "display name".into(),
+            version: None,
         }),
         spec: Some(flame_rpc::SessionSpec {
             application: app.into(),

@@ -214,6 +214,8 @@ pub(crate) fn test_executor(resreq: ResourceRequirement) -> Executor {
         shim_instance: None,
         volume_mounts: Vec::new(),
         volume_manager: None,
+        version: 0,
+        signal: None,
         state: common::apis::ExecutorState::Idle,
     }
 }

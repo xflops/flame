@@ -139,6 +139,7 @@ impl From<Node> for rpc::Node {
             metadata: Some(rpc::Metadata {
                 id: node.name.clone(),
                 name: node.name.clone(),
+                version: None,
             }),
             spec: Some(rpc::NodeSpec {
                 hostname: node.name.clone(),
@@ -226,6 +227,7 @@ impl From<&Task> for rpc::Task {
         let metadata = Some(rpc::Metadata {
             id: task.id.to_string(),
             name: task.id.to_string(),
+            version: None,
         });
 
         let spec = Some(rpc::TaskSpec {
@@ -288,6 +290,7 @@ impl From<&Session> for rpc::Session {
             metadata: Some(rpc::Metadata {
                 id: ssn.id.to_string(),
                 name: ssn.id.to_string(),
+                version: None,
             }),
             spec: Some(rpc::SessionSpec {
                 application: ssn.application.clone(),
@@ -352,6 +355,7 @@ impl From<&Application> for rpc::Application {
         let metadata = Some(rpc::Metadata {
             id: app.name.clone(),
             name: app.name.clone(),
+            version: None,
         });
 
         let status = Some(rpc::ApplicationStatus {

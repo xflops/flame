@@ -54,6 +54,7 @@ pub struct NoneEngine {
     applications: MutexPtr<HashMap<ApplicationID, Application>>,
     sessions: MutexPtr<HashMap<SessionID, MutexPtr<SessionEntry>>>,
     volumes: MutexPtr<HashMap<String, Volume>>,
+    executor_versions: MutexPtr<HashMap<ExecutorID, u64>>,
 }
 
 impl NoneEngine {
@@ -63,6 +64,7 @@ impl NoneEngine {
             applications: stdng::new_ptr(HashMap::new()),
             sessions: stdng::new_ptr(HashMap::new()),
             volumes: stdng::new_ptr(HashMap::new()),
+            executor_versions: stdng::new_ptr(HashMap::new()),
         }))
     }
 
@@ -72,6 +74,7 @@ impl NoneEngine {
             applications: stdng::new_ptr(HashMap::new()),
             sessions: stdng::new_ptr(HashMap::new()),
             volumes: stdng::new_ptr(HashMap::new()),
+            executor_versions: stdng::new_ptr(HashMap::new()),
         }
     }
 
@@ -633,6 +636,12 @@ impl Engine for NoneEngine {
     async fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         let mut executor = executor.clone();
         executor.volumes = normalize_volume_mounts(executor.volumes)?;
+        let mut versions = lock_ptr!(self.executor_versions)?;
+        ensure!(
+            !versions.contains_key(&executor.id),
+            FlameError::InvalidState(format!("executor <{}> already exists", executor.id))
+        )?;
+        versions.insert(executor.id.clone(), executor.version);
         Ok(executor)
     }
 
@@ -643,6 +652,14 @@ impl Engine for NoneEngine {
     async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         let mut executor = executor.clone();
         executor.volumes = normalize_volume_mounts(executor.volumes)?;
+        let mut versions = lock_ptr!(self.executor_versions)?;
+        let version = versions
+            .get_mut(&executor.id)
+            .ok_or_else(|| FlameError::NotFound(format!("executor <{}>", executor.id)))?;
+        *version = version.checked_add(1).ok_or_else(|| {
+            FlameError::InvalidState(format!("executor <{}> version exhausted", executor.id))
+        })?;
+        executor.version = *version;
         Ok(executor)
     }
 
@@ -655,6 +672,7 @@ impl Engine for NoneEngine {
     }
 
     async fn delete_executor(&self, _id: &ExecutorID) -> Result<(), FlameError> {
+        lock_ptr!(self.executor_versions)?.remove(_id);
         Ok(())
     }
 

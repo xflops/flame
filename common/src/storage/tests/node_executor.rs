@@ -321,6 +321,7 @@ fn test_executor_crud() -> Result<(), FlameError> {
 
     // Create an executor
     let executor = Executor {
+        version: 1,
         volumes: Default::default(),
         id: "exec-1".to_string(),
         node: "test-node-exec".to_string(),
@@ -412,6 +413,7 @@ fn test_node_delete_cascades_to_executors() -> Result<(), FlameError> {
     // Create executors on the node
     for i in 1..=3 {
         let executor = Executor {
+            version: 1,
             volumes: Default::default(),
             id: format!("cascade-exec-{}", i),
             node: "cascade-node".to_string(),
@@ -476,6 +478,7 @@ fn test_executor_state_transitions() -> Result<(), FlameError> {
 
     // Create an executor
     let executor = Executor {
+        version: 1,
         volumes: Default::default(),
         id: "state-exec".to_string(),
         node: "state-node".to_string(),

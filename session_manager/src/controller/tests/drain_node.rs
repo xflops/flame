@@ -24,7 +24,11 @@ async fn test_drain_node_transitions_to_unknown() {
     controller.register_node(&node, &[]).await.unwrap();
 
     // Drain node
-    let result = controller.drain_node("drain-test-node").await;
+    let connection = controller
+        .get_node_connection("drain-test-node")
+        .await
+        .unwrap();
+    let result = controller.drain_node(&connection).await;
 
     assert!(result.is_ok());
 
@@ -34,12 +38,12 @@ async fn test_drain_node_transitions_to_unknown() {
 }
 
 #[tokio::test]
-async fn test_drain_nonexistent_node_succeeds() {
+async fn nonexistent_node_has_no_connection_to_drain() {
     let storage = create_test_storage().await;
     let controller = new_ptr(storage);
 
-    // Draining a node that doesn't exist should not error
-    let result = controller.drain_node("nonexistent-node").await;
-
-    assert!(result.is_ok());
+    assert!(controller
+        .get_node_connection("nonexistent-node")
+        .await
+        .is_none());
 }
