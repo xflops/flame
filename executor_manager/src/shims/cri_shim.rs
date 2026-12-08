@@ -441,6 +441,24 @@ impl Shim for CriShim {
         cleanup_directory(&work_dir);
         Ok(())
     }
+
+    async fn interrupt_instance(&mut self) -> Result<(), FlameError> {
+        validate_path_component(&self.executor.id)?;
+        if let (Some(manager), Some(handle)) = (self.manager.as_mut(), self.handle.as_ref()) {
+            manager.delete(handle).await?;
+        } else {
+            destroy_instance(&self.executor.id).await?;
+        }
+        self.handle = None;
+        self.manager = None;
+        self.instance_client = None;
+        let work_dir = self
+            .work_dir
+            .take()
+            .unwrap_or_else(|| Path::new(WORK_ROOT).join(&self.executor.id));
+        cleanup_directory(&work_dir);
+        Ok(())
+    }
 }
 
 pub(super) async fn destroy_instance(executor_id: &str) -> Result<(), FlameError> {
@@ -869,6 +887,8 @@ mod tests {
             dev_mgr: None,
             shim_instance: None,
             volume_manager: None,
+            version: 0,
+            signal: None,
             volume_mounts: Vec::new(),
             assignments: Default::default(),
             state: ExecutorState::Idle,

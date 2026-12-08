@@ -71,7 +71,329 @@ async fn test_register_node_fresh_connection_succeeds() {
 }
 
 #[tokio::test]
-async fn missing_persisted_executor_is_sent_for_targeted_release() {
+async fn executor_creation_requires_a_ready_node() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("creation-readiness-node");
+    storage.register_node(&node).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("creation-readiness-session"))
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        controller
+            .create_executor(node.name.clone(), session.id.clone())
+            .await,
+        Err(FlameError::InvalidState(_))
+    ));
+    assert!(storage
+        .list_executors(Some(&ExecutorFilter::by_node(&node.name)))
+        .await
+        .unwrap()
+        .is_empty());
+
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn live_updates_precede_terminal_release() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("ordered-updates-node");
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("ordered-updates-session"))
+        .await
+        .unwrap();
+    let executor = storage
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+    controller.register_executor(&executor).await.unwrap();
+    controller
+        .release_executor(executor.id.clone())
+        .await
+        .unwrap();
+    controller
+        .unregister_executor(executor.id.clone())
+        .await
+        .unwrap();
+    let (_, receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    for (index, expected) in [
+        ExecutorState::Idle,
+        ExecutorState::Releasing,
+        ExecutorState::Released,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let update = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.id, executor.id);
+        assert_eq!(update.state, expected);
+        assert_eq!(update.version, index as u64 + 1);
+    }
+}
+
+#[tokio::test]
+async fn initial_creation_is_force_and_registration_replay_keeps_revision() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("version-replay-node");
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("version-replay-session"))
+        .await
+        .unwrap();
+    let executor = controller
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+    let (_, receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    let create = receiver.recv().await.unwrap();
+    assert_eq!(create.version, 0);
+    assert_eq!(executor.version, 0);
+    assert_eq!(create.state, ExecutorState::Void);
+    controller
+        .register_node(&node, std::slice::from_ref(&executor))
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), receiver.closed())
+            .await
+            .is_ok()
+    );
+    let (_, receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    let replay = receiver.recv().await.unwrap();
+    assert_eq!(replay.id, executor.id);
+    assert_eq!(replay.version, 0);
+    assert_eq!(replay.state, ExecutorState::Void);
+    controller.register_executor(&executor).await.unwrap();
+    let idle = receiver.recv().await.unwrap();
+    assert_eq!(idle.version, 1);
+    assert_eq!(idle.state, ExecutorState::Idle);
+    controller
+        .register_node(&node, std::slice::from_ref(&executor))
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), receiver.closed())
+            .await
+            .is_ok()
+    );
+    let (_, receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    let replay = receiver.recv().await.unwrap();
+    assert_eq!(replay.version, idle.version);
+    assert_eq!(replay.state, ExecutorState::Idle);
+}
+
+#[tokio::test]
+async fn unregister_waits_for_inflight_update_to_be_enqueued() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("inflight-updates-node");
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("inflight-updates-session"))
+        .await
+        .unwrap();
+    let executor = storage
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+    controller.register_executor(&executor).await.unwrap();
+    let (_, receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receiver.recv().await.unwrap().state, ExecutorState::Idle);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    *RELEASE_UPDATE_TEST_PAUSE.lock().unwrap() =
+        Some((executor.id.clone(), entered.clone(), resume.clone()));
+    let release = {
+        let controller = controller.clone();
+        let id = executor.id.clone();
+        tokio::spawn(async move { controller.release_executor(id).await })
+    };
+    tokio::time::timeout(Duration::from_secs(3), entered.notified())
+        .await
+        .unwrap();
+    // A waiting FEM observes the persisted Releasing state before the stream
+    // update is published and may immediately send an unregister request.
+    assert!(controller
+        .wait_for_session(executor.id.clone())
+        .await
+        .unwrap()
+        .is_none());
+    let mut unregister = {
+        let controller = controller.clone();
+        let id = executor.id.clone();
+        tokio::spawn(async move { controller.unregister_executor(id).await })
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut unregister)
+            .await
+            .is_err()
+    );
+    resume.notify_one();
+    release.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), &mut unregister)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        receiver.recv().await.unwrap().state,
+        ExecutorState::Releasing
+    );
+    assert_eq!(
+        receiver.recv().await.unwrap().state,
+        ExecutorState::Released
+    );
+    *RELEASE_UPDATE_TEST_PAUSE.lock().unwrap() = None;
+}
+
+#[tokio::test]
+async fn full_update_queue_does_not_block_other_executors() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("full-queue-node");
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("full-queue-session"))
+        .await
+        .unwrap();
+    let executor = storage
+        .create_executor(node.name.clone(), session.id.clone())
+        .await
+        .unwrap();
+    let other = storage
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+    let (sender, receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..256 {
+        sender.send(executor.clone()).await.unwrap();
+    }
+    let c = controller.clone();
+    let e = executor.clone();
+    let mut task = tokio::spawn(async move { c.register_executor(&e).await });
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut task)
+        .await
+        .is_err());
+    assert_eq!(
+        controller.get_executor(executor.id.clone()).unwrap().state,
+        ExecutorState::Idle
+    );
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        controller.lock_executor_updates(&other.id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    receiver.recv().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), &mut task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn full_queue_waiter_can_finish_after_node_drains() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("draining-full-node");
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("draining-full-session"))
+        .await
+        .unwrap();
+    let executor = storage
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+    let (sender, _receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..256 {
+        sender.send(executor.clone()).await.unwrap();
+    }
+    let c = controller.clone();
+    let e = executor.clone();
+    let task = tokio::spawn(async move { c.register_executor(&e).await });
+    tokio::task::yield_now().await;
+    let connection = controller.get_node_connection(&node.name).await.unwrap();
+    controller.drain_node(&connection).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        controller.get_executor(executor.id).unwrap().state,
+        ExecutorState::Idle
+    );
+}
+
+#[tokio::test]
+async fn missing_executor_is_deleted_and_its_task_is_retried() {
     let storage = create_test_storage().await;
     let controller = new_ptr(storage.clone());
     let node = create_test_node("recovery-node");
@@ -84,24 +406,84 @@ async fn missing_persisted_executor_is_sent_for_targeted_release() {
         .create_session(create_test_session_attr("recovery-session"))
         .await
         .unwrap();
-    let executor = storage
-        .create_executor(node.name.clone(), session.id)
+    let task = controller
+        .create_task(session.id.clone(), None, None)
         .await
         .unwrap();
+    let session_ptr = storage.get_session_ptr(session.id.clone()).await.unwrap();
+    let task_ptr = storage
+        .get_task_ptr(TaskGID {
+            ssn_id: session.id.clone(),
+            task_id: task.id,
+        })
+        .await
+        .unwrap();
+    storage
+        .update_task_state(session_ptr.clone(), task_ptr, TaskState::Running, None)
+        .await
+        .unwrap();
+    let mut executor = storage
+        .create_executor(node.name.clone(), session.id.clone())
+        .await
+        .unwrap();
+    executor.state = ExecutorState::Bound;
+    executor.ssn_id = Some(session.id.clone());
+    executor.task_id = Some(task.id);
+    executor.volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    storage.update_executor(&executor).await.unwrap();
+    let pointer = storage.get_executor_ptr(executor.id.clone()).unwrap();
+
+    // A different bound executor is already waiting for work in this session.
+    let mut waiting_executor = executor.clone();
+    waiting_executor.id = "waiting-executor".into();
+    waiting_executor.task_id = None;
+    let waiting_executor = stdng::new_ptr(waiting_executor);
+    let mut waiting = Box::pin(controller.wait_for_task_ready(&session_ptr, &waiting_executor));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+            .await
+            .is_err()
+    );
 
     controller.register_node(&node, &[]).await.unwrap();
 
-    let (_, receiver) = controller.get_node_channel(&node.name).unwrap().unwrap();
-    let cleanup = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+    assert!(tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap());
+
+    assert!(matches!(
+        controller.get_executor(executor.id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        controller
+            .get_task(session.id, task.id)
+            .await
+            .unwrap()
+            .state,
+        TaskState::Pending
+    );
+    assert_eq!(lock_ptr!(pointer).unwrap().state, ExecutorState::Released);
+    assert!(lock_ptr!(pointer).unwrap().volumes.is_empty());
+    let (_, receiver) = controller
+        .get_node_channel(&node.name)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cleanup.id, executor.id);
-    assert_eq!(cleanup.state, ExecutorState::Releasing);
-    assert_eq!(
-        controller.get_executor(executor.id).unwrap().state,
-        ExecutorState::Releasing
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), receiver.recv())
+            .await
+            .is_err()
     );
+    controller.register_node(&node, &[]).await.unwrap();
 }
 
 #[tokio::test]
@@ -268,7 +650,11 @@ async fn test_register_node_reconnect_during_drain() {
     controller.register_node(&node, &[]).await.unwrap();
 
     // Start draining
-    controller.drain_node("drain-reconnect-node").await.unwrap();
+    let connection = controller
+        .get_node_connection("drain-reconnect-node")
+        .await
+        .unwrap();
+    controller.drain_node(&connection).await.unwrap();
 
     // Verify node is in Unknown state (draining)
     let stored_node = storage.get_node("drain-reconnect-node").unwrap().unwrap();

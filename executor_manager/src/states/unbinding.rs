@@ -28,6 +28,10 @@ pub struct UnbindingState {
 
 #[async_trait]
 impl State for UnbindingState {
+    fn executor(&self) -> Executor {
+        self.executor.clone()
+    }
+
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("UnbindingState::execute");
 
@@ -161,6 +165,8 @@ mod tests {
             shim_instance: Some(shim.clone()),
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state: ExecutorState::Unbinding,
         };
         let mut state = UnbindingState {
@@ -213,6 +219,8 @@ mod tests {
             shim_instance: Some(shim.clone()),
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state: ExecutorState::Unbinding,
         };
         let state = UnbindingState {

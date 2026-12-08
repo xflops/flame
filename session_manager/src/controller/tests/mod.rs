@@ -128,6 +128,11 @@ async fn create_binding_executor(controller: &ControllerPtr, ssn_id: &str) -> St
         .await
         .unwrap();
     controller
+        .storage()
+        .update_node_state("bind-node", NodeState::Ready)
+        .await
+        .unwrap();
+    controller
         .create_session(create_test_session_attr(ssn_id))
         .await
         .unwrap();

@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use common::FlameError;
-use stdng::{lock_ptr, new_ptr, MutexPtr};
+use stdng::{async_ptr, lock_ptr, new_ptr, AsyncPtr};
 
 use super::from;
 use crate::model::{
@@ -39,7 +39,7 @@ use crate::model::{
 /// - State-specific behavior (states module)
 pub struct ConnectionManager<C: ConnectionCallbacks> {
     /// Map of node_name -> NodeConnection (thread-safe)
-    connections: MutexPtr<HashMap<String, NodeConnectionPtr>>,
+    connections: AsyncPtr<HashMap<String, NodeConnectionPtr>>,
     /// Drain timeout duration
     drain_timeout: Duration,
     /// Callbacks for connection events
@@ -65,7 +65,7 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
     /// Creates a new ConnectionManager with custom drain timeout.
     pub fn with_timeout(callbacks: C, drain_timeout: Duration) -> Self {
         ConnectionManager {
-            connections: new_ptr(HashMap::new()),
+            connections: async_ptr(HashMap::new()),
             drain_timeout,
             callbacks: Arc::new(callbacks),
         }
@@ -83,34 +83,21 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
         &self,
         node_name: &str,
     ) -> Result<(NodeConnectionSender, NodeConnectionReceiver), FlameError> {
-        // Get or create connection
-        let conn_ptr = {
-            let mut connections = lock_ptr!(self.connections)?;
-
-            if let Some(existing) = connections.get(node_name) {
-                existing.clone()
-            } else {
-                // Create new connection in Connected state
-                let conn = NodeConnection::new(node_name.to_string());
-                let conn_ptr = new_ptr(conn);
-                connections.insert(node_name.to_string(), conn_ptr.clone());
-                tracing::info!("Node <{}> connection created", node_name);
-                conn_ptr
+        let mut connections = self.connections.lock().await;
+        // Retire the old connection before publishing a fresh one. Old senders
+        // and consumers are woken by closing its queue.
+        let (sender, receiver) = {
+            if let Some(previous) = connections.get(node_name) {
+                lock_ptr!(previous)?.close();
             }
+            let connection = NodeConnection::new(node_name.to_string());
+            let handles = (connection.sender(), connection.receiver());
+            connections.insert(node_name.to_string(), new_ptr(connection));
+            handles
         };
-
-        // Let state machine handle connect (idempotent for Connected state)
-        let state_handler = from(conn_ptr.clone())?;
-        state_handler.connect().await?;
 
         // Always notify callback (for both new connections and reconnections)
         self.callbacks.on_connected(node_name).await?;
-
-        // Return sender and receiver handles
-        let (sender, receiver) = {
-            let conn = lock_ptr!(conn_ptr)?;
-            (conn.sender(), conn.receiver())
-        };
 
         Ok((sender, receiver))
     }
@@ -118,11 +105,11 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
     /// Gets the sender and receiver handles for a node's connection.
     ///
     /// Returns None if the node doesn't have a connection.
-    pub fn get_channel(
+    pub async fn get_channel(
         &self,
         node_name: &str,
     ) -> Result<Option<(NodeConnectionSender, NodeConnectionReceiver)>, FlameError> {
-        let connections = lock_ptr!(self.connections)?;
+        let connections = self.connections.lock().await;
 
         if let Some(conn_ptr) = connections.get(node_name) {
             let conn = lock_ptr!(conn_ptr)?;
@@ -132,31 +119,36 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
         }
     }
 
+    /// Gets the connection owned by a node's watch stream.
+    pub async fn get_connection(&self, node_name: &str) -> Option<NodeConnectionPtr> {
+        self.connections.lock().await.get(node_name).cloned()
+    }
+
     /// Drains a node and starts the drain timer.
     ///
     /// Uses the state machine to validate and perform the transition.
-    pub async fn drain(&self, node_name: &str) -> Result<bool, FlameError> {
-        let conn_ptr = {
-            let connections = lock_ptr!(self.connections)?;
-
-            match connections.get(node_name) {
-                Some(ptr) => ptr.clone(),
-                None => return Ok(false),
-            }
-        };
+    pub async fn drain(&self, connection: &NodeConnectionPtr) -> Result<bool, FlameError> {
+        let _connections = self.connections.lock().await;
+        // A watch stream drains the connection it owns. Reconnection closes
+        // that connection before replacing it, so its state rejects a late drain.
+        let node_name = { lock_ptr!(connection)?.node_name.clone() };
 
         // Use state machine to handle drain
-        let state_handler = from(conn_ptr.clone())?;
-        if let Err(FlameError::InvalidState(_)) = state_handler.drain().await {
-            tracing::debug!("Node <{}> already draining/closed", node_name);
-            return Ok(false);
+        let state_handler = from(connection.clone())?;
+        match state_handler.drain().await {
+            Ok(()) => {}
+            Err(FlameError::InvalidState(_)) => {
+                tracing::debug!("Node <{}> already draining/closed", node_name);
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
         }
 
         // Set up drain timer
-        self.setup_drain_timer(node_name, conn_ptr.clone())?;
+        self.setup_drain_timer(&node_name, connection.clone())?;
 
         // Notify callback
-        self.callbacks.on_draining(node_name).await?;
+        self.callbacks.on_draining(&node_name).await?;
 
         Ok(true)
     }
@@ -172,6 +164,9 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
         // Store the cancel token in the connection
         {
             let mut conn = lock_ptr!(conn_ptr)?;
+            if conn.state != ConnectionState::Draining {
+                return Ok(());
+            }
             conn.drain_cancel = Some(cancel_token.clone());
         }
 
@@ -215,34 +210,43 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
         node_name: &str,
         conn_ptr: NodeConnectionPtr,
     ) -> Result<(), FlameError> {
-        // Use state machine to close the connection
-        let state_handler = from(conn_ptr)?;
-        state_handler.close().await?;
-
+        let mut connections = self.connections.lock().await;
+        // A superseded timer must not close a replacement connection.
+        {
+            if !connections
+                .get(node_name)
+                .is_some_and(|current| Arc::ptr_eq(current, &conn_ptr))
+            {
+                return Ok(());
+            }
+        }
+        let state_handler = from(conn_ptr.clone())?;
+        match state_handler.close().await {
+            Ok(()) => {}
+            Err(FlameError::InvalidState(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        }
         // Notify callback before removing
         self.callbacks.on_closed(node_name).await?;
 
         // Remove the closed connection from registry
-        {
-            let mut connections = lock_ptr!(self.connections)?;
-            connections.remove(node_name);
-            tracing::debug!("Removed closed connection for node <{}>", node_name);
-        }
+        connections.remove(node_name);
+        tracing::debug!("Removed closed connection for node <{}>", node_name);
 
         Ok(())
     }
 
     /// Gets the connection state of a node.
-    pub fn get_state(&self, node_name: &str) -> Option<ConnectionState> {
-        let connections = lock_ptr!(self.connections).ok()?;
+    pub async fn get_state(&self, node_name: &str) -> Option<ConnectionState> {
+        let connections = self.connections.lock().await;
         let conn_ptr = connections.get(node_name)?;
         let conn = lock_ptr!(conn_ptr).ok()?;
         Some(conn.state.clone())
     }
 
     /// Checks if a node is currently connected.
-    pub fn is_connected(&self, node_name: &str) -> bool {
-        self.get_state(node_name) == Some(ConnectionState::Connected)
+    pub async fn is_connected(&self, node_name: &str) -> bool {
+        self.get_state(node_name).await == Some(ConnectionState::Connected)
     }
 
     /// Notifies a node about an executor update by pushing to its queue.
@@ -252,7 +256,7 @@ impl<C: ConnectionCallbacks> ConnectionManager<C> {
         executor: &Executor,
     ) -> Result<(), FlameError> {
         let conn_ptr = {
-            let connections = lock_ptr!(self.connections)?;
+            let connections = self.connections.lock().await;
 
             connections.get(node_name).cloned().ok_or_else(|| {
                 FlameError::NotFound(format!("No connection for node <{}>", node_name))
@@ -305,24 +309,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timeout_callback_finishes_before_replacement_connects() {
+        struct BlockingCallbacks {
+            entered: Arc<tokio::sync::Notify>,
+            resume: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait::async_trait]
+        impl ConnectionCallbacks for BlockingCallbacks {
+            async fn on_connected(&self, _: &str) -> Result<(), FlameError> {
+                Ok(())
+            }
+            async fn on_draining(&self, _: &str) -> Result<(), FlameError> {
+                Ok(())
+            }
+            async fn on_closed(&self, _: &str) -> Result<(), FlameError> {
+                self.entered.notify_one();
+                self.resume.notified().await;
+                Ok(())
+            }
+        }
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let manager = ConnectionManager::with_timeout(
+            BlockingCallbacks {
+                entered: entered.clone(),
+                resume: resume.clone(),
+            },
+            Duration::from_secs(60),
+        );
+        manager.connect("node1").await.unwrap();
+        let old = {
+            manager
+                .connections
+                .lock()
+                .await
+                .get("node1")
+                .unwrap()
+                .clone()
+        };
+        manager.drain(&old).await.unwrap();
+        let closing = {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.handle_drain_timeout("node1", old).await })
+        };
+        entered.notified().await;
+        let mut reconnect = {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.connect("node1").await })
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut reconnect)
+                .await
+                .is_err()
+        );
+        resume.notify_one();
+        closing.await.unwrap().unwrap();
+        let (_, receiver) = reconnect.await.unwrap().unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), receiver.closed())
+                .await
+                .is_err()
+        );
+        assert!(manager.is_connected("node1").await);
+    }
+
+    #[tokio::test]
+    async fn stale_drain_timeout_cannot_close_replacement() {
+        let manager =
+            ConnectionManager::with_timeout(TestCallbacks::new(), Duration::from_secs(60));
+        let (_, old_receiver) = manager.connect("node1").await.unwrap();
+        let old_connection = {
+            manager
+                .connections
+                .lock()
+                .await
+                .get("node1")
+                .unwrap()
+                .clone()
+        };
+        manager.drain(&old_connection).await.unwrap();
+        let (_, new_receiver) = manager.connect("node1").await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), old_receiver.closed())
+                .await
+                .is_ok()
+        );
+        manager
+            .handle_drain_timeout("node1", old_connection)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), new_receiver.closed())
+                .await
+                .is_err()
+        );
+        assert!(manager.is_connected("node1").await);
+        assert_eq!(manager.callbacks.closed_count.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn retired_stream_cannot_drain_replacement() {
+        let manager =
+            ConnectionManager::with_timeout(TestCallbacks::new(), Duration::from_secs(60));
+        let (_, old_receiver) = manager.connect("node1").await.unwrap();
+        let old_connection = manager.get_connection("node1").await.unwrap();
+        let (_, new_receiver) = manager.connect("node1").await.unwrap();
+        let new_connection = manager.get_connection("node1").await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), old_receiver.closed())
+                .await
+                .is_ok()
+        );
+        assert!(!manager.drain(&old_connection).await.unwrap());
+        assert!(manager.is_connected("node1").await);
+        assert!(manager.drain(&new_connection).await.unwrap());
+        assert!(!manager.is_connected("node1").await);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), new_receiver.closed())
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
     async fn test_connect_disconnect() {
         let callbacks = TestCallbacks::new();
         let manager = ConnectionManager::with_timeout(callbacks, Duration::from_millis(100));
 
         // Connect (creates in Connected state, returns sender and receiver)
         let (_sender, _receiver) = manager.connect("node1").await.unwrap();
-        assert!(manager.is_connected("node1"));
+        assert!(manager.is_connected("node1").await);
 
         // Disconnect
-        let result = manager.drain("node1").await.unwrap();
+        let connection = manager.get_connection("node1").await.unwrap();
+        let result = manager.drain(&connection).await.unwrap();
         assert!(result);
-        assert!(!manager.is_connected("node1"));
-        assert_eq!(manager.get_state("node1"), Some(ConnectionState::Draining));
+        assert!(!manager.is_connected("node1").await);
+        assert_eq!(
+            manager.get_state("node1").await,
+            Some(ConnectionState::Draining)
+        );
 
         // Wait for timeout - connection will be removed after close
         tokio::time::sleep(Duration::from_millis(150)).await;
         // After timeout, connection is removed from registry
-        assert_eq!(manager.get_state("node1"), None);
+        assert_eq!(manager.get_state("node1").await, None);
     }
 
     #[tokio::test]
@@ -334,12 +465,16 @@ mod tests {
         manager.connect("node1").await.unwrap();
 
         // Drain
-        manager.drain("node1").await.unwrap();
-        assert_eq!(manager.get_state("node1"), Some(ConnectionState::Draining));
+        let connection = manager.get_connection("node1").await.unwrap();
+        manager.drain(&connection).await.unwrap();
+        assert_eq!(
+            manager.get_state("node1").await,
+            Some(ConnectionState::Draining)
+        );
 
         // Reconnect before timeout (connect from Draining state)
         manager.connect("node1").await.unwrap();
-        assert!(manager.is_connected("node1"));
+        assert!(manager.is_connected("node1").await);
     }
 
     #[tokio::test]
@@ -349,13 +484,14 @@ mod tests {
 
         // Connect, drain, and wait for shutdown
         manager.connect("node1").await.unwrap();
-        manager.drain("node1").await.unwrap();
+        let connection = manager.get_connection("node1").await.unwrap();
+        manager.drain(&connection).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         // After timeout, connection is removed from registry
-        assert_eq!(manager.get_state("node1"), None);
+        assert_eq!(manager.get_state("node1").await, None);
 
         // Reconnect after shutdown - connect creates new connection
         manager.connect("node1").await.unwrap();
-        assert!(manager.is_connected("node1"));
+        assert!(manager.is_connected("node1").await);
     }
 }

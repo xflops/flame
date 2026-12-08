@@ -174,7 +174,7 @@ impl CgroupRoot {
 
     /// Kills and removes the groups of executors that are not in `live`, such
     /// as the ones a crashed executor manager left. Returns the ids removed.
-    /// A group that cannot be removed is logged and skipped.
+    /// Returns an error if any stale group cannot be removed.
     pub async fn cleanup(&self, live: &HashSet<String>) -> Result<Vec<String>, FlameError> {
         self.cleanup_with(
             live,
@@ -213,7 +213,11 @@ impl CgroupRoot {
                     tracing::info!("removed stale cgroup of executor <{id}>");
                     removed.push(id);
                 }
-                Err(e) => tracing::warn!("failed to remove stale cgroup of executor <{id}>: {e}"),
+                Err(e) => {
+                    return Err(internal(format!(
+                        "failed to remove stale cgroup of executor <{id}>: {e}"
+                    )));
+                }
             }
         }
         Ok(removed)
@@ -828,5 +832,24 @@ mod tests {
             .await
             .unwrap();
         assert!(removed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stale_cleanup_fails_when_a_group_cannot_be_removed() {
+        let root = fake_root("cpu memory");
+        let stale = fake_group(root.path(), "stale", &[]);
+        let error = CgroupRoot::new(root.path())
+            .cleanup_with(
+                &HashSet::new(),
+                &Ops {
+                    kill: &|_| {},
+                    rmdir: &|_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+                },
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("stale"));
+        assert!(stale.exists());
     }
 }

@@ -14,7 +14,7 @@ limitations under the License.
 use std::convert::TryFrom;
 use std::path::PathBuf;
 use std::sync::Arc;
-use stdng::{lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
+use stdng::{await_ptr, lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
 
 use crate::appmgr::ApplicationManager;
 use crate::client::BackendClient;
@@ -26,6 +26,11 @@ use common::volumes::{Publication, VolumeManager};
 use crate::states;
 use common::apis::{ExecutorState, ResourceRequirement, SessionContext, Shim, TaskContext};
 use common::{ctx::FlameClusterContext, FlameError};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExecutorSignal {
+    Interrupted,
+}
 
 #[derive(Clone)]
 pub struct Executor {
@@ -57,10 +62,24 @@ pub struct Executor {
     /// Published node sources belong to this executor and survive session unbinds.
     pub(crate) volume_mounts: Vec<Publication>,
     pub(crate) volume_manager: Option<Arc<VolumeManager>>,
+    /// Last accepted non-force revision from FSM.
+    pub(crate) version: u64,
+    /// An interruption is handled by the executor's own run loop.
+    pub(crate) signal: Option<ExecutorSignal>,
     pub state: ExecutorState,
 }
 
 pub type ExecutorPtr = MutexPtr<Executor>;
+
+pub(crate) trait ExecutorHandle {
+    fn interrupt_executor(&self);
+}
+
+impl ExecutorHandle for ExecutorPtr {
+    fn interrupt_executor(&self) {
+        self.lock().interrupt_executor();
+    }
+}
 
 impl TryFrom<&rpc::Executor> for Executor {
     type Error = FlameError;
@@ -104,6 +123,8 @@ impl TryFrom<&rpc::Executor> for Executor {
             shim_instance: None,
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: metadata.version.unwrap_or(0),
+            signal: None,
             state,
         })
     }
@@ -120,6 +141,7 @@ impl From<&Executor> for rpc::Executor {
         let metadata = Some(Metadata {
             id: e.id.clone(),
             name: e.id.clone(),
+            version: Some(e.version),
         });
 
         let spec = Some(ExecutorSpec {
@@ -152,6 +174,25 @@ impl From<&Executor> for rpc::Executor {
 }
 
 impl Executor {
+    pub(crate) fn interrupt_executor(&mut self) {
+        self.signal = Some(ExecutorSignal::Interrupted);
+    }
+
+    /// Stop the local runtime and release its resources.
+    async fn interrupt(&mut self) -> Result<(), FlameError> {
+        if let Some(shim) = self.shim_instance.clone() {
+            await_ptr!(shim).interrupt_instance().await?;
+            self.shim_instance = None;
+        } else {
+            crate::shims::destroy_instance(&self.id, self.shim).await?;
+        }
+        self.unpublish_volumes().await?;
+        if let Some(dev_mgr) = &self.dev_mgr {
+            dev_mgr.release(self)?;
+        }
+        self.release()
+    }
+
     /// Prepare and publish this binding's sources before creating its runtime.
     /// Existing publications are reused only for the same mount map and identity.
     pub async fn publish_volumes(
@@ -287,14 +328,30 @@ pub fn start(client: BackendClient, executor: ExecutorPtr) -> Result<(), FlameEr
                 tracing::info!(executor_id = %exec.id, "Executor is released, exit");
                 return;
             }
-            let mut state = match states::from(client.clone(), executor.clone()) {
+            let mut state = match states::from(client.clone(), exec.clone()) {
                 Ok(state) => state,
                 Err(error) => {
                     tracing::error!(executor_id = %exec.id, %error, "Failed to build executor state");
                     return;
                 }
             };
-            match state.execute().await {
+            let result = tokio::select! {
+                result = wait_for_interrupt(&executor) => {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "Failed to check executor interrupt signal");
+                        return;
+                    }
+                    if let Ok(mut shared) = lock_ptr!(executor) {
+                        if shared.state != ExecutorState::Released {
+                            shared.update(&state.executor());
+                        }
+                    }
+                    interrupt_executor(&executor).await;
+                    return;
+                }
+                result = state.execute() => result,
+            };
+            match result {
                 Ok(next) => {
                     let mut shared = match lock_ptr!(executor) {
                         Ok(shared) => shared,
@@ -316,6 +373,40 @@ pub fn start(client: BackendClient, executor: ExecutorPtr) -> Result<(), FlameEr
         }
     });
     Ok(())
+}
+
+async fn wait_for_interrupt(executor: &ExecutorPtr) -> Result<(), FlameError> {
+    loop {
+        if lock_ptr!(executor)?.signal == Some(ExecutorSignal::Interrupted) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Interrupt the worker and retry local cleanup until it is released.
+async fn interrupt_executor(executor: &ExecutorPtr) {
+    loop {
+        let result = async {
+            let mut snapshot = { lock_ptr!(executor)?.clone() };
+            let result = snapshot.interrupt().await;
+            {
+                let mut shared = lock_ptr!(executor)?;
+                shared.update(&snapshot);
+            }
+            result
+        }
+        .await;
+        match result {
+            Ok(()) => return,
+            Err(error) => {
+                let current = executor.lock();
+                tracing::warn!(executor_id = %current.id, node = %current.node, %error,
+                    "Failed to interrupt executor; retrying");
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 /// Retain the runtime provenance so startup stops consumers before unpublishing.
@@ -418,6 +509,8 @@ mod tests {
             })),
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state: ExecutorState::Bound,
         };
         let shim = executor.shim_instance.clone().unwrap();
@@ -454,6 +547,61 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(lock_ptr!(executor).unwrap().state, ExecutorState::Released);
+    }
+
+    #[tokio::test]
+    async fn force_cancels_inflight_cleanup_and_retains_resources_until_done() {
+        let workdir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(crate::devices::DeviceManagers::with_gpu(
+            GpuManager::new()
+                .with_workdir(workdir.path())
+                .with_inventory(vec!["GPU-a".into()])
+                .unwrap(),
+        ));
+        let mut metadata = crate::devices::test_executor(ResourceRequirement {
+            gpu: 1,
+            ..Default::default()
+        });
+        metadata.assignments = devices.allocate(&metadata).unwrap();
+        metadata.dev_mgr = Some(devices.clone());
+        metadata.state = ExecutorState::Releasing;
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        metadata.shim_instance = Some(async_ptr(DelayedDestroy {
+            fail_first: false,
+            entered: entered.clone(),
+            finish: finish.clone(),
+        }));
+        let executor = stdng::new_ptr(metadata);
+        start(BackendClient::default(), executor.clone()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        executor.interrupt_executor();
+        // The second call can begin only after the old state future is cancelled
+        // and its shim lock is released.
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        let id = lock_ptr!(executor).unwrap().id.clone();
+        assert!(workdir
+            .path()
+            .join(crate::devices::GPU)
+            .join(format!("{id}.json"))
+            .exists());
+        finish.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while lock_ptr!(executor).unwrap().state != ExecutorState::Released {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!workdir
+            .path()
+            .join(crate::devices::GPU)
+            .join(format!("{id}.json"))
+            .exists());
     }
 
     #[tokio::test]

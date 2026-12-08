@@ -13,7 +13,7 @@ limitations under the License.
 
 use async_trait::async_trait;
 use chrono::Utc;
-use stdng::{logs::TraceFn, trace_fn};
+use stdng::{lock_ptr, logs::TraceFn, trace_fn};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
@@ -30,7 +30,7 @@ use ::rpc::flame::v1 as rpc;
 
 use crate::apiserver::Flame;
 use crate::controller::ControllerPtr;
-use crate::model::{Executor, NodeConnectionReceiver, NodeConnectionSender};
+use crate::model::{Executor, NodeConnectionPtr, NodeConnectionReceiver};
 use common::apis::{ExecutorState, FlameResult, Node, Shim, TaskResult};
 use common::FlameError;
 
@@ -129,47 +129,43 @@ fn build_node_from_heartbeat(
 
 /// Forwards the executor notifications queued for `node` to one watch stream.
 ///
-/// The queue belongs to the node's connection and outlives the stream: when the executor
-/// manager reconnects, the next stream reads the same queue. The consumer of a dead stream
-/// must therefore stop as soon as its stream closes. If it stayed parked in `recv`, it would
-/// keep the queue's lock, take the next notification and fail to deliver it, and the executor
-/// that notification announces would stay `Void` forever.
+/// Each registration owns a queue. Closing it stops the old forwarder and
+/// discards updates still in that queue; responses already sent to the gRPC
+/// response channel may still be delivered.
 async fn forward_executors(
     node: String,
-    sender: NodeConnectionSender,
     receiver: NodeConnectionReceiver,
     tx: mpsc::Sender<Result<WatchNodeResponse, Status>>,
 ) {
     loop {
-        // `biased`: a closed stream wins over a ready notification, which then stays queued
-        // for the next stream. Dropping the pending `recv` releases the queue's lock.
-        let executor = tokio::select! {
+        // Prefer stream closure over dequeuing an update.
+        let event = tokio::select! {
             biased;
             _ = tx.closed() => {
                 tracing::info!("Watch stream of node <{node}> closed, stopping its executor forwarder");
                 return;
             }
-            executor = receiver.recv() => match executor {
-                Some(executor) => executor,
+            event = receiver.recv() => match event {
+                Some(event) => event,
                 None => return,
             },
         };
 
         let response = WatchNodeResponse {
             response: Some(rpc::watch_node_response::Response::Executor(
-                rpc::Executor::from(&executor),
+                rpc::Executor::from(&event),
             )),
         };
-        if tx.send(Ok(response)).await.is_err() {
-            // The stream died after the executor was taken from the queue: queue it again
-            // for the next stream of the node instead of dropping it.
+        let delivered = tokio::select! {
+            biased;
+            _ = receiver.closed() => return,
+            result = tx.send(Ok(response)) => result.is_ok(),
+        };
+        if !delivered {
             tracing::warn!(
-                "Watch stream of node <{node}> closed while sending executor <{}>, queueing it again",
-                executor.id
+                "Watch stream of node <{node}> closed while sending executor <{}>",
+                event.id
             );
-            if let Err(e) = sender.send(executor).await {
-                tracing::warn!("Failed to queue the executor of node <{node}> again: {e}");
-            }
             return;
         }
     }
@@ -256,14 +252,17 @@ impl Backend for Flame {
         // Spawn a task to handle the incoming stream
         tokio::spawn(async move {
             let mut node_name: Option<String> = None;
+            let mut stream_receiver: Option<NodeConnectionReceiver> = None;
+            let mut stream_connection: Option<NodeConnectionPtr> = None;
 
             loop {
-                let request = match timeout(
+                let request = match tokio::select! {
+                    _ = async { if let Some(receiver) = &stream_receiver { receiver.closed().await } else { std::future::pending().await } } => break,
+                    result = timeout(
                     std::time::Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
                     in_stream.message(),
-                )
-                .await
-                {
+                ) => result,
+                } {
                     Ok(Ok(Some(req))) => req,
                     Ok(Ok(None)) => break, // Stream closed
                     Ok(Err(e)) => {
@@ -292,46 +291,58 @@ impl Backend for Flame {
                     tracing::info!("Node <{}> starting watch stream", name);
 
                     // Get the channel (already created by register_node)
-                    match controller.get_node_channel(&name) {
-                        Ok(Some((sender, receiver))) => {
+                    match controller.get_node_connection(&name).await {
+                        Some(connection) => {
+                            let receiver = match lock_ptr!(connection) {
+                                Ok(connection) => connection.receiver(),
+                                Err(error) => {
+                                    tracing::error!(
+                                        "Failed to get channel for node <{}>: {}",
+                                        name,
+                                        error
+                                    );
+                                    break;
+                                }
+                            };
                             node_name = Some(name.clone());
+                            stream_receiver = Some(receiver.clone());
+                            stream_connection = Some(connection);
 
                             // Spawn a task to receive from connection and send to client
                             tokio::spawn(forward_executors(
                                 name.clone(),
-                                sender,
                                 receiver,
                                 tx_for_queue.clone(),
                             ));
                         }
-                        Ok(None) => {
+                        None => {
                             tracing::error!(
                                 "No connection for node <{}>. Call RegisterNode first.",
                                 name
                             );
                             break;
                         }
-                        Err(e) => {
-                            tracing::error!("Failed to get channel for node <{}>: {}", name, e);
-                            break;
-                        }
                     }
                 }
 
                 // Handle heartbeat - update node status
-                if let Some(ref name) = node_name {
-                    if !handle_heartbeat(&controller, &tx, name, hb).await {
-                        tracing::warn!("Client disconnected during heartbeat");
+                if let (Some(name), Some(receiver)) = (&node_name, &stream_receiver) {
+                    let handled = tokio::select! {
+                        _ = receiver.closed() => false,
+                        result = handle_heartbeat(&controller, &tx, name, hb) => result,
+                    };
+                    if !handled {
+                        tracing::debug!("Watch stream closed during heartbeat for node <{}>", name);
                         break;
                     }
                 }
             }
 
             // Cleanup: drain node (state transition + start cleanup timer)
-            if let Some(name) = node_name {
+            if let (Some(name), Some(connection)) = (node_name, stream_connection) {
                 tracing::info!("Node <{}> stream closed, draining", name);
 
-                if let Err(e) = controller.drain_node(&name).await {
+                if let Err(e) = controller.drain_node(&connection).await {
                     tracing::warn!("Failed to drain node <{}>: {}", name, e);
                 }
             }
@@ -364,6 +375,7 @@ impl Backend for Flame {
         let now = Utc::now();
         let e = Executor {
             id: req.executor_id,
+            version: 1,
             node: spec.node,
             resreq: spec.resreq.unwrap_or_default().into(),
             shim,
@@ -626,6 +638,7 @@ mod tests {
     fn executor(id: &str) -> Executor {
         Executor {
             id: id.to_string(),
+            version: 1,
             node: "node-1".to_string(),
             resreq: ResourceRequirement::default(),
             shim: Shim::Host,
@@ -647,10 +660,39 @@ mod tests {
     ) -> JoinHandle<()> {
         tokio::spawn(forward_executors(
             "node-1".to_string(),
-            connection.sender(),
             connection.receiver(),
             tx.clone(),
         ))
+    }
+
+    #[tokio::test]
+    async fn reconnect_discards_queued_updates_and_wakes_blocked_sender() {
+        let mut connection = NodeConnection::new("node-1".to_string());
+        let old_sender = connection.sender();
+        let old_receiver = connection.receiver();
+        let mut force = executor("force");
+        force.version = 0;
+        old_sender.send(force).await.unwrap();
+        for _ in 1..256 {
+            old_sender.send(executor("old")).await.unwrap();
+        }
+        let blocked_sender = old_sender.clone();
+        let blocked = tokio::spawn(async move { blocked_sender.send(executor("blocked")).await });
+        tokio::task::yield_now().await;
+        connection.close();
+        let connection = NodeConnection::new("node-1".to_string());
+        assert!(timeout(Duration::from_secs(1), blocked)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert!(old_receiver.recv().await.is_none());
+        let new_receiver = connection.receiver();
+        assert!(timeout(Duration::from_millis(20), new_receiver.recv())
+            .await
+            .is_err());
+        connection.sender().send(executor("fresh")).await.unwrap();
+        assert_eq!(new_receiver.recv().await.unwrap().id, "fresh");
     }
 
     async fn next_executor(rx: &mut mpsc::Receiver<Result<WatchNodeResponse, Status>>) -> String {
@@ -710,19 +752,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executor_taken_just_before_the_stream_dies_is_queued_again() {
-        let connection = NodeConnection::new("node-1".to_string());
+    async fn failed_delivery_does_not_requeue_updates() {
+        for version in [0, 7] {
+            let connection = NodeConnection::new("node-1".to_string());
+            let (tx, mut rx): Stream = mpsc::channel(1);
+            tx.send(Ok(WatchNodeResponse::default())).await.unwrap();
+            let mut update = executor("e1");
+            update.version = version;
+            connection.sender().send(update).await.unwrap();
+            let old = forwarder(&connection, &tx);
 
-        // A stream whose buffer is full: the forwarder takes the executor, then waits to send it.
-        let (tx, rx): Stream = mpsc::channel(1);
-        tx.send(Ok(WatchNodeResponse::default())).await.unwrap();
-        let _old = forwarder(&connection, &tx);
-        connection.sender().send(executor("e1")).await.unwrap();
-        sleep(Duration::from_millis(100)).await;
-        drop(rx);
-
-        let (new_tx, mut new_rx): Stream = mpsc::channel(32);
-        let _new = forwarder(&connection, &new_tx);
-        assert_eq!(next_executor(&mut new_rx).await, "e1");
+            // Wait until the forwarder has taken the update and is blocked by the full channel.
+            timeout(Duration::from_secs(2), async {
+                while !connection.queue.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            rx.close();
+            timeout(Duration::from_secs(2), old).await.unwrap().unwrap();
+            assert!(connection.queue.is_empty());
+        }
     }
 }

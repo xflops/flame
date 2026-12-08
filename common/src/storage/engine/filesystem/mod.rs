@@ -985,6 +985,7 @@ impl FilesystemEngine {
     fn executor_from_metadata(meta: &ExecutorMetadata) -> Executor {
         Executor {
             id: meta.id.clone(),
+            version: meta.version,
             node: meta.node.clone(),
             resreq: ResourceRequirement {
                 cpu: meta.resreq_cpu,
@@ -1962,6 +1963,9 @@ impl Engine for FilesystemEngine {
         let shared = self.executor_entry(&executor.id)?;
         let mut entry = write_async!(shared);
         validate_entry(&self.executors, &executor.id, &shared)?;
+        executor.version = entry.metadata.version.checked_add(1).ok_or_else(|| {
+            FlameError::InvalidState(format!("executor <{}> version exhausted", executor.id))
+        })?;
         let metadata = ExecutorMetadata::from_executor(&executor);
         self.persist_executor(&executor, &metadata, Some(&entry.metadata))?;
         entry.metadata = metadata;
@@ -1990,6 +1994,9 @@ impl Engine for FilesystemEngine {
             }
             let mut metadata = entry.metadata.clone();
             metadata.state = i32::from(state);
+            metadata.version = metadata.version.checked_add(1).ok_or_else(|| {
+                FlameError::InvalidState(format!("executor <{id}> version exhausted"))
+            })?;
             self.write_executor_metadata(&node, id, &metadata)?;
             entry.metadata = metadata;
             return Ok(Self::executor_from_metadata(&entry.metadata));

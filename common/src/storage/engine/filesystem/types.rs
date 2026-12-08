@@ -129,6 +129,8 @@ pub(super) struct NodeMetadata {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub(super) struct ExecutorMetadata {
     pub(super) id: String,
+    #[serde(default = "legacy_executor_version")]
+    pub(super) version: u64,
     pub(super) node: String,
     pub(super) application: String,
     pub(super) resreq_cpu: u64,
@@ -167,6 +169,7 @@ impl ExecutorMetadata {
     pub(super) fn from_executor(executor: &Executor) -> Self {
         Self {
             id: executor.id.clone(),
+            version: executor.version,
             node: executor.node.clone(),
             application: executor.application.clone(),
             resreq_cpu: executor.resreq.cpu,
@@ -180,6 +183,10 @@ impl ExecutorMetadata {
             state: i32::from(executor.state),
         }
     }
+}
+
+fn legacy_executor_version() -> u64 {
+    1
 }
 
 /// Calculate the fixed record size for TaskMetadata.

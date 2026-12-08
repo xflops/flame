@@ -44,6 +44,7 @@ impl ConnectionStates for ConnectedState {
     async fn drain(&self) -> Result<(), FlameError> {
         let mut conn = lock_ptr!(self.connection)?;
 
+        conn.queue.close();
         conn.state = ConnectionState::Draining;
         tracing::info!(
             "Node <{}> draining, transitioning from Connected to Draining",

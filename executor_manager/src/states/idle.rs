@@ -31,6 +31,10 @@ pub struct IdleState {
 
 #[async_trait]
 impl State for IdleState {
+    fn executor(&self) -> Executor {
+        self.executor.clone()
+    }
+
     async fn execute(&mut self) -> Result<Executor, FlameError> {
         trace_fn!("IdleState::execute");
 
@@ -365,6 +369,8 @@ mod tests {
             shim_instance: None,
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state: ExecutorState::Idle,
         };
         let state = IdleState {

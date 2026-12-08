@@ -7,6 +7,8 @@ option go_package = "github.com/flame-sh/flame/sdk/go/rpc/v1";
 message Metadata {
   string id = 1;
   string name = 2;
+  // Optional resource revision. Zero requests a forced executor update.
+  optional uint64 version = 3;
 }
 
 // One independent list page. Zero limit selects 100; zero number selects 1.

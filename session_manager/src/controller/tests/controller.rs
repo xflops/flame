@@ -162,6 +162,11 @@ async fn new_tasks_and_idle_executors_wake_scheduler() {
         .register_node(&create_test_node("wake-node"))
         .await
         .unwrap();
+    controller
+        .storage()
+        .update_node_state("wake-node", NodeState::Ready)
+        .await
+        .unwrap();
     let executor = controller
         .create_executor("wake-node".to_string(), "wake-session".to_string())
         .await
@@ -677,6 +682,100 @@ async fn scheduler_unbind_wakes_task_wait_and_preserves_pending_work() {
 }
 
 #[tokio::test]
+async fn cancelled_launch_waiting_for_executor_lock_keeps_task_pending() {
+    let (controller, executor_id) = bound_task_waiter(0).await;
+    let task = controller
+        .create_task("task-wait-session".into(), None, None)
+        .await
+        .unwrap();
+    let session = controller
+        .storage
+        .get_session_ptr(task.ssn_id.clone())
+        .await
+        .unwrap();
+    {
+        let _guard = controller
+            .lock_executor_updates(&executor_id)
+            .await
+            .unwrap();
+        let cloned = controller.clone();
+        let id = executor_id.clone();
+        let launch = tokio::spawn(async move { cloned.launch_task(id).await });
+        tokio::task::yield_now().await;
+        assert!(!launch.is_finished());
+        launch.abort();
+        assert!(launch.await.unwrap_err().is_cancelled());
+        assert!(lock_ptr!(session)
+            .unwrap()
+            .tasks_index
+            .get(&TaskState::Pending)
+            .unwrap()
+            .contains_key(&task.id));
+    }
+    assert_eq!(
+        controller
+            .launch_task(executor_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        task.id
+    );
+}
+
+#[tokio::test]
+async fn concurrent_launches_do_not_assign_two_tasks_to_one_executor() {
+    let (controller, executor_id) = bound_task_waiter(0).await;
+    let first_task = controller
+        .create_task("task-wait-session".into(), None, None)
+        .await
+        .unwrap();
+    let second_task = controller
+        .create_task("task-wait-session".into(), None, None)
+        .await
+        .unwrap();
+    let session = controller
+        .storage
+        .get_session_ptr(first_task.ssn_id.clone())
+        .await
+        .unwrap();
+    let (first, second);
+    {
+        let _guard = controller
+            .lock_executor_updates(&executor_id)
+            .await
+            .unwrap();
+        let c = controller.clone();
+        let id = executor_id.clone();
+        first = tokio::spawn(async move { c.launch_task(id).await });
+        let c = controller.clone();
+        let id = executor_id.clone();
+        second = tokio::spawn(async move { c.launch_task(id).await });
+        tokio::task::yield_now().await;
+        assert!(!first.is_finished() && !second.is_finished());
+    }
+    let results = [
+        first.await.unwrap().unwrap(),
+        second.await.unwrap().unwrap(),
+    ];
+    let [Some(first), Some(second)] = results else {
+        panic!("both requests should return the assigned task");
+    };
+    assert_eq!(first.id, second.id);
+    let assigned = first;
+    let executor = controller.get_executor(executor_id).unwrap();
+    assert_eq!(executor.task_id, Some(assigned.id));
+    let session = lock_ptr!(session).unwrap();
+    let pending = session.tasks_index.get(&TaskState::Pending).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending.contains_key(if assigned.id == first_task.id {
+        &second_task.id
+    } else {
+        &first_task.id
+    }));
+}
+
+#[tokio::test]
 async fn interrupt_during_task_launch_preserves_completion_and_stops_next_poll() {
     let (controller, executor_id) = bound_task_waiter(0).await;
     let task = controller
@@ -692,11 +791,11 @@ async fn interrupt_during_task_launch_preserves_completion_and_stops_next_poll()
         .get_session_ptr("task-wait-session".into())
         .await
         .unwrap();
-    let task_ptr = controller
-        .wait_for_task(&session, &executor)
+    assert!(controller
+        .wait_for_task_ready(&session, &executor)
         .await
-        .unwrap()
-        .unwrap();
+        .unwrap());
+    let task_ptr = lock_ptr!(session).unwrap().pop_pending_task().unwrap();
     let state = executors::from(controller.storage.clone(), executor.clone()).unwrap();
     // Reproduce Shuffle interrupting after Pending is popped but before
     // launch_task persists Running and publishes executor task ownership.

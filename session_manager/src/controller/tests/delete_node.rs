@@ -76,6 +76,10 @@ async fn deletion_rejects_every_executor_state() {
         .unwrap();
     let node = create_test_node("occupied");
     storage.register_node(&node).await.unwrap();
+    storage
+        .update_node_state(&node.name, NodeState::Ready)
+        .await
+        .unwrap();
     let mut executor = controller
         .create_executor(node.name.clone(), "node-delete-executors".into())
         .await

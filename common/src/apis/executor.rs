@@ -25,6 +25,8 @@ use rpc::flame::v1 as rpc;
 #[derive(Clone, Debug)]
 pub struct Executor {
     pub id: ExecutorID,
+    /// Durable revision used to order non-force executor updates.
+    pub version: u64,
     pub node: String,
     pub resreq: ResourceRequirement,
     pub shim: Shim,
@@ -73,6 +75,7 @@ impl Default for Executor {
     fn default() -> Self {
         Executor {
             id: String::new(),
+            version: 0,
             node: String::new(),
             resreq: ResourceRequirement::default(),
             shim: Shim::Host,
@@ -107,6 +110,7 @@ impl From<&rpc::Executor> for Executor {
 
         Executor {
             id: metadata.id.clone(),
+            version: metadata.version.unwrap_or(1),
             node: spec.node.clone(),
             resreq: spec.resreq.unwrap().into(),
             shim: Shim::from(spec.shim()),
@@ -138,6 +142,7 @@ impl From<&Executor> for rpc::Executor {
         let metadata = Some(rpc::Metadata {
             id: e.id.clone(),
             name: e.id.clone(),
+            version: Some(e.version),
         });
 
         let spec = Some(rpc::ExecutorSpec {

@@ -12,10 +12,10 @@ limitations under the License.
 */
 
 use async_trait::async_trait;
-use stdng::{lock_ptr, logs::TraceFn, trace_fn};
+use stdng::{logs::TraceFn, trace_fn};
 
 use crate::client::BackendClient;
-use crate::executor::{Executor, ExecutorPtr};
+use crate::executor::Executor;
 
 use common::apis::{Event, EventScope, ExecutorState};
 use common::FlameError;
@@ -28,8 +28,7 @@ mod unbinding;
 mod unknown;
 mod void;
 
-pub fn from(client: BackendClient, shared: ExecutorPtr) -> Result<Box<dyn State>, FlameError> {
-    let e = lock_ptr!(shared)?.clone();
+pub fn from(client: BackendClient, e: Executor) -> Result<Box<dyn State>, FlameError> {
     tracing::debug!("Build state <{}> for Executor <{}>.", e.state, e.id);
 
     let state: Box<dyn State> = match e.state {
@@ -65,6 +64,7 @@ pub fn from(client: BackendClient, shared: ExecutorPtr) -> Result<Box<dyn State>
 #[async_trait]
 pub trait State: Send + Sync {
     async fn execute(&mut self) -> Result<Executor, FlameError>;
+    fn executor(&self) -> Executor;
 }
 
 #[cfg(test)]
@@ -72,6 +72,7 @@ mod tests {
     use super::*;
     use crate::executor::Executor;
     use common::apis::{ResourceRequirement, Shim};
+    use stdng::lock_ptr;
 
     fn create_test_executor(id: &str, state: ExecutorState) -> Executor {
         Executor {
@@ -89,6 +90,8 @@ mod tests {
             shim_instance: None,
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state,
         }
     }
@@ -98,7 +101,8 @@ mod tests {
         for state in [ExecutorState::Bound, ExecutorState::Unbinding] {
             let executor = create_test_executor("missing-service", state);
             let shared = stdng::new_ptr(executor);
-            let mut handler = from(BackendClient::default(), shared.clone()).unwrap();
+            let snapshot = { lock_ptr!(shared).unwrap().clone() };
+            let mut handler = from(BackendClient::default(), snapshot).unwrap();
             let error = handler
                 .execute()
                 .await
@@ -119,56 +123,49 @@ mod tests {
         async fn test_from_void_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Void);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
 
         #[tokio::test]
         async fn test_from_idle_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Idle);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
 
         #[tokio::test]
         async fn test_from_binding_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Binding);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
 
         #[tokio::test]
         async fn test_from_bound_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Bound);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
 
         #[tokio::test]
         async fn test_from_unbinding_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Unbinding);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
 
         #[tokio::test]
         async fn test_from_releasing_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Releasing);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
 
         #[tokio::test]
         async fn test_from_unknown_state() {
             let exe = create_test_executor("exe-1", ExecutorState::Unknown);
             let client = BackendClient::default();
-            let shared = stdng::new_ptr(exe.clone());
-            let _state = from(client, shared).unwrap();
+            let _state = from(client, exe).unwrap();
         }
     }
 }

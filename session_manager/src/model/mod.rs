@@ -3,6 +3,7 @@ pub mod connection;
 pub use connection::{
     ConnectionCallbacks, ConnectionState, NodeConnection, NodeConnectionPtr,
     NodeConnectionReceiver, NodeConnectionSender, DEFAULT_DRAIN_TIMEOUT_SECS,
+    EXECUTOR_CREATE_VERSION,
 };
 
 pub use crate::controller::snapshot::*;

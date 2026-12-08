@@ -639,7 +639,7 @@ fn test_void_executor_on_a_node_that_is_not_ready_is_not_reused() -> Result<(), 
         controller.register_application("flmtest".to_string(), new_test_application()),
     )?;
     for node in [
-        node_named("node_dead", NodeState::NotReady),
+        node_named("node_dead", NodeState::Ready),
         node_named("node_ok", NodeState::Ready),
     ] {
         tokio_test::block_on(controller.storage().register_node(&node))?;
@@ -648,6 +648,11 @@ fn test_void_executor_on_a_node_that_is_not_ready_is_not_reused() -> Result<(), 
     // An executor left behind on the dead node, as the incident did.
     let stranded = tokio_test::block_on(
         controller.create_executor("node_dead".to_string(), session.id.clone()),
+    )?;
+    tokio_test::block_on(
+        controller
+            .storage()
+            .update_node_state("node_dead", NodeState::NotReady),
     )?;
     let options = PluginsOptions::default();
 

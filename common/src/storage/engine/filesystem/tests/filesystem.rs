@@ -897,6 +897,7 @@ async fn test_executor_crud() {
     engine.create_node(&node).await.unwrap();
 
     let executor = crate::apis::Executor {
+        version: 1,
         volumes: Default::default(),
         id: "exec-1".to_string(),
         node: "exec-test-node".to_string(),
@@ -930,6 +931,7 @@ async fn test_executor_crud() {
         .unwrap();
     assert_eq!(updated.state, ExecutorState::Idle);
     assert_eq!(updated.application, "test-app");
+    assert_eq!(updated.version, created.version + 1);
 
     let executors = engine.find_executors(None).await.unwrap();
     assert_eq!(executors.len(), 1);
@@ -975,6 +977,7 @@ async fn test_node_delete_cascades_to_executors() {
 
     for i in 1..=3 {
         let executor = crate::apis::Executor {
+            version: 1,
             volumes: Default::default(),
             id: format!("cascade-exec-{i}"),
             node: "cascade-node".to_string(),
@@ -1067,6 +1070,7 @@ fn test_node_named(name: &str) -> Node {
 
 fn test_executor_on(id: &str, node: &str) -> Executor {
     Executor {
+        version: 1,
         volumes: Default::default(),
         id: id.to_string(),
         node: node.to_string(),

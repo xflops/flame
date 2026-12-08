@@ -23,7 +23,7 @@ use stdng::{lock_ptr, new_ptr, MutexPtr};
 use crate::appmgr::ApplicationManager;
 use crate::client::BackendClient;
 use crate::devices::DeviceManagers;
-use crate::executor::{self, Executor, ExecutorPtr};
+use crate::executor::{self, Executor, ExecutorHandle, ExecutorPtr, ExecutorSignal};
 use crate::shims;
 use crate::stream_handler::StreamHandler;
 
@@ -99,11 +99,20 @@ impl ExecutorManager {
             self.ctx.cluster.executors.shims
         );
 
-        while let Some(ExecutorMessage::Update(executor)) = executor_rx.recv().await {
-            if let Err(error) = self.handle_executor_update(executor).await {
-                stream_handle.abort();
-                let _ = stream_handle.await;
-                return Err(error);
+        let mut reap_interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                message = executor_rx.recv() => match message {
+                    Some(ExecutorMessage::Update(executor)) => {
+                        if let Err(error) = self.handle_executor_update(executor).await {
+                            stream_handle.abort();
+                            let _ = stream_handle.await;
+                            return Err(error);
+                        }
+                    }
+                    None => break,
+                },
+                _ = reap_interval.tick() => self.reap_interrupted()?,
             }
         }
 
@@ -112,21 +121,66 @@ impl ExecutorManager {
         Ok(())
     }
 
+    fn reap_interrupted(&self) -> Result<(), FlameError> {
+        lock_ptr!(self.executors)?.retain(|_, executor| {
+            let executor = executor.lock();
+            !(executor.signal == Some(ExecutorSignal::Interrupted)
+                && executor.state == ExecutorState::Released)
+        });
+        Ok(())
+    }
+
     async fn handle_executor_update(&mut self, mut executor: Executor) -> Result<(), FlameError> {
         let executor_id = executor.id.clone();
         let state = executor.state;
+        let version = executor.version;
 
         let existing = lock_ptr!(self.executors)?.get(&executor_id).cloned();
+        if existing.is_none() && version > 0 {
+            tracing::debug!(executor_id = %executor_id, version, "Ignoring update for unknown executor");
+            return Ok(());
+        }
+        if let Some(existing) = existing.as_ref() {
+            if version == 0 {
+                existing.interrupt_executor();
+                return Ok(());
+            }
+            let mut current = lock_ptr!(existing)?;
+            if version <= current.version {
+                tracing::debug!(executor_id = %executor_id, version,
+                    current_version = current.version, "Ignoring stale executor update");
+                return Ok(());
+            }
+            current.version = version;
+            if state == ExecutorState::Released {
+                if current.signal == Some(ExecutorSignal::Interrupted) {
+                    return Ok(());
+                }
+            } else {
+                if state == ExecutorState::Releasing {
+                    tracing::debug!(executor_id = %executor_id, "Ignoring releasing executor update");
+                } else {
+                    tracing::debug!(executor_id = %executor_id, "Executor already exists");
+                }
+                return Ok(());
+            }
+        }
         if state == ExecutorState::Released {
             // Session Manager only releases an executor after its own Releasing
             // unregistered it, and Releasing already freed the devices.
             lock_ptr!(self.executors)?.remove(&executor_id);
             return Ok(());
         }
-        if existing.is_some() {
-            tracing::debug!("Executor <{}> already exists", executor_id);
-            return Ok(());
-        }
+        self.prepare_executor(&mut executor);
+        executor.assignments = self.dev_mgr.allocate(&executor)?;
+        let pointer = new_ptr(executor);
+        lock_ptr!(self.executors)?.insert(executor_id, pointer.clone());
+        executor::start(self.client.clone(), pointer)?;
+
+        Ok(())
+    }
+
+    fn prepare_executor(&self, executor: &mut Executor) {
         executor.app_mgr = Some(self.app_mgr.clone());
         executor.dev_mgr = Some(self.dev_mgr.clone());
         executor.context = Some(self.ctx.clone());
@@ -145,12 +199,6 @@ impl ExecutorManager {
             );
             executor.shim = shim;
         }
-        executor.assignments = self.dev_mgr.allocate(&executor)?;
-        let pointer = new_ptr(executor);
-        lock_ptr!(self.executors)?.insert(executor_id, pointer.clone());
-        executor::start(self.client.clone(), pointer)?;
-
-        Ok(())
     }
 }
 
@@ -182,14 +230,11 @@ async fn recover(ctx: &FlameClusterContext) -> Result<(), FlameError> {
             .cleanup(|id| async move { shims::destroy_instance(&id, shim).await })
             .await?;
     }
-    // Volume-free services have no publication journals. Their stale groups
-    // can still be retired best effort after the strict journal cleanup.
-    if let Err(error) = crate::cgroup::CgroupRoot::system()
+    // Volume-free services have no publication journals. Retire their stale
+    // groups before registering the node with an empty executor inventory.
+    crate::cgroup::CgroupRoot::system()
         .cleanup(&HashSet::new())
-        .await
-    {
-        tracing::warn!(%error, "Failed to clean up stale executor cgroups");
-    }
+        .await?;
     Ok(())
 }
 
@@ -197,7 +242,43 @@ async fn recover(ctx: &FlameClusterContext) -> Result<(), FlameError> {
 mod tests {
     use super::*;
     use crate::devices::gpu::GpuManager;
+    use async_trait::async_trait;
     use common::apis::{ResourceRequirement, Shim};
+
+    struct ForceShim {
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+        allow: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl crate::shims::Shim for ForceShim {
+        async fn create_instance(&mut self, _: Arc<ApplicationManager>) -> Result<(), FlameError> {
+            unreachable!()
+        }
+        async fn on_session_enter(
+            &mut self,
+            _: &common::apis::SessionContext,
+        ) -> Result<crate::shims::SessionEnterResponse, FlameError> {
+            unreachable!()
+        }
+        async fn on_task_invoke(
+            &mut self,
+            _: &common::apis::TaskContext,
+        ) -> Result<crate::shims::TaskInvokeResponse, FlameError> {
+            unreachable!()
+        }
+        async fn on_session_leave(&mut self) -> Result<(), FlameError> {
+            unreachable!()
+        }
+        async fn destroy_instance(&mut self) -> Result<(), FlameError> {
+            self.attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if !self.allow.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(FlameError::Internal("cleanup blocked".into()));
+            }
+            Ok(())
+        }
+    }
 
     fn manager(workdir: &std::path::Path) -> ExecutorManager {
         ExecutorManager {
@@ -233,8 +314,16 @@ mod tests {
             shim_instance: None,
             volume_mounts: Vec::new(),
             volume_manager: None,
+            version: 0,
+            signal: None,
             state,
         }
+    }
+
+    fn versioned_executor(id: &str, state: ExecutorState, version: u64) -> Executor {
+        let mut executor = executor(id, state);
+        executor.version = version;
+        executor
     }
 
     #[tokio::test]
@@ -271,7 +360,7 @@ mod tests {
             .unwrap()
             .insert("executor-1".to_string(), pointer.clone());
         manager
-            .handle_executor_update(executor("executor-1", ExecutorState::Idle))
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Idle, 1))
             .await
             .unwrap();
         assert_eq!(
@@ -311,7 +400,7 @@ mod tests {
         assert!(matches!(error, FlameError::InvalidState(_)));
         assert!(lock_ptr!(manager.executors).unwrap().is_empty());
         manager
-            .handle_executor_update(executor("executor-1", ExecutorState::Released))
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 1))
             .await
             .unwrap();
         assert!(lock_ptr!(manager.executors).unwrap().is_empty());
@@ -361,7 +450,7 @@ mod tests {
             .unwrap()
             .insert("executor-1".into(), new_ptr(existing));
         manager
-            .handle_executor_update(executor("executor-1", ExecutorState::Released))
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 1))
             .await
             .unwrap();
         assert!(lock_ptr!(manager.executors).unwrap().is_empty());
@@ -385,7 +474,7 @@ mod tests {
             .unwrap()
             .insert("executor-1".into(), pointer);
         manager
-            .handle_executor_update(executor("executor-1", ExecutorState::Released))
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 1))
             .await
             .unwrap();
         assert!(lock_ptr!(manager.executors).unwrap().is_empty());
@@ -393,7 +482,7 @@ mod tests {
         let replacement = executor("executor-2", ExecutorState::Idle);
         manager.dev_mgr.allocate(&replacement).unwrap();
         manager
-            .handle_executor_update(executor("executor-1", ExecutorState::Released))
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 1))
             .await
             .unwrap();
         assert!(workdir.path().join("gpu/executor-2.json").exists());
@@ -406,7 +495,7 @@ mod tests {
         let original = executor("executor-1", ExecutorState::Idle);
         manager.dev_mgr.allocate(&original).unwrap();
         manager
-            .handle_executor_update(executor("executor-1", ExecutorState::Released))
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 1))
             .await
             .unwrap();
         assert!(lock_ptr!(manager.executors).unwrap().is_empty());
@@ -434,5 +523,209 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(lock_ptr!(existing).unwrap().assignments, assignments);
+    }
+
+    #[tokio::test]
+    async fn releasing_update_does_not_restart_existing_executor() {
+        let workdir = tempfile::tempdir().unwrap();
+        let mut manager = manager(workdir.path());
+        let existing = new_ptr(executor("executor-1", ExecutorState::Idle));
+        lock_ptr!(manager.executors)
+            .unwrap()
+            .insert("executor-1".into(), existing.clone());
+        manager
+            .handle_executor_update(versioned_executor(
+                "executor-1",
+                ExecutorState::Releasing,
+                1,
+            ))
+            .await
+            .unwrap();
+        let current = lock_ptr!(manager.executors).unwrap()["executor-1"].clone();
+        assert!(Arc::ptr_eq(&existing, &current));
+        assert_eq!(current.lock().state, ExecutorState::Idle);
+        assert!(!workdir.path().join("gpu/executor-1.json").exists());
+    }
+
+    #[tokio::test]
+    async fn nonzero_replays_do_not_recreate_released_executor() {
+        let workdir = tempfile::tempdir().unwrap();
+        let mut manager = manager(workdir.path());
+        lock_ptr!(manager.executors).unwrap().insert(
+            "executor-1".into(),
+            new_ptr(executor("executor-1", ExecutorState::Released)),
+        );
+        manager
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 1))
+            .await
+            .unwrap();
+        for state in [
+            ExecutorState::Void,
+            ExecutorState::Idle,
+            ExecutorState::Releasing,
+        ] {
+            manager
+                .handle_executor_update(versioned_executor("executor-1", state, 1))
+                .await
+                .unwrap();
+        }
+        assert!(lock_ptr!(manager.executors).unwrap().is_empty());
+        assert!(!workdir.path().join("gpu/executor-1.json").exists());
+    }
+
+    #[tokio::test]
+    async fn only_newer_nonzero_updates_are_accepted() {
+        let workdir = tempfile::tempdir().unwrap();
+        let mut manager = manager(workdir.path());
+        let mut existing = executor("executor-1", ExecutorState::Idle);
+        existing.version = 3;
+        let existing = new_ptr(existing);
+        lock_ptr!(manager.executors)
+            .unwrap()
+            .insert("executor-1".into(), existing.clone());
+        for version in [2, 3] {
+            manager
+                .handle_executor_update(versioned_executor(
+                    "executor-1",
+                    ExecutorState::Released,
+                    version,
+                ))
+                .await
+                .unwrap();
+            assert!(lock_ptr!(manager.executors)
+                .unwrap()
+                .contains_key("executor-1"));
+        }
+        manager
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Idle, 4))
+            .await
+            .unwrap();
+        assert_eq!(lock_ptr!(existing).unwrap().version, 4);
+        manager
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 4))
+            .await
+            .unwrap();
+        assert!(lock_ptr!(manager.executors)
+            .unwrap()
+            .contains_key("executor-1"));
+        manager
+            .handle_executor_update(versioned_executor("executor-1", ExecutorState::Released, 5))
+            .await
+            .unwrap();
+        assert!(lock_ptr!(manager.executors).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn force_interrupt_waits_for_cleanup_and_retries_failure() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let workdir = tempfile::tempdir().unwrap();
+        let mut manager = manager(workdir.path());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let allow = Arc::new(AtomicBool::new(false));
+        let mut old = executor("executor-1", ExecutorState::Bound);
+        old.application = "old-app".into();
+        old.version = 10;
+        old.dev_mgr = Some(manager.dev_mgr.clone());
+        old.assignments = manager.dev_mgr.allocate(&old).unwrap();
+        old.shim_instance = Some(stdng::async_ptr(ForceShim {
+            attempts: attempts.clone(),
+            allow: allow.clone(),
+        }));
+        let pointer = new_ptr(old);
+        lock_ptr!(manager.executors)
+            .unwrap()
+            .insert("executor-1".into(), pointer.clone());
+        executor::start(manager.client.clone(), pointer.clone()).unwrap();
+        let mut force = executor("executor-1", ExecutorState::Void);
+        force.application = "new-app".into();
+        manager.handle_executor_update(force).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while attempts.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(lock_ptr!(pointer).unwrap().application, "old-app");
+        assert!(workdir.path().join("gpu/executor-1.json").exists());
+        allow.store(true, Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock_ptr!(pointer).unwrap().state != ExecutorState::Released {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(attempts.load(Ordering::SeqCst) >= 2);
+        assert_eq!(lock_ptr!(pointer).unwrap().version, 10);
+        assert_eq!(lock_ptr!(pointer).unwrap().application, "old-app");
+        assert!(!workdir.path().join("gpu/executor-1.json").exists());
+        manager.reap_interrupted().unwrap();
+        assert!(!lock_ptr!(manager.executors)
+            .unwrap()
+            .contains_key("executor-1"));
+    }
+
+    #[tokio::test]
+    async fn forced_release_cleans_before_removing_existing_executor() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let workdir = tempfile::tempdir().unwrap();
+        let mut manager = manager(workdir.path());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let allow = Arc::new(AtomicBool::new(false));
+        let mut old = executor("executor-1", ExecutorState::Bound);
+        old.dev_mgr = Some(manager.dev_mgr.clone());
+        old.assignments = manager.dev_mgr.allocate(&old).unwrap();
+        old.shim_instance = Some(stdng::async_ptr(ForceShim {
+            attempts: attempts.clone(),
+            allow: allow.clone(),
+        }));
+        let pointer = new_ptr(old);
+        lock_ptr!(manager.executors)
+            .unwrap()
+            .insert("executor-1".into(), pointer.clone());
+        executor::start(manager.client.clone(), pointer.clone()).unwrap();
+        manager
+            .handle_executor_update(executor("executor-1", ExecutorState::Released))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while attempts.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.reap_interrupted().unwrap();
+        assert!(lock_ptr!(manager.executors)
+            .unwrap()
+            .contains_key("executor-1"));
+        assert!(workdir.path().join("gpu/executor-1.json").exists());
+        allow.store(true, Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                manager.reap_interrupted().unwrap();
+                if lock_ptr!(manager.executors).unwrap().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!workdir.path().join("gpu/executor-1.json").exists());
+    }
+
+    #[tokio::test]
+    async fn zero_version_update_creates_executor() {
+        let workdir = tempfile::tempdir().unwrap();
+        let mut manager = manager(workdir.path());
+        manager
+            .handle_executor_update(executor("executor-1", ExecutorState::Idle))
+            .await
+            .unwrap();
+        assert!(lock_ptr!(manager.executors)
+            .unwrap()
+            .contains_key("executor-1"));
     }
 }

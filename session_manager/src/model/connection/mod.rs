@@ -89,6 +89,8 @@ pub const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 30;
 /// Type alias for NodeConnection pointer (thread-safe mutable reference)
 pub type NodeConnectionPtr = MutexPtr<NodeConnection>;
 
+pub const EXECUTOR_CREATE_VERSION: u64 = 0;
+
 /// Connection state for a node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConnectionState {
@@ -111,10 +113,10 @@ pub struct NodeConnection {
     /// The node name this connection belongs to
     pub node_name: String,
     /// Internal queue of executor updates (cloneable for async operations)
-    queue: AsyncQueue<Executor>,
+    pub(crate) queue: AsyncQueue<Executor>,
     /// Current connection state
     pub state: ConnectionState,
-    /// Cancellation token for the drain timer (if running)
+    /// Cancels the drain timer on reconnection.
     pub drain_cancel: Option<CancellationToken>,
 }
 
@@ -142,6 +144,15 @@ impl NodeConnection {
     /// Checks if the connection is currently connected.
     pub fn is_connected(&self) -> bool {
         self.state == ConnectionState::Connected
+    }
+
+    /// Permanently close this connection and wake its senders and receiver.
+    pub fn close(&mut self) {
+        self.queue.close();
+        if let Some(cancel) = self.drain_cancel.take() {
+            cancel.cancel();
+        }
+        self.state = ConnectionState::Closed;
     }
 
     /// Returns a sender handle for this connection.
@@ -202,7 +213,15 @@ impl NodeConnectionReceiver {
     ///
     /// Returns None if the queue is closed.
     pub async fn recv(&self) -> Option<Executor> {
-        self.queue.pop().await
+        tokio::select! {
+            biased;
+            _ = self.queue.closed() => None,
+            update = self.queue.pop() => update,
+        }
+    }
+
+    pub async fn closed(&self) {
+        self.queue.closed().await;
     }
 }
 

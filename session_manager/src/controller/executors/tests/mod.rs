@@ -20,6 +20,7 @@ use common::ctx::{FlameCluster, FlameClusterContext, FlameExecutors, FlameLimits
 fn create_test_executor(id: &str, state: ExecutorState) -> ExecutorPtr {
     new_ptr(Executor {
         id: id.to_string(),
+        version: 1,
         node: "test-node".to_string(),
         resreq: ResourceRequirement::default(),
         shim: Shim::Host,
