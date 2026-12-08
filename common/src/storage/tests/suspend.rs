@@ -32,7 +32,7 @@ async fn test_storage(url: &str) -> Storage {
         ..Default::default()
     };
     let mut storage = (*storage::new_ptr(&context).await.unwrap()).clone();
-    storage.engine = engine::connect(url).await.unwrap();
+    storage.engine = engine::connect(url).unwrap();
     storage.context.cluster.storage = url.to_string();
     storage.event_manager = Arc::new(MemoryEventManager::new());
     storage
@@ -109,7 +109,7 @@ async fn update_session_state_sets_the_state_until_the_session_closes() {
                 storage.get_session("s".into()).await.unwrap().status.state,
                 state
             );
-            let persisted = storage.engine.get_session("s".into()).await.unwrap();
+            let persisted = storage.engine.get_session("s".into()).unwrap();
             assert_eq!(persisted.status.state, state, "{url}");
         }
 
@@ -119,9 +119,7 @@ async fn update_session_state_sets_the_state_until_the_session_closes() {
         ));
         let engine = &storage.engine;
         assert!(matches!(
-            engine
-                .update_session_state("nope".into(), SessionState::Suspending)
-                .await,
+            engine.update_session_state("nope".into(), SessionState::Suspending),
             Err(FlameError::NotFound(_))
         ));
 
@@ -133,16 +131,13 @@ async fn update_session_state_sets_the_state_until_the_session_closes() {
             SessionState::Suspended,
         ] {
             assert_invalid_state(set(&storage, "s", state).await);
-            assert_invalid_state(engine.update_session_state("s".into(), state).await);
+            assert_invalid_state(engine.update_session_state("s".into(), state));
         }
         assert!(
             storage.get_session("s".into()).await.unwrap().is_closed(),
             "{url}"
         );
-        assert!(
-            engine.get_session("s".into()).await.unwrap().is_closed(),
-            "{url}"
-        );
+        assert!(engine.get_session("s".into()).unwrap().is_closed(), "{url}");
     }
 }
 
@@ -158,12 +153,7 @@ async fn a_failed_persist_reverts_the_cached_state() {
     std::fs::create_dir(&staging).unwrap();
     assert!(suspend(&storage, "s").await.is_err());
     assert!(storage.get_session("s".into()).await.unwrap().is_open());
-    assert!(storage
-        .engine
-        .get_session("s".into())
-        .await
-        .unwrap()
-        .is_open());
+    assert!(storage.engine.get_session("s".into()).unwrap().is_open());
     std::fs::remove_dir(staging).unwrap();
     assert!(suspend(&storage, "s").await.unwrap().is_suspending());
 }
@@ -277,7 +267,6 @@ async fn create_task_is_accepted_until_the_session_closes() {
         let before = storage
             .engine
             .find_task_metadata(&TaskFilter::by_session("s"))
-            .await
             .unwrap()
             .len();
         assert_invalid_state(storage.create_task("s".into(), None, None).await);
@@ -285,7 +274,6 @@ async fn create_task_is_accepted_until_the_session_closes() {
             storage
                 .engine
                 .find_task_metadata(&TaskFilter::by_session("s"))
-                .await
                 .unwrap()
                 .len(),
             before,
@@ -345,7 +333,7 @@ async fn open_session_rejects_a_suspended_session_in_the_engines() {
         let spec = attr("s");
         storage.create_session(spec.clone()).await.unwrap();
         suspend(&storage, "s").await.unwrap();
-        assert_invalid_state(storage.engine.open_session("s".into(), Some(spec)).await);
+        assert_invalid_state(storage.engine.open_session("s".into(), Some(spec)));
     }
 }
 
@@ -416,16 +404,11 @@ async fn restart_keeps_suspending_and_suspended_sessions() {
             restarted
                 .engine
                 .find_task_metadata(&TaskFilter::by_session("suspending"))
-                .await
                 .unwrap()
                 .len(),
             1
         );
-        let persisted = restarted
-            .engine
-            .get_session("suspending".into())
-            .await
-            .unwrap();
+        let persisted = restarted.engine.get_session("suspending".into()).unwrap();
         assert!(persisted.is_suspending(), "{url}");
 
         let ssn = restarted.get_session("suspended".into()).await.unwrap();

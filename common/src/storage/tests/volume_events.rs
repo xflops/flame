@@ -24,7 +24,7 @@ async fn storage_at(path: &std::path::Path, events: EventManagerPtr) -> Storage 
     };
     let mut storage = (*new_ptr(&context).await.unwrap()).clone();
     let url = format!("fs://{}", path.display());
-    storage.engine = engine::connect(&url).await.unwrap();
+    storage.engine = engine::connect(&url).unwrap();
     storage.context.cluster.storage = url;
     storage.event_manager = events;
     storage
@@ -224,9 +224,8 @@ async fn delayed_volume_event_setup_does_not_resurrect_deleted_scope() {
         let volume = storage
             .engine
             .create_volume(&requested("workspace"))
-            .await
             .unwrap();
-        storage.engine.delete_volume(&volume.id).await.unwrap();
+        storage.engine.delete_volume(&volume.id).unwrap();
         // Resume the event setup half of creation after metadata was deleted.
         storage.setup_volume_events(&volume).await;
         let scope = EventScope::volume(volume.id);
@@ -365,7 +364,7 @@ async fn none_missing_volume_delete_preserves_live_events() {
     let directory = tempfile::tempdir().unwrap();
     let events: EventManagerPtr = Arc::new(MemoryEventManager::new());
     let mut storage = storage_at(&directory.path().join("metadata"), events.clone()).await;
-    storage.engine = engine::connect("none").await.unwrap();
+    storage.engine = engine::connect("none").unwrap();
     storage.context.cluster.storage = "none".into();
     let live = storage.create_volume(&requested("live")).await.unwrap();
     let expected = event("live scope");

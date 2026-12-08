@@ -21,10 +21,9 @@ async fn engine(kind: &str) -> (EnginePtr, tempfile::TempDir) {
     } else {
         format!("fs://{}", dir.path().display())
     };
-    let engine = connect(&url).await.unwrap();
+    let engine = connect(&url).unwrap();
     engine
         .register_application("history".into(), ApplicationAttributes::default())
-        .await
         .unwrap();
     engine
         .create_session(SessionAttributes {
@@ -32,7 +31,6 @@ async fn engine(kind: &str) -> (EnginePtr, tempfile::TempDir) {
             application: "history".into(),
             ..Default::default()
         })
-        .await
         .unwrap();
     (engine, dir)
 }
@@ -44,7 +42,6 @@ async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks()
         for state in [TaskState::Succeed, TaskState::Failed, TaskState::Cancelled] {
             let task = engine
                 .create_task("history".into(), Some(Bytes::from("input")), None)
-                .await
                 .unwrap();
             engine
                 .update_task_result(
@@ -55,34 +52,23 @@ async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks()
                         message: None,
                     },
                 )
-                .await
                 .unwrap();
         }
-        engine
-            .create_task("history".into(), None, None)
-            .await
-            .unwrap();
-        let running = engine
-            .create_task("history".into(), None, None)
-            .await
-            .unwrap();
+        engine.create_task("history".into(), None, None).unwrap();
+        let running = engine.create_task("history".into(), None, None).unwrap();
         engine
             .update_task_state(running.clone(), TaskState::Running, None)
-            .await
             .unwrap();
         let all = engine
             .find_task_metadata(&TaskFilter::by_session("history"))
-            .await
             .unwrap();
         assert_eq!(all.len(), 5, "{kind}");
         let finished = engine
             .find_task_metadata(&TaskFilter::terminal("history"))
-            .await
             .unwrap();
         assert_eq!(finished.len(), 3, "{kind}");
         let active = engine
             .find_task_metadata(&TaskFilter::non_terminal("history"))
-            .await
             .unwrap();
         assert_eq!(active.len(), 2, "{kind}");
         assert!(active.iter().all(|task| !task.state.is_terminal()));
@@ -91,7 +77,6 @@ async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks()
                 "history",
                 vec![TaskState::Pending, TaskState::Failed],
             ))
-            .await
             .unwrap();
         assert_eq!(mixed.len(), 2, "{kind}");
         assert!(mixed
@@ -99,42 +84,36 @@ async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks()
             .all(|task| matches!(task.state, TaskState::Pending | TaskState::Failed)));
         let empty = TaskFilter::by_session_states("history", Vec::<TaskState>::new());
         assert!(
-            engine.find_task_metadata(&empty).await.unwrap().is_empty(),
+            engine.find_task_metadata(&empty).unwrap().is_empty(),
             "{kind}"
         );
         let repeated =
             TaskFilter::by_session_states("history", vec![TaskState::Pending, TaskState::Pending]);
         assert_eq!(
-            engine.find_task_metadata(&repeated).await.unwrap().len(),
+            engine.find_task_metadata(&repeated).unwrap().len(),
             1,
             "{kind}"
         );
         for metadata in finished {
             assert!(metadata.input.is_none() && metadata.output.is_none());
-            let task = engine.get_task(metadata.gid()).await.unwrap();
+            let task = engine.get_task(metadata.gid()).unwrap();
             assert!(task.state.is_terminal());
             assert_eq!(task.input, Some(Bytes::from("input")));
             assert_eq!(task.output, Some(Bytes::from("output")));
         }
         assert!(matches!(
-            engine
-                .find_task_metadata(&TaskFilter::by_session("missing"))
-                .await,
+            engine.find_task_metadata(&TaskFilter::by_session("missing")),
             Err(FlameError::NotFound(_))
         ));
         assert!(matches!(
-            engine
-                .find_task_metadata(&TaskFilter::terminal("missing"))
-                .await,
+            engine.find_task_metadata(&TaskFilter::terminal("missing")),
             Err(FlameError::NotFound(_))
         ));
         assert!(matches!(
-            engine
-                .find_task_metadata(&TaskFilter::by_session_states(
-                    "missing",
-                    Vec::<TaskState>::new()
-                ))
-                .await,
+            engine.find_task_metadata(&TaskFilter::by_session_states(
+                "missing",
+                Vec::<TaskState>::new()
+            )),
             Err(FlameError::NotFound(_))
         ));
     }
@@ -144,7 +123,7 @@ async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks()
 async fn none_retains_task_records_and_payloads_after_completion() {
     let (engine, _dir) = engine("none").await;
     assert!(matches!(
-        engine.create_task("missing".into(), None, None).await,
+        engine.create_task("missing".into(), None, None),
         Err(FlameError::NotFound(_))
     ));
     let created = engine
@@ -155,11 +134,9 @@ async fn none_retains_task_records_and_payloads_after_completion() {
                 affinity: [Bytes::from_static(b"affinity")].into_iter().collect(),
             }),
         )
-        .await
         .unwrap();
     let running = engine
         .update_task_state(created.clone(), TaskState::Running, None)
-        .await
         .unwrap();
     assert_eq!(running.version, created.version + 1);
     assert_eq!(running.state, TaskState::Running);
@@ -175,7 +152,6 @@ async fn none_retains_task_records_and_payloads_after_completion() {
                 message: None,
             },
         )
-        .await
         .unwrap();
     assert_eq!(finished.version, running.version + 1);
     assert_eq!(finished.state, TaskState::Failed);
@@ -183,17 +159,13 @@ async fn none_retains_task_records_and_payloads_after_completion() {
     assert_eq!(finished.output, Some(Bytes::from_static(b"output")));
     assert_eq!(finished.input, created.input);
     assert_eq!(finished.affinity, created.affinity);
-    let cancellable = engine
-        .create_task("history".into(), None, None)
-        .await
-        .unwrap();
+    let cancellable = engine.create_task("history".into(), None, None).unwrap();
     let terminal_state = engine
         .update_task_state(cancellable.clone(), TaskState::Cancelled, None)
-        .await
         .unwrap();
     assert!(terminal_state.completion_time.is_some());
     assert_eq!(terminal_state.version, cancellable.version + 1);
-    let stored = engine.get_task(created.gid()).await.unwrap();
+    let stored = engine.get_task(created.gid()).unwrap();
     assert_eq!(stored.state, finished.state);
     assert_eq!(stored.version, finished.version);
     assert_eq!(stored.input, created.input);
@@ -202,12 +174,11 @@ async fn none_retains_task_records_and_payloads_after_completion() {
     assert_eq!(
         engine
             .find_task_metadata(&TaskFilter::terminal("history"))
-            .await
             .unwrap()
             .len(),
         2
     );
-    let metadata = engine.get_session("history".into()).await.unwrap();
+    let metadata = engine.get_session("history".into()).unwrap();
     assert_eq!(metadata.task_counts.failed, 1);
     assert_eq!(metadata.task_counts.cancelled, 1);
     assert!(metadata.tasks.is_empty());
@@ -218,18 +189,14 @@ async fn none_retains_task_records_and_payloads_after_completion() {
         ..running.clone()
     };
     assert!(matches!(
-        engine
-            .update_task_state(missing.clone(), TaskState::Running, None)
-            .await,
+        engine.update_task_state(missing.clone(), TaskState::Running, None),
         Err(FlameError::NotFound(_))
     ));
     assert!(matches!(
-        engine
-            .update_task_result(missing, TaskResult::default())
-            .await,
+        engine.update_task_result(missing, TaskResult::default()),
         Err(FlameError::NotFound(_))
     ));
-    let closed = engine.close_session("history".into()).await.unwrap();
+    let closed = engine.close_session("history".into()).unwrap();
     assert_eq!(
         closed.task_counts,
         TaskCounts {
@@ -239,19 +206,15 @@ async fn none_retains_task_records_and_payloads_after_completion() {
         }
     );
     assert!(matches!(
-        engine.create_task("history".into(), None, None).await,
+        engine.create_task("history".into(), None, None),
         Err(FlameError::InvalidState(_))
     ));
     assert!(matches!(
-        engine
-            .update_task_state(running.clone(), TaskState::Running, None)
-            .await,
+        engine.update_task_state(running.clone(), TaskState::Running, None),
         Err(FlameError::InvalidState(_))
     ));
     assert!(matches!(
-        engine
-            .update_task_result(running, TaskResult::default())
-            .await,
+        engine.update_task_result(running, TaskResult::default()),
         Err(FlameError::InvalidState(_))
     ));
 }
@@ -266,7 +229,6 @@ async fn updates_use_engine_records_instead_of_cached_fields() {
                 Some(Bytes::from_static(b"stored input")),
                 None,
             )
-            .await
             .unwrap();
         let stale = Task {
             version: 99,
@@ -277,7 +239,6 @@ async fn updates_use_engine_records_instead_of_cached_fields() {
         };
         let running = engine
             .update_task_state(stale.clone(), TaskState::Running, None)
-            .await
             .unwrap();
         assert_eq!(running.version, created.version + 1, "{kind}");
         assert_eq!(running.state, TaskState::Running, "{kind}");
@@ -292,7 +253,6 @@ async fn updates_use_engine_records_instead_of_cached_fields() {
                     message: None,
                 },
             )
-            .await
             .unwrap();
         assert_eq!(finished.version, running.version + 1, "{kind}");
         assert_eq!(finished.input, created.input, "{kind}");
@@ -317,34 +277,23 @@ async fn close_returns_final_counts_and_repeated_close_keeps_them() {
             TaskState::Failed,
             TaskState::Cancelled,
         ] {
-            let task = engine
-                .create_task("history".into(), None, None)
-                .await
-                .unwrap();
-            let task = engine.update_task_state(task, state, None).await.unwrap();
+            let task = engine.create_task("history".into(), None, None).unwrap();
+            let task = engine.update_task_state(task, state, None).unwrap();
             if state == TaskState::Running {
                 running = Some(task);
             }
         }
-        assert!(
-            engine.close_session("history".into()).await.is_err(),
-            "{kind}"
-        );
+        assert!(engine.close_session("history".into()).is_err(), "{kind}");
         if kind != "none" {
             assert!(
-                !engine
-                    .get_session("history".into())
-                    .await
-                    .unwrap()
-                    .is_closed(),
+                !engine.get_session("history".into()).unwrap().is_closed(),
                 "{kind}"
             );
         }
         engine
             .update_task_state(running.unwrap(), TaskState::Failed, None)
-            .await
             .unwrap();
-        let closed = engine.close_session("history".into()).await.unwrap();
+        let closed = engine.close_session("history".into()).unwrap();
         assert!(closed.is_closed());
         assert_eq!(
             closed.task_counts,
@@ -363,13 +312,12 @@ async fn close_returns_final_counts_and_repeated_close_keeps_them() {
                     ssn_id: "history".into(),
                     task_id,
                 })
-                .await
                 .unwrap();
             assert_eq!(task.state, TaskState::Cancelled, "{kind}");
             assert_eq!(task.version, 3, "{kind}");
             assert!(task.completion_time.is_some(), "{kind}");
         }
-        let repeated = engine.close_session("history".into()).await.unwrap();
+        let repeated = engine.close_session("history".into()).unwrap();
         assert_eq!(repeated.task_counts, closed.task_counts, "{kind}");
         assert_eq!(repeated.version, closed.version, "{kind}");
         assert_eq!(repeated.completion_time, closed.completion_time, "{kind}");
@@ -380,29 +328,21 @@ async fn close_returns_final_counts_and_repeated_close_keeps_them() {
 async fn close_and_running_transition_are_serialized() {
     for kind in ["fs", "none"] {
         let (engine, _dir) = engine(kind).await;
-        let task = engine
-            .create_task("history".into(), None, None)
-            .await
-            .unwrap();
-        let (close, launch) = tokio::join!(
-            engine.close_session("history".into()),
-            engine.update_task_state(task.clone(), TaskState::Running, None)
-        );
+        let task = engine.create_task("history".into(), None, None).unwrap();
+        let (close, launch) = std::thread::scope(|scope| {
+            let close = scope.spawn(|| engine.close_session("history".into()));
+            let launch =
+                scope.spawn(|| engine.update_task_state(task.clone(), TaskState::Running, None));
+            (close.join().unwrap(), launch.join().unwrap())
+        });
         assert_ne!(close.is_ok(), launch.is_ok(), "{kind}");
-        let stored = engine.get_task(task.gid()).await.unwrap();
+        let stored = engine.get_task(task.gid()).unwrap();
         if close.is_ok() {
             assert_eq!(stored.state, TaskState::Cancelled);
-            assert!(engine
-                .create_task("history".into(), None, None)
-                .await
-                .is_err());
+            assert!(engine.create_task("history".into(), None, None).is_err());
         } else {
             assert_eq!(stored.state, TaskState::Running);
-            assert!(!engine
-                .get_session("history".into())
-                .await
-                .unwrap()
-                .is_closed());
+            assert!(!engine.get_session("history".into()).unwrap().is_closed());
         }
     }
 }

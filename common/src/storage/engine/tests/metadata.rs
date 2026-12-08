@@ -22,10 +22,9 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
         "none".to_string(),
         format!("fs://{}", directory.path().display()),
     ] {
-        let engine = connect(&url).await.unwrap();
+        let engine = connect(&url).unwrap();
         engine
             .register_application("app".into(), ApplicationAttributes::default())
-            .await
             .unwrap();
         engine
             .create_session(SessionAttributes {
@@ -35,7 +34,6 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
                 tokens: [("credential".into(), "secret".into())].into(),
                 ..Default::default()
             })
-            .await
             .unwrap();
         for _ in 0..3 {
             let task = engine
@@ -46,7 +44,6 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
                         affinity: [Bytes::from_static(b"affinity")].into(),
                     }),
                 )
-                .await
                 .unwrap();
             engine
                 .update_task_result(
@@ -57,11 +54,10 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
                         message: None,
                     },
                 )
-                .await
                 .unwrap();
         }
-        engine.close_session("session".into()).await.unwrap();
-        let sessions = engine.find_session_metadata().await.unwrap();
+        engine.close_session("session".into()).unwrap();
+        let sessions = engine.find_session_metadata().unwrap();
         assert_eq!(sessions.len(), 1);
         let session = &sessions[0];
         assert!(session.is_closed());
@@ -72,7 +68,7 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
         );
         let mut filter = TaskFilter::by_session_states("session", vec![TaskState::Succeed]);
         filter.ids = Some(vec![1, 3]);
-        let tasks = engine.find_task_metadata(&filter).await.unwrap();
+        let tasks = engine.find_task_metadata(&filter).unwrap();
         assert_eq!(tasks.len(), 2);
         assert!(tasks.iter().all(|task| task.input.is_none()
             && task.output.is_none()
@@ -87,24 +83,23 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
                 .with_number(2)
                 .unwrap(),
         );
-        let page = engine.find_task_metadata(&filter).await.unwrap();
+        let page = engine.find_task_metadata(&filter).unwrap();
         assert_eq!(page.iter().map(|task| task.id).collect::<Vec<_>>(), [1]);
         assert_eq!(page.paging.total(), Some(2));
         filter.paging = None;
         filter.ids = Some(vec![]);
-        assert!(engine.find_task_metadata(&filter).await.unwrap().is_empty());
+        assert!(engine.find_task_metadata(&filter).unwrap().is_empty());
         let recovered = engine
             .find_task_metadata(&TaskFilter::by_session("session"))
-            .await
             .unwrap();
         assert_eq!(recovered.len(), 3);
         for header in recovered {
             assert!(header.input.is_none() && header.output.is_none());
-            let task = engine.get_task(header.gid()).await.unwrap();
+            let task = engine.get_task(header.gid()).unwrap();
             assert_eq!(task.input.as_deref(), Some(b"input".as_slice()));
             assert_eq!(task.output.as_deref(), Some(b"output".as_slice()));
             assert!(!task.affinity.is_empty());
         }
-        engine.delete_session("session".into()).await.unwrap();
+        engine.delete_session("session".into()).unwrap();
     }
 }

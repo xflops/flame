@@ -86,12 +86,12 @@ impl Storage {
         volumes: &mut HashMap<String, VolumePtr>,
     ) -> Result<Volume, FlameError> {
         let name = normalize_volume_name(volume.name())?;
-        let stored = match self.engine.create_volume(volume).await {
+        let stored = match self.engine.create_volume(volume) {
             Ok(stored) => stored,
             Err(error) => {
                 // Creation may have committed before the error was returned.
                 // Recover only this name so a matching retry keeps its UUID.
-                if let Ok(Some(stored)) = self.engine.get_volume(&name).await {
+                if let Ok(Some(stored)) = self.engine.get_volume(&name) {
                     Self::cache_volume(volumes, stored.clone())?;
                     self.setup_volume_events(&stored).await;
                 }
@@ -193,13 +193,13 @@ impl Storage {
                 }
             }
         }
-        match self.engine.update_volume(volume).await {
+        match self.engine.update_volume(volume) {
             Ok(stored) => {
                 Self::cache_volume(volumes, stored.clone())?;
                 Ok(self.volume_with_events(stored))
             }
             Err(error) => {
-                match self.engine.get_volume(&name).await {
+                match self.engine.get_volume(&name) {
                     Ok(Some(stored)) => Self::cache_volume(volumes, stored)?,
                     Ok(None) => {
                         if let Some(previous) = volumes.remove(&name) {
@@ -230,7 +230,7 @@ impl Storage {
                 break;
             }
         }
-        let result = self.engine.delete_volume(id).await;
+        let result = self.engine.delete_volume(id);
         let Some(name) = name else {
             return result;
         };
@@ -243,7 +243,7 @@ impl Storage {
                 id,
             );
         } else {
-            match self.engine.get_volume(&name).await {
+            match self.engine.get_volume(&name) {
                 Ok(Some(stored)) => Self::cache_volume(&mut volumes, stored)?,
                 Ok(None) => {
                     // A failed directory sync can follow successful unlink.
@@ -275,7 +275,7 @@ impl Storage {
         );
         // Metadata deletion can win before scope setup. Recheck afterwards so
         // delayed setup cannot leave events for an already deleted resource.
-        match self.engine.get_volume(volume.name()).await {
+        match self.engine.get_volume(volume.name()) {
             Ok(current)
                 if current
                     .as_ref()

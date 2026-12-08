@@ -56,7 +56,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", dir.path().display());
 
-    let engine = tokio_test::block_on(connect(&url))?;
+    let engine = connect(&url)?;
 
     let node = Node {
         name: "recovery-node".to_string(),
@@ -75,7 +75,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
         shims: Vec::new(),
         creation_time: Default::default(),
     };
-    tokio_test::block_on(engine.create_node(&node))?;
+    engine.create_node(&node)?;
 
     let stale_timestamp = Utc::now() - chrono::Duration::minutes(10);
     let binding_executor = Executor {
@@ -97,7 +97,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
         latest_updated_timestamp: stale_timestamp,
         state: ExecutorState::Binding,
     };
-    tokio_test::block_on(engine.create_executor(&binding_executor))?;
+    engine.create_executor(&binding_executor)?;
 
     let idle_executor = Executor {
         volumes: Default::default(),
@@ -118,7 +118,7 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
         latest_updated_timestamp: stale_timestamp,
         state: ExecutorState::Idle,
     };
-    tokio_test::block_on(engine.create_executor(&idle_executor))?;
+    engine.create_executor(&idle_executor)?;
 
     let ctx = create_test_context(&url);
     let storage = tokio_test::block_on(crate::storage::new_ptr(&ctx))?;
@@ -140,8 +140,8 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
     assert!(idle_exec.attributes.is_empty());
     assert!(idle_exec.latest_updated_timestamp > stale_timestamp);
 
-    let persisted = tokio_test::block_on(connect(&url))?;
-    let db_executor = tokio_test::block_on(persisted.get_executor(&"binding-exec".to_string()))?;
+    let persisted = connect(&url)?;
+    let db_executor = persisted.get_executor(&"binding-exec".to_string())?;
     assert!(db_executor.is_some());
     let db_executor = db_executor.unwrap();
     assert_eq!(db_executor.state, ExecutorState::Idle);
@@ -156,7 +156,7 @@ fn test_load_data_preserves_other_executor_states() -> Result<(), FlameError> {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", dir.path().display());
 
-    let engine = tokio_test::block_on(connect(&url))?;
+    let engine = connect(&url)?;
 
     let node = Node {
         name: "state-node".to_string(),
@@ -175,7 +175,7 @@ fn test_load_data_preserves_other_executor_states() -> Result<(), FlameError> {
         shims: Vec::new(),
         creation_time: Default::default(),
     };
-    tokio_test::block_on(engine.create_node(&node))?;
+    engine.create_node(&node)?;
 
     let states_to_test = vec![
         ("void-exec", ExecutorState::Void),
@@ -205,7 +205,7 @@ fn test_load_data_preserves_other_executor_states() -> Result<(), FlameError> {
             latest_updated_timestamp: Utc::now(),
             state: *state,
         };
-        tokio_test::block_on(engine.create_executor(&executor))?;
+        engine.create_executor(&executor)?;
     }
 
     let ctx = create_test_context(&url);

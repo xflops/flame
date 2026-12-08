@@ -46,49 +46,37 @@ async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
     let directory = tempfile::tempdir().unwrap();
     let filesystem = format!("fs://{}", directory.path().display());
     for url in ["none", filesystem.as_str()] {
-        let engine = connect(url).await.unwrap();
-        let created = engine
-            .create_session(session(mounts("WorkSpace")))
-            .await
-            .unwrap();
+        let engine = connect(url).unwrap();
+        let created = engine.create_session(session(mounts("WorkSpace"))).unwrap();
         assert_eq!(created.id, "SessionCase");
         assert_eq!(created.application, "ApplicationCase");
         assert_eq!(created.volumes, mounts("workspace"));
         assert_eq!(
-            engine
-                .get_session("SessionCase".into())
-                .await
-                .unwrap()
-                .volumes,
+            engine.get_session("SessionCase".into()).unwrap().volumes,
             created.volumes
         );
         let reopened = engine
             .open_session("SessionCase".into(), Some(session(mounts("WORKSPACE"))))
-            .await
             .unwrap();
         assert_eq!(reopened.volumes, created.volumes);
         assert!(matches!(
-            engine
-                .open_session("SessionCase".into(), Some(session(duplicate_mounts())))
-                .await,
+            engine.open_session("SessionCase".into(), Some(session(duplicate_mounts()))),
             Err(FlameError::InvalidConfig(_))
         ));
         let mut changed = mounts("workspace");
         changed.get_mut("workspace").unwrap().read_only = false;
         assert!(matches!(
-            engine
-                .open_session("SessionCase".into(), Some(session(changed)))
-                .await,
+            engine.open_session("SessionCase".into(), Some(session(changed))),
             Err(FlameError::InvalidConfig(_))
         ));
         let mut rejected = session(duplicate_mounts());
         rejected.id = "RejectedSession".into();
         assert!(matches!(
-            engine.create_session(rejected).await,
+            engine.create_session(rejected),
             Err(FlameError::InvalidConfig(_))
         ));
         assert!(matches!(
-            engine.get_session("RejectedSession".into()).await,
+            engine.get_session("RejectedSession".into()),
             Err(FlameError::NotFound(_))
         ));
         if url != "none" {
@@ -98,13 +86,9 @@ async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
             .unwrap();
             assert!(metadata["volumes"].get("workspace").is_some());
             assert!(metadata["volumes"].get("WorkSpace").is_none());
-            let restarted = connect(url).await.unwrap();
+            let restarted = connect(url).unwrap();
             assert_eq!(
-                restarted
-                    .get_session("SessionCase".into())
-                    .await
-                    .unwrap()
-                    .volumes,
+                restarted.get_session("SessionCase".into()).unwrap().volumes,
                 mounts("workspace")
             );
         }
@@ -116,13 +100,12 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
     let directory = tempfile::tempdir().unwrap();
     let filesystem = format!("fs://{}", directory.path().display());
     for url in ["none", filesystem.as_str()] {
-        let engine = connect(url).await.unwrap();
+        let engine = connect(url).unwrap();
         engine
             .create_node(&Node {
                 name: "NodeCase".into(),
                 ..Default::default()
             })
-            .await
             .unwrap();
         let requested = Executor {
             id: "ExecutorCase".into(),
@@ -130,22 +113,22 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
             volumes: mounts("WorkSpace"),
             ..Default::default()
         };
-        let created = engine.create_executor(&requested).await.unwrap();
+        let created = engine.create_executor(&requested).unwrap();
         assert_eq!(created.id, requested.id);
         assert_eq!(created.node, requested.node);
         assert_eq!(created.volumes, mounts("workspace"));
         let mut changing = created.clone();
         changing.volumes = mounts("WORKSPACE");
-        let updated = engine.update_executor(&changing).await.unwrap();
+        let updated = engine.update_executor(&changing).unwrap();
         assert_eq!(updated.volumes, created.volumes);
         changing.volumes = duplicate_mounts();
         assert!(matches!(
-            engine.update_executor(&changing).await,
+            engine.update_executor(&changing),
             Err(FlameError::InvalidConfig(_))
         ));
         changing.id = "RejectedExecutor".into();
         assert!(matches!(
-            engine.create_executor(&changing).await,
+            engine.create_executor(&changing),
             Err(FlameError::InvalidConfig(_))
         ));
         if url != "none" {
@@ -160,11 +143,10 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
             .unwrap();
             assert!(metadata["volumes"].get("workspace").is_some());
             assert!(metadata["volumes"].get("WORKSPACE").is_none());
-            let restarted = connect(url).await.unwrap();
+            let restarted = connect(url).unwrap();
             assert_eq!(
                 restarted
                     .get_executor(&requested.id)
-                    .await
                     .unwrap()
                     .unwrap()
                     .volumes,
@@ -172,7 +154,6 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
             );
             assert!(restarted
                 .get_executor(&"RejectedExecutor".into())
-                .await
                 .unwrap()
                 .is_none());
         }
@@ -183,17 +164,13 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
 async fn recovery_normalizes_map_keys_and_rejects_duplicate_aliases() {
     let directory = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", directory.path().display());
-    let engine = connect(&url).await.unwrap();
-    engine
-        .create_session(session(mounts("workspace")))
-        .await
-        .unwrap();
+    let engine = connect(&url).unwrap();
+    engine.create_session(session(mounts("workspace"))).unwrap();
     engine
         .create_node(&Node {
             name: "NodeCase".into(),
             ..Default::default()
         })
-        .await
         .unwrap();
     let executor = Executor {
         id: "ExecutorCase".into(),
@@ -201,7 +178,7 @@ async fn recovery_normalizes_map_keys_and_rejects_duplicate_aliases() {
         volumes: mounts("workspace"),
         ..Default::default()
     };
-    engine.create_executor(&executor).await.unwrap();
+    engine.create_executor(&executor).unwrap();
     let paths = [
         directory.path().join("sessions/SessionCase/metadata"),
         directory
@@ -219,19 +196,14 @@ async fn recovery_normalizes_map_keys_and_rejects_duplicate_aliases() {
         metadata["volumes"]["WorkSpace"] = mount;
         std::fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
     }
-    let restored = connect(&url).await.unwrap();
+    let restored = connect(&url).unwrap();
     assert_eq!(
-        restored
-            .get_session("SessionCase".into())
-            .await
-            .unwrap()
-            .volumes,
+        restored.get_session("SessionCase".into()).unwrap().volumes,
         mounts("workspace")
     );
     assert_eq!(
         restored
             .get_executor(&executor.id)
-            .await
             .unwrap()
             .unwrap()
             .volumes,
@@ -243,7 +215,7 @@ async fn recovery_normalizes_map_keys_and_rejects_duplicate_aliases() {
         metadata["volumes"]["workspace"] = metadata["volumes"]["WorkSpace"].clone();
         std::fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
     }
-    let rejected = connect(&url).await.unwrap();
-    assert!(rejected.get_session("SessionCase".into()).await.is_err());
-    assert!(rejected.get_executor(&executor.id).await.unwrap().is_none());
+    let rejected = connect(&url).unwrap();
+    assert!(rejected.get_session("SessionCase".into()).is_err());
+    assert!(rejected.get_executor(&executor.id).unwrap().is_none());
 }

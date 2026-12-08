@@ -30,7 +30,6 @@ async fn engine() -> (FilesystemEngine, tempfile::TempDir) {
     };
     engine
         .register_application("app".into(), ApplicationAttributes::default())
-        .await
         .unwrap();
     engine
         .create_session(SessionAttributes {
@@ -38,7 +37,6 @@ async fn engine() -> (FilesystemEngine, tempfile::TempDir) {
             application: "app".into(),
             ..Default::default()
         })
-        .await
         .unwrap();
     (engine, directory)
 }
@@ -49,12 +47,9 @@ async fn seed(
     created: i64,
     completed: i64,
 ) -> TaskGID {
-    let task = engine
-        .create_task("times".into(), None, None)
-        .await
-        .unwrap();
+    let task = engine.create_task("times".into(), None, None).unwrap();
     let shared = engine.session_entry("times").unwrap();
-    let entry = read_async!(shared);
+    let entry = shared.read();
     entry.with_task(task.id, || {
         let mut header = engine.read_task_record(&entry, task.id).unwrap();
         header.state = state as u8;
@@ -77,25 +72,18 @@ async fn completed_task_retains_exact_milliseconds_through_get_list_rpc_and_reop
     let (engine, directory) = engine().await;
     let gid = seed(&engine, TaskState::Succeed, CREATED, COMPLETED).await;
     assert_wire(
-        &engine.get_task(gid.clone()).await.unwrap(),
+        &engine.get_task(gid.clone()).unwrap(),
         CREATED,
         Some(COMPLETED),
     );
     let tasks = engine
         .find_task_metadata(&TaskFilter::terminal("times"))
-        .await
         .unwrap();
     assert_eq!(tasks.len(), 1);
     assert_wire(&tasks[0], CREATED, Some(COMPLETED));
     let reopened =
-        FilesystemEngine::new_ptr(&format!("filesystem://{}", directory.path().display()))
-            .await
-            .unwrap();
-    assert_wire(
-        &reopened.get_task(gid).await.unwrap(),
-        CREATED,
-        Some(COMPLETED),
-    );
+        FilesystemEngine::new_ptr(&format!("filesystem://{}", directory.path().display())).unwrap();
+    assert_wire(&reopened.get_task(gid).unwrap(), CREATED, Some(COMPLETED));
     assert_eq!(task_record_size(), 81);
     assert_eq!(
         fs::metadata(engine.session_path("times").join("tasks.bin"))
@@ -109,14 +97,13 @@ async fn completed_task_retains_exact_milliseconds_through_get_list_rpc_and_reop
 async fn retry_clears_completion_and_preserves_millisecond_creation() {
     let (engine, directory) = engine().await;
     let gid = seed(&engine, TaskState::Succeed, CREATED, COMPLETED).await;
-    let completed = engine.get_task(gid.clone()).await.unwrap();
+    let completed = engine.get_task(gid.clone()).unwrap();
     assert_wire(&completed, CREATED, Some(COMPLETED));
-    let task = engine.retry_task(gid.clone()).await.unwrap();
+    let task = engine.retry_task(gid.clone()).unwrap();
     assert_eq!(task.state, TaskState::Pending);
     assert_wire(&task, CREATED, None);
     let task = engine
         .update_task_state(task, TaskState::Running, None)
-        .await
         .unwrap();
     assert_wire(&task, CREATED, None);
     let task = engine
@@ -128,27 +115,20 @@ async fn retry_clears_completion_and_preserves_millisecond_creation() {
                 message: None,
             },
         )
-        .await
         .unwrap();
     assert_eq!(task.creation_time.timestamp_millis(), CREATED);
     assert!(task.completion_time.is_some());
     let completed = task.completion_time.unwrap().timestamp_millis();
     {
         let shared = engine.session_entry("times").unwrap();
-        let entry = read_async!(shared);
+        let entry = shared.read();
         let header = engine.read_task_metadata(&entry, gid.task_id).unwrap();
         assert_eq!(header.creation_time, CREATED);
         assert_eq!(header.completion_time, completed);
     }
     let reopened =
-        FilesystemEngine::new_ptr(&format!("filesystem://{}", directory.path().display()))
-            .await
-            .unwrap();
-    assert_wire(
-        &reopened.get_task(gid).await.unwrap(),
-        CREATED,
-        Some(completed),
-    );
+        FilesystemEngine::new_ptr(&format!("filesystem://{}", directory.path().display())).unwrap();
+    assert_wire(&reopened.get_task(gid).unwrap(), CREATED, Some(completed));
 }
 
 #[tokio::test]
@@ -157,16 +137,12 @@ async fn new_task_and_completion_writers_store_milliseconds_instead_of_seconds()
     // Bracketing the production writer catches second-based storage without relying on a
     // particular scheduler delay or requiring a sleep across a clock boundary.
     let before = Utc::now().timestamp_millis();
-    let pending = engine
-        .create_task("times".into(), None, None)
-        .await
-        .unwrap();
+    let pending = engine.create_task("times".into(), None, None).unwrap();
     let after = Utc::now().timestamp_millis();
     assert!((before..=after).contains(&pending.creation_time.timestamp_millis()));
     assert!(pending.completion_time.is_none());
     let running = engine
         .update_task_state(pending, TaskState::Running, None)
-        .await
         .unwrap();
     assert!(running.completion_time.is_none());
     let before = Utc::now().timestamp_millis();
@@ -179,12 +155,11 @@ async fn new_task_and_completion_writers_store_milliseconds_instead_of_seconds()
                 message: None,
             },
         )
-        .await
         .unwrap();
     let after = Utc::now().timestamp_millis();
     assert!((before..=after).contains(&finished.completion_time.unwrap().timestamp_millis()));
     let shared = engine.session_entry("times").unwrap();
-    let entry = read_async!(shared);
+    let entry = shared.read();
     let header = engine.read_task_metadata(&entry, finished.id).unwrap();
     assert_eq!(
         header.creation_time,
@@ -204,17 +179,11 @@ async fn task_filters_counts_and_session_closure_preserve_timestamps() {
     let pending = seed(&engine, TaskState::Pending, CREATED, 0).await;
     let running = seed(&engine, TaskState::Running, CREATED, 0).await;
     for gid in [pending, running.clone()] {
-        assert!(engine
-            .get_task(gid)
-            .await
-            .unwrap()
-            .completion_time
-            .is_none());
+        assert!(engine.get_task(gid).unwrap().completion_time.is_none());
     }
     assert_eq!(
         engine
             .find_task_metadata(&TaskFilter::terminal("times"))
-            .await
             .unwrap()
             .len(),
         2
@@ -225,26 +194,23 @@ async fn task_filters_counts_and_session_closure_preserve_timestamps() {
                 "times",
                 vec![TaskState::Running]
             ))
-            .await
             .unwrap()
             .len(),
         1
     );
     assert!(
-        engine.close_session("times".into()).await.is_err(),
+        engine.close_session("times".into()).is_err(),
         "running tasks must still prevent session closure"
     );
-    let task = engine.get_task(running).await.unwrap();
+    let task = engine.get_task(running).unwrap();
     engine
         .update_task_state(task, TaskState::Pending, None)
-        .await
         .unwrap();
-    let closed = engine.close_session("times".into()).await.unwrap();
+    let closed = engine.close_session("times".into()).unwrap();
     assert_eq!(closed.task_counts.succeed, 2);
     assert_eq!(closed.task_counts.cancelled, 2);
     let tasks = engine
         .find_task_metadata(&TaskFilter::terminal("times"))
-        .await
         .unwrap();
     assert_eq!(tasks.len(), 4);
     assert!(tasks.iter().all(|task| task.completion_time.is_some()));
@@ -260,7 +226,7 @@ async fn task_filters_counts_and_session_closure_preserve_timestamps() {
 async fn state_completion_writer_uses_milliseconds_and_nonterminal_updates_clear_completion() {
     let (engine, _directory) = engine().await;
     let gid = seed(&engine, TaskState::Succeed, CREATED, COMPLETED).await;
-    let task = engine.get_task(gid.clone()).await.unwrap();
+    let task = engine.get_task(gid.clone()).unwrap();
     let pending = engine
         .update_task_result(
             task,
@@ -270,23 +236,20 @@ async fn state_completion_writer_uses_milliseconds_and_nonterminal_updates_clear
                 message: None,
             },
         )
-        .await
         .unwrap();
     assert_wire(&pending, CREATED, None);
     let before = Utc::now().timestamp_millis();
     let failed = engine
         .update_task_state(pending, TaskState::Failed, None)
-        .await
         .unwrap();
     let after = Utc::now().timestamp_millis();
     assert!((before..=after).contains(&failed.completion_time.unwrap().timestamp_millis()));
     let running = engine
         .update_task_state(failed, TaskState::Running, None)
-        .await
         .unwrap();
     assert_wire(&running, CREATED, None);
     let shared = engine.session_entry("times").unwrap();
-    let entry = read_async!(shared);
+    let entry = shared.read();
     let header = engine.read_task_metadata(&entry, gid.task_id).unwrap();
     assert_eq!(header.creation_time, CREATED);
     assert_eq!(header.completion_time, 0);

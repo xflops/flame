@@ -214,9 +214,10 @@ Verification covers:
    and services while Closed sessions are retired, including those with executor
    associations. Verify failure retries and identity-safe retirement after
    same-ID recreation.
-5. Admission-serialized removal and recreation, cancellation of a pending backend
-   future retaining the cached session for retry, existing-session task progress
-   while the backend is pending, and admission release before history cleanup.
+5. Admission-serialized removal and recreation, completion of a synchronous
+   backend removal even if its caller is aborted while it runs, existing-session
+   task progress while the backend is pending, and admission release before
+   history cleanup.
 6. Filesystem detachment without payload copies, rename failures, `none` removal,
    same-ID reuse and removal of every child directory while preserving `.history`.
 7. Restart between detachment and removal, cleanup of earlier detached sessions,

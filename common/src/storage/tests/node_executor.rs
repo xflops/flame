@@ -210,7 +210,7 @@ async fn failed_node_deletion_preserves_cached_node_and_allows_retry() {
 fn test_node_crud() -> Result<(), FlameError> {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", dir.path().display());
-    let storage = tokio_test::block_on(connect(&url))?;
+    let storage = connect(&url)?;
 
     // Create a node
     let node = Node {
@@ -235,13 +235,13 @@ fn test_node_crud() -> Result<(), FlameError> {
         creation_time: Default::default(),
     };
 
-    let created = tokio_test::block_on(storage.create_node(&node))?;
+    let created = storage.create_node(&node)?;
     assert_eq!(created.name, "test-node-1");
     assert_eq!(created.state, NodeState::Ready);
     assert_eq!(created.capacity.cpu, 8);
 
     // Get the node
-    let retrieved = tokio_test::block_on(storage.get_node("test-node-1"))?;
+    let retrieved = storage.get_node("test-node-1")?;
     assert!(retrieved.is_some());
     let retrieved = retrieved.unwrap();
     assert_eq!(retrieved.name, "test-node-1");
@@ -270,19 +270,19 @@ fn test_node_crud() -> Result<(), FlameError> {
         creation_time: Default::default(),
     };
 
-    let updated = tokio_test::block_on(storage.update_node(&updated_node))?;
+    let updated = storage.update_node(&updated_node)?;
     assert_eq!(updated.state, NodeState::NotReady);
     assert_eq!(updated.allocatable.cpu, 4);
 
     // Find all nodes
-    let nodes = tokio_test::block_on(storage.find_nodes())?;
+    let nodes = storage.find_nodes()?;
     assert_eq!(nodes.len(), 1);
 
     // Delete the node
-    tokio_test::block_on(storage.delete_node("test-node-1"))?;
+    storage.delete_node("test-node-1")?;
 
     // Verify deletion
-    let deleted = tokio_test::block_on(storage.get_node("test-node-1"))?;
+    let deleted = storage.get_node("test-node-1")?;
     assert!(deleted.is_none());
 
     Ok(())
@@ -293,7 +293,7 @@ fn test_node_crud() -> Result<(), FlameError> {
 fn test_executor_crud() -> Result<(), FlameError> {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", dir.path().display());
-    let storage = tokio_test::block_on(connect(&url))?;
+    let storage = connect(&url)?;
 
     // First create a node (required for executor ownership)
     let node = Node {
@@ -317,7 +317,7 @@ fn test_executor_crud() -> Result<(), FlameError> {
         shims: Vec::new(),
         creation_time: Default::default(),
     };
-    tokio_test::block_on(storage.create_node(&node))?;
+    storage.create_node(&node)?;
 
     // Create an executor
     let executor = Executor {
@@ -340,39 +340,37 @@ fn test_executor_crud() -> Result<(), FlameError> {
         state: ExecutorState::Void,
     };
 
-    let created = tokio_test::block_on(storage.create_executor(&executor))?;
+    let created = storage.create_executor(&executor)?;
     assert_eq!(created.id, "exec-1");
     assert_eq!(created.state, ExecutorState::Void);
     assert_eq!(created.application, "test-app");
 
     // Get the executor
-    let retrieved = tokio_test::block_on(storage.get_executor(&"exec-1".to_string()))?;
+    let retrieved = storage.get_executor(&"exec-1".to_string())?;
     assert!(retrieved.is_some());
     let retrieved = retrieved.unwrap();
     assert_eq!(retrieved.node, "test-node-exec");
     assert_eq!(retrieved.application, "test-app");
 
     // Update executor state
-    let updated = tokio_test::block_on(
-        storage.update_executor_state(&"exec-1".to_string(), ExecutorState::Idle),
-    )?;
+    let updated = storage.update_executor_state(&"exec-1".to_string(), ExecutorState::Idle)?;
     assert_eq!(updated.state, ExecutorState::Idle);
     assert_eq!(updated.application, "test-app");
 
     // Find executors by node
-    let executors = tokio_test::block_on(storage.find_executors(Some("test-node-exec")))?;
+    let executors = storage.find_executors(Some("test-node-exec"))?;
     assert_eq!(executors.len(), 1);
     assert_eq!(executors[0].application, "test-app");
 
     // Find all executors
-    let all_executors = tokio_test::block_on(storage.find_executors(None))?;
+    let all_executors = storage.find_executors(None)?;
     assert_eq!(all_executors.len(), 1);
 
     // Delete the executor
-    tokio_test::block_on(storage.delete_executor(&"exec-1".to_string()))?;
+    storage.delete_executor(&"exec-1".to_string())?;
 
     // Verify deletion
-    let deleted = tokio_test::block_on(storage.get_executor(&"exec-1".to_string()))?;
+    let deleted = storage.get_executor(&"exec-1".to_string())?;
     assert!(deleted.is_none());
 
     Ok(())
@@ -383,7 +381,7 @@ fn test_executor_crud() -> Result<(), FlameError> {
 fn test_node_delete_cascades_to_executors() -> Result<(), FlameError> {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", dir.path().display());
-    let storage = tokio_test::block_on(connect(&url))?;
+    let storage = connect(&url)?;
 
     // Create a node
     let node = Node {
@@ -407,7 +405,7 @@ fn test_node_delete_cascades_to_executors() -> Result<(), FlameError> {
         shims: Vec::new(),
         creation_time: Default::default(),
     };
-    tokio_test::block_on(storage.create_node(&node))?;
+    storage.create_node(&node)?;
 
     // Create executors on the node
     for i in 1..=3 {
@@ -430,18 +428,18 @@ fn test_node_delete_cascades_to_executors() -> Result<(), FlameError> {
             latest_updated_timestamp: Utc::now(),
             state: ExecutorState::Idle,
         };
-        tokio_test::block_on(storage.create_executor(&executor))?;
+        storage.create_executor(&executor)?;
     }
 
     // Verify executors exist
-    let executors = tokio_test::block_on(storage.find_executors(Some("cascade-node")))?;
+    let executors = storage.find_executors(Some("cascade-node"))?;
     assert_eq!(executors.len(), 3);
 
     // Delete the node (should cascade to executors)
-    tokio_test::block_on(storage.delete_node("cascade-node"))?;
+    storage.delete_node("cascade-node")?;
 
     // Verify executors are deleted
-    let executors = tokio_test::block_on(storage.find_executors(None))?;
+    let executors = storage.find_executors(None)?;
     assert_eq!(executors.len(), 0);
 
     Ok(())
@@ -452,7 +450,7 @@ fn test_node_delete_cascades_to_executors() -> Result<(), FlameError> {
 fn test_executor_state_transitions() -> Result<(), FlameError> {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("fs://{}", dir.path().display());
-    let storage = tokio_test::block_on(connect(&url))?;
+    let storage = connect(&url)?;
 
     // Create a node
     let node = Node {
@@ -472,7 +470,7 @@ fn test_executor_state_transitions() -> Result<(), FlameError> {
         shims: Vec::new(),
         creation_time: Default::default(),
     };
-    tokio_test::block_on(storage.create_node(&node))?;
+    storage.create_node(&node)?;
 
     // Create an executor
     let executor = Executor {
@@ -494,7 +492,7 @@ fn test_executor_state_transitions() -> Result<(), FlameError> {
         latest_updated_timestamp: Utc::now(),
         state: ExecutorState::Void,
     };
-    tokio_test::block_on(storage.create_executor(&executor))?;
+    storage.create_executor(&executor)?;
 
     // Test state transitions
     let states = vec![
@@ -507,8 +505,7 @@ fn test_executor_state_transitions() -> Result<(), FlameError> {
     ];
 
     for state in states {
-        let updated =
-            tokio_test::block_on(storage.update_executor_state(&"state-exec".to_string(), state))?;
+        let updated = storage.update_executor_state(&"state-exec".to_string(), state)?;
         assert_eq!(updated.state, state);
     }
 

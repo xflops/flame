@@ -30,7 +30,7 @@ async fn storage(url: &str, max: Option<usize>) -> Storage {
     };
     let mut storage = (*new_ptr(&context).await.unwrap()).clone();
     storage.context.cluster.storage = url.into();
-    storage.engine = engine::connect(url).await.unwrap();
+    storage.engine = engine::connect(url).unwrap();
     storage
 }
 fn attributes(id: &str) -> SessionAttributes {

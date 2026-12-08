@@ -98,7 +98,7 @@ pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameEr
 
     Ok(Arc::new(Storage {
         context: config.clone(),
-        engine: engine::connect(&config.cluster.storage).await?,
+        engine: engine::connect(&config.cluster.storage)?,
         sessions: stdng::async_ptr(HashMap::new()),
         executors: stdng::new_ptr(HashMap::new()),
         nodes: stdng::new_ptr(HashMap::new()),
@@ -126,7 +126,7 @@ impl Storage {
         &self,
         filter: Option<&crate::apis::VolumeFilter>,
     ) -> Result<Page<crate::apis::Volume>, FlameError> {
-        self.engine.find_volume_metadata(filter).await
+        self.engine.find_volume_metadata(filter)
     }
 
     pub fn context(&self) -> &FlameClusterContext {
@@ -183,15 +183,15 @@ impl Storage {
     }
 
     pub async fn load_data(&self) -> Result<(), FlameError> {
-        for volume in self.engine.find_volume_metadata(None).await? {
+        for volume in self.engine.find_volume_metadata(None)? {
             {
                 let mut volumes = self.volumes.lock().await;
                 Self::cache_volume(&mut volumes, volume.clone())?;
             }
             self.setup_volume_events(&volume).await;
         }
-        for metadata in self.engine.find_session_metadata().await? {
-            let mut session = self.engine.get_session(metadata.id.clone()).await?;
+        for metadata in self.engine.find_session_metadata()? {
+            let mut session = self.engine.get_session(metadata.id.clone())?;
             if session.is_closed() {
                 event_result(
                     self.event_manager.remove_events(EventScope::from(&session)),
@@ -208,17 +208,16 @@ impl Storage {
             session.task_counts = Default::default();
             for header in self
                 .engine
-                .find_task_metadata(&TaskFilter::by_session(session.id.clone()))
-                .await?
+                .find_task_metadata(&TaskFilter::by_session(session.id.clone()))?
             {
                 if session.is_closed() || header.state.is_terminal() {
                     session.task_counts.increment(header.state);
                     continue;
                 }
                 let task = if session.is_open() && header.state == TaskState::Running {
-                    self.engine.retry_task(header.gid()).await?
+                    self.engine.retry_task(header.gid())?
                 } else {
-                    self.engine.get_task(header.gid()).await?
+                    self.engine.get_task(header.gid())?
                 };
                 session.task_counts.increment(task.state);
                 session.cache_task(&task);
@@ -229,19 +228,19 @@ impl Storage {
             }
         }
 
-        let app_list = self.engine.find_applications(None).await?;
+        let app_list = self.engine.find_applications(None)?;
         for app in app_list {
             let mut app_map = lock_ptr!(self.applications)?;
             app_map.insert(app.name.clone(), ApplicationPtr::new(app.into()));
         }
 
-        let node_list = self.engine.find_nodes().await?;
+        let node_list = self.engine.find_nodes()?;
         for node in node_list {
             let mut node_map = lock_ptr!(self.nodes)?;
             node_map.insert(node.name.clone(), stdng::new_ptr(node));
         }
 
-        let executor_list = self.engine.find_executors(None).await?;
+        let executor_list = self.engine.find_executors(None)?;
         for executor in executor_list {
             // Reset executors stuck in Binding state back to Idle.
             // Binding is a transitional state during the binding handshake.
@@ -256,7 +255,7 @@ impl Storage {
                     let mut recovered = executor.clone();
                     recovered.set_state(ExecutorState::Idle);
                     recovered.ssn_id = None;
-                    self.engine.update_executor(&recovered).await?;
+                    self.engine.update_executor(&recovered)?;
                     recovered
                 } else {
                     executor
@@ -307,10 +306,10 @@ impl Storage {
         let mut registered = node.clone();
         let mut registered = if let Some(existing) = existing {
             registered.creation_time = lock_ptr!(existing)?.creation_time;
-            self.engine.update_node(&registered).await?
+            self.engine.update_node(&registered)?
         } else {
             registered.creation_time = Utc::now();
-            self.engine.create_node(&registered).await?
+            self.engine.create_node(&registered)?
         };
         {
             let mut nodes = lock_ptr!(self.nodes)?;
@@ -366,7 +365,7 @@ impl Storage {
 
         // Persist to storage first
         if let Some(node) = node_clone {
-            self.engine.update_node(&node).await?;
+            self.engine.update_node(&node)?;
 
             // Only update in-memory state after successful persistence
             let node_map = lock_ptr!(self.nodes)?;
@@ -413,10 +412,10 @@ impl Storage {
         let mut registered = node.clone();
         let mut registered = if let Some(existing) = existing {
             registered.creation_time = lock_ptr!(existing)?.creation_time;
-            self.engine.update_node(&registered).await?
+            self.engine.update_node(&registered)?
         } else {
             registered.creation_time = Utc::now();
-            self.engine.create_node(&registered).await?
+            self.engine.create_node(&registered)?
         };
         {
             let mut nodes = lock_ptr!(self.nodes)?;
@@ -475,7 +474,7 @@ impl Storage {
                 .is_empty(),
             FlameError::InvalidState(format!("Cannot delete node <{node_name}> with executors"))
         )?;
-        self.engine.delete_node(node_name).await?;
+        self.engine.delete_node(node_name)?;
         {
             let mut nodes = lock_ptr!(self.nodes)?;
             nodes.remove(node_name);
@@ -509,7 +508,7 @@ impl Storage {
                         ssn.active_task(task_id)
                     });
                 if let Ok(Some(_)) = active {
-                    match self.engine.retry_task(gid.clone()).await {
+                    match self.engine.retry_task(gid.clone()) {
                         Ok(task) => {
                             // Update the in-memory session with the retried task
                             if let Ok(ssn_ptr) = self.get_session_ptr(ssn_id.clone()).await {
@@ -562,7 +561,7 @@ impl Storage {
             FlameError::AlreadyExist(format!("session <{}>", attr.id))
         )?;
         self.ensure_open_capacity(directory.values())?;
-        let session = self.engine.create_session(attr).await?;
+        let session = self.engine.create_session(attr)?;
         event_result(
             self.event_manager.setup_events(EventScope::from(&session)),
             "create",
@@ -585,16 +584,15 @@ impl Storage {
                 return Ok(session.clone());
             }
         }
-        let persisted = match self.engine.close_session(id.clone()).await {
+        let persisted = match self.engine.close_session(id.clone()) {
             Ok(session) => session,
             Err(error) => {
-                let mut committed = self.engine.get_session(id.clone()).await?;
+                let mut committed = self.engine.get_session(id.clone())?;
                 if committed.is_closed() {
                     committed.task_counts = Default::default();
                     for task in self
                         .engine
-                        .find_task_metadata(&TaskFilter::by_session(&id))
-                        .await?
+                        .find_task_metadata(&TaskFilter::by_session(&id))?
                     {
                         committed.task_counts.increment(task.state);
                     }
@@ -672,14 +670,14 @@ impl Storage {
             }
             previous
         };
-        match self.engine.update_session_state(id.clone(), state).await {
+        match self.engine.update_session_state(id.clone(), state) {
             Ok(committed) => {
                 let mut session = lock_ptr!(ssn_ptr)?;
                 session.status.state = committed.status.state;
                 session.version = committed.version;
             }
             Err(error) => {
-                let committed = self.engine.get_session(id).await;
+                let committed = self.engine.get_session(id);
                 let mut session = lock_ptr!(ssn_ptr)?;
                 match committed {
                     Ok(committed) => {
@@ -750,7 +748,7 @@ impl Storage {
             return self.setup_session(&session, spec.as_ref());
         }
         self.ensure_open_capacity(directory.values())?;
-        let session = self.engine.open_session(id, spec.clone()).await?;
+        let session = self.engine.open_session(id, spec.clone())?;
         let shared = directory
             .entry(session.id.clone())
             .or_insert_with(|| stdng::new_ptr(session))
@@ -817,7 +815,7 @@ impl Storage {
         let previous = self.session_for_removal(shared)?;
         self.event_manager
             .remove_events(EventScope::from(&previous))?;
-        let removed = match self.engine.delete_session(previous.id.clone()).await {
+        let removed = match self.engine.delete_session(previous.id.clone()) {
             Ok(session) => session,
             Err(FlameError::NotFound(_)) => previous,
             Err(error) => return Err(error),
@@ -847,7 +845,7 @@ impl Storage {
         let previous = self.session_for_removal(shared)?;
         self.event_manager
             .remove_events(EventScope::from(&previous))?;
-        match self.engine.stale_session(previous.id.clone()).await {
+        match self.engine.stale_session(previous.id.clone()) {
             Ok(()) | Err(FlameError::NotFound(_)) => {}
             Err(error) => return Err(error),
         }
@@ -991,8 +989,7 @@ impl Storage {
         }
         let task = self
             .engine
-            .create_task(ssn_id.clone(), task_input, options)
-            .await?;
+            .create_task(ssn_id.clone(), task_input, options)?;
 
         {
             let mut ssn = lock_ptr!(ssn)?;
@@ -1040,7 +1037,7 @@ impl Storage {
         };
         let mut task = match self.get_task_ptr(gid.clone()).await {
             Ok(ptr) => lock_ptr!(ptr)?.clone(),
-            Err(FlameError::NotFound(_)) => self.engine.get_task(gid).await?,
+            Err(FlameError::NotFound(_)) => self.engine.get_task(gid)?,
             Err(error) => return Err(error),
         };
         task.events.clear();
@@ -1049,11 +1046,11 @@ impl Storage {
 
     /// List authoritative task headers, ordered independently of task state.
     pub async fn list_tasks(&self, filter: &TaskFilter) -> Result<Page<Task>, FlameError> {
-        self.engine.find_task_metadata(filter).await
+        self.engine.find_task_metadata(filter)
     }
 
     pub async fn get_application(&self, id: ApplicationID) -> Result<Application, FlameError> {
-        self.engine.get_application(id).await
+        self.engine.get_application(id)
     }
 
     pub async fn register_application(
@@ -1061,7 +1058,7 @@ impl Storage {
         name: String,
         attr: ApplicationAttributes,
     ) -> Result<(), FlameError> {
-        let app = self.engine.register_application(name, attr).await?;
+        let app = self.engine.register_application(name, attr)?;
 
         let mut app_map = lock_ptr!(self.applications)?;
         app_map.insert(app.name.clone(), stdng::new_ptr(app.clone()));
@@ -1074,10 +1071,7 @@ impl Storage {
         name: ApplicationID,
         state: ApplicationState,
     ) -> Result<Application, FlameError> {
-        let app = self
-            .engine
-            .update_application_state(name.clone(), state)
-            .await?;
+        let app = self.engine.update_application_state(name.clone(), state)?;
 
         let mut app_map = lock_ptr!(self.applications)?;
         app_map.insert(name, stdng::new_ptr(app.clone()));
@@ -1085,7 +1079,7 @@ impl Storage {
     }
 
     pub async fn delete_application(&self, name: ApplicationID) -> Result<(), FlameError> {
-        self.engine.delete_application(name.clone()).await?;
+        self.engine.delete_application(name.clone())?;
 
         let mut app_map = lock_ptr!(self.applications)?;
         app_map.remove(&name);
@@ -1098,7 +1092,7 @@ impl Storage {
         name: String,
         attr: ApplicationAttributes,
     ) -> Result<(), FlameError> {
-        let app = self.engine.update_application(name.clone(), attr).await?;
+        let app = self.engine.update_application(name.clone(), attr)?;
 
         let mut app_map = lock_ptr!(self.applications)?;
         app_map.insert(name.clone(), stdng::new_ptr(app.clone()));
@@ -1160,8 +1154,7 @@ impl Storage {
         let id = lock_ptr!(shared)?.id.clone();
         let tasks = self
             .engine
-            .find_task_metadata(&TaskFilter::by_session(id))
-            .await?;
+            .find_task_metadata(&TaskFilter::by_session(id))?;
         let mut session = lock_ptr!(shared)?;
         if session.is_closed() {
             return Ok(());
@@ -1200,11 +1193,7 @@ impl Storage {
             return Ok(());
         };
 
-        let updated_task = match self
-            .engine
-            .update_task_state(current, task_state, message)
-            .await
-        {
+        let updated_task = match self.engine.update_task_state(current, task_state, message) {
             Ok(task) => task,
             Err(error) => {
                 self.reconcile_session_tasks(&ssn).await?;
@@ -1254,7 +1243,7 @@ impl Storage {
             return Ok(());
         };
 
-        let updated_task = match self.engine.update_task_result(current, task_result).await {
+        let updated_task = match self.engine.update_task_result(current, task_result) {
             Ok(task) => task,
             Err(error) => {
                 self.reconcile_session_tasks(&ssn).await?;
@@ -1361,7 +1350,7 @@ impl Storage {
             state: ExecutorState::Void,
         };
 
-        self.engine.create_executor(&e).await?;
+        self.engine.create_executor(&e)?;
 
         let mut exe_map = lock_ptr!(self.executors)?;
         let exe = ExecutorPtr::new(e.clone().into());
@@ -1394,8 +1383,7 @@ impl Storage {
             // committed mount ownership may bypass the deletion check.
             let retained = self
                 .engine
-                .get_executor(&executor.id)
-                .await?
+                .get_executor(&executor.id)?
                 .map(|executor| executor.volumes)
                 .unwrap_or_default();
             // Deletion uses the same sessions guard. Reserve mount use before
@@ -1413,7 +1401,7 @@ impl Storage {
                 }
             }
         }
-        let executor = self.engine.update_executor(executor).await?;
+        let executor = self.engine.update_executor(executor)?;
 
         let exe_map = lock_ptr!(self.executors)?;
         if let Some(exe_ptr) = exe_map.get(&executor.id) {
@@ -1437,8 +1425,7 @@ impl Storage {
             // that have not been published in the in-memory registry.
             Err(FlameError::NotFound(_)) => self
                 .engine
-                .get_executor(&id)
-                .await?
+                .get_executor(&id)?
                 .is_some_and(|executor| !executor.volumes.is_empty()),
             Err(error) => return Err(error),
         };
@@ -1448,7 +1435,7 @@ impl Storage {
                 "executor <{id}> has unresolved volume mount cleanup"
             ))
         )?;
-        self.engine.delete_executor(&id).await?;
+        self.engine.delete_executor(&id)?;
 
         let mut exe_map = lock_ptr!(self.executors)?;
         exe_map.remove(&id);

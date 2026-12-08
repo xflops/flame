@@ -32,7 +32,7 @@ async fn test_storage(url: &str, events: EventManagerPtr) -> Storage {
         ..Default::default()
     };
     let mut storage = (*new_ptr(&context).await.unwrap()).clone();
-    storage.engine = engine::connect(url).await.unwrap();
+    storage.engine = engine::connect(url).unwrap();
     storage.context.cluster.storage = url.to_string();
     storage.event_manager = events;
     storage
@@ -136,7 +136,6 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
                     ..Default::default()
                 }),
             )
-            .await
             .unwrap();
         storage.open_session(id.clone(), None).await.unwrap();
         let retained = storage.get_session_ptr(id.clone()).await.unwrap();
@@ -426,11 +425,7 @@ async fn recovery_cleans_closed_events_and_keeps_open_events() {
         }
         // Model an older server or a crash after persisting Closed but before
         // releasing its event files.
-        storage
-            .engine
-            .close_session("closed".to_string())
-            .await
-            .unwrap();
+        storage.engine.close_session("closed".to_string()).unwrap();
         let recovered = Storage {
             sessions: stdng::async_ptr(HashMap::new()),
             event_manager: Arc::new(FsEventManager::new(dir.path().to_str().unwrap()).unwrap()),
@@ -476,7 +471,6 @@ async fn recovery_preserves_running_task_history_in_closed_sessions() {
     storage
         .engine
         .update_task_state(task.clone(), TaskState::Running, None)
-        .await
         .unwrap();
     // Model a legacy late writer by persisting Closed while the task record
     // remains Running, then restart the filesystem engine from those files.
@@ -489,9 +483,9 @@ async fn recovery_preserves_running_task_history_in_closed_sessions() {
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     metadata["state"] = serde_json::json!(SessionState::Closed as i32);
     std::fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
-    let persisted = storage.engine.get_task(task.gid()).await.unwrap();
+    let persisted = storage.engine.get_task(task.gid()).unwrap();
     let recovered = Storage {
-        engine: engine::connect(&url).await.unwrap(),
+        engine: engine::connect(&url).unwrap(),
         sessions: stdng::async_ptr(HashMap::new()),
         ..storage.clone()
     };
@@ -508,7 +502,7 @@ async fn recovery_preserves_running_task_history_in_closed_sessions() {
     let history = recovered.get_task_metadata(id, task.id).await.unwrap();
     assert_eq!(history.state, TaskState::Running);
     assert_eq!(history.version, persisted.version);
-    let on_disk = storage.engine.get_task(task.gid()).await.unwrap();
+    let on_disk = storage.engine.get_task(task.gid()).unwrap();
     assert_eq!(on_disk.state, TaskState::Running);
     assert_eq!(on_disk.version, persisted.version);
 }

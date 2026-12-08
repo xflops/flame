@@ -37,6 +37,7 @@ limitations under the License.
 //! - **No file locks**: Relies on in-memory locks in the Session Manager
 //! - **CRC32 checksums**: Detects corruption on read
 
+use parking_lot::{ArcRwLockWriteGuard, RawRwLock};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -44,10 +45,8 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::SystemTime;
-use stdng::{async_rw_ptr, ensure, read_async, write_async, AsyncRWPtr};
-use tokio::sync::OwnedRwLockWriteGuard;
+use stdng::ensure;
 
-use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 
@@ -77,6 +76,27 @@ use types::{
 };
 use volume::VolumeEntry;
 
+type EntryPtr<T> = Arc<parking_lot::RwLock<T>>;
+
+fn entry_ptr<T>(value: T) -> EntryPtr<T> {
+    Arc::new(parking_lot::RwLock::new(value))
+}
+
+#[cfg(test)]
+thread_local! {
+    static ENTRY_LOOKUP_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(&str)>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn after_entry_lookup(id: &str) {
+    ENTRY_LOOKUP_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(id);
+        }
+    });
+}
+
 fn poisoned<T>(e: PoisonError<T>) -> FlameError {
     FlameError::Storage(format!("Storage lock poisoned: {e}"))
 }
@@ -85,12 +105,12 @@ pub struct FilesystemEngine {
     base_path: PathBuf,
     record_size: usize,
     /// Short lookups only: never held across I/O or an await.
-    sessions: RwLock<HashMap<String, AsyncRWPtr<SessionEntry>>>,
+    sessions: RwLock<HashMap<String, EntryPtr<SessionEntry>>>,
     /// Per-application lock; coordinates session creation with application
     /// deletion and update without blocking unrelated sessions.
-    applications: RwLock<HashMap<String, AsyncRWPtr<ApplicationEntry>>>,
-    nodes: RwLock<HashMap<String, AsyncRWPtr<NodeEntry>>>,
-    executors: RwLock<HashMap<String, AsyncRWPtr<ExecutorEntry>>>,
+    applications: RwLock<HashMap<String, EntryPtr<ApplicationEntry>>>,
+    nodes: RwLock<HashMap<String, EntryPtr<NodeEntry>>>,
+    executors: RwLock<HashMap<String, EntryPtr<ExecutorEntry>>>,
     volumes: RwLock<HashMap<String, Arc<VolumeEntry>>>,
 }
 
@@ -98,7 +118,7 @@ pub struct FilesystemEngine {
 macro_rules! lock_ssn {
     ($self:expr, $ssn_id:expr, $entry:ident) => {
         let __fs_session = $self.session_entry($ssn_id)?;
-        let $entry = read_async!(__fs_session);
+        let $entry = __fs_session.read();
         validate_entry(&$self.sessions, $ssn_id, &__fs_session)?;
     };
 }
@@ -106,33 +126,35 @@ macro_rules! lock_ssn {
 /// Registry guards never span entity waits or filesystem I/O.
 /// Look up an existing entry; the registry guard is released before it returns.
 fn lookup_entry<T>(
-    registry: &RwLock<HashMap<String, AsyncRWPtr<T>>>,
+    registry: &RwLock<HashMap<String, EntryPtr<T>>>,
     id: &str,
     kind: &str,
-) -> Result<AsyncRWPtr<T>, FlameError> {
-    registry
+) -> Result<EntryPtr<T>, FlameError> {
+    let entry = registry
         .read()
         .map_err(poisoned)?
         .get(id)
         .cloned()
-        .ok_or_else(|| FlameError::NotFound(format!("{kind} {id} not found")))
+        .ok_or_else(|| FlameError::NotFound(format!("{kind} {id} not found")))?;
+    #[cfg(test)]
+    after_entry_lookup(id);
+    Ok(entry)
 }
 
 /// Create a new entry, or fail if one exists. It is published already
 /// write-locked, so nobody sees it before its caller persists it; the guard's
 /// `rwlock()` gives the entry back for `remove_entry` if that fails.
 fn new_entry<T>(
-    registry: &RwLock<HashMap<String, AsyncRWPtr<T>>>,
+    registry: &RwLock<HashMap<String, EntryPtr<T>>>,
     id: &str,
     kind: &str,
     value: T,
-) -> Result<OwnedRwLockWriteGuard<T>, FlameError> {
-    let entry = async_rw_ptr(value);
+) -> Result<ArcRwLockWriteGuard<RawRwLock, T>, FlameError> {
+    let entry = entry_ptr(value);
     // A fresh lock is uncontended, so this never waits under the registry guard.
     let guard = entry
-        .clone()
-        .try_write_owned()
-        .map_err(|e| FlameError::Internal(format!("Fresh entry lock was held: {e}")))?;
+        .try_write_arc()
+        .ok_or_else(|| FlameError::Internal("Fresh entry lock was held".into()))?;
     let mut entries = registry.write().map_err(poisoned)?;
     if entries.contains_key(id) {
         return Err(FlameError::AlreadyExist(format!(
@@ -145,9 +167,9 @@ fn new_entry<T>(
 
 /// A waiter must still belong to the registered entry after taking its gate.
 fn validate_entry<T>(
-    registry: &RwLock<HashMap<String, AsyncRWPtr<T>>>,
+    registry: &RwLock<HashMap<String, EntryPtr<T>>>,
     id: &str,
-    shared: &AsyncRWPtr<T>,
+    shared: &EntryPtr<T>,
 ) -> Result<(), FlameError> {
     if registry
         .read()
@@ -162,9 +184,9 @@ fn validate_entry<T>(
 }
 
 fn remove_entry<T>(
-    registry: &RwLock<HashMap<String, AsyncRWPtr<T>>>,
+    registry: &RwLock<HashMap<String, EntryPtr<T>>>,
     id: &str,
-    shared: &AsyncRWPtr<T>,
+    shared: &EntryPtr<T>,
 ) -> Result<(), FlameError> {
     let mut entries = registry.write().map_err(poisoned)?;
     if entries
@@ -182,7 +204,7 @@ impl FilesystemEngine {
     /// Create a new filesystem engine from a URL.
     ///
     /// URL format: `filesystem://<path>` or `file://<path>`
-    pub async fn new_ptr(url: &str) -> Result<EnginePtr, FlameError> {
+    pub fn new_ptr(url: &str) -> Result<EnginePtr, FlameError> {
         let path = Self::parse_url(url)?;
 
         let sessions_path = path.join("sessions");
@@ -232,7 +254,7 @@ impl FilesystemEngine {
                     self.sessions
                         .write()
                         .map_err(poisoned)?
-                        .insert(id, async_rw_ptr(entry));
+                        .insert(id, entry_ptr(entry));
                 }
                 Err(e) => tracing::warn!("Skipping session <{id}>: {e}"),
             }
@@ -243,7 +265,7 @@ impl FilesystemEngine {
                     self.applications
                         .write()
                         .map_err(poisoned)?
-                        .insert(name, async_rw_ptr(ApplicationEntry { metadata }));
+                        .insert(name, entry_ptr(ApplicationEntry { metadata }));
                 }
                 Err(e) => tracing::warn!("Skipping application <{name}>: {e}"),
             }
@@ -254,7 +276,7 @@ impl FilesystemEngine {
                     self.nodes
                         .write()
                         .map_err(poisoned)?
-                        .insert(node.clone(), async_rw_ptr(NodeEntry { metadata }));
+                        .insert(node.clone(), entry_ptr(NodeEntry { metadata }));
                 }
                 Err(e) => {
                     tracing::warn!("Skipping node <{node}>: {e}");
@@ -267,7 +289,7 @@ impl FilesystemEngine {
                         self.executors
                             .write()
                             .map_err(poisoned)?
-                            .insert(id, async_rw_ptr(ExecutorEntry { metadata }));
+                            .insert(id, entry_ptr(ExecutorEntry { metadata }));
                     }
                     Err(e) => tracing::warn!("Skipping executor <{id}> of node <{node}>: {e}"),
                 }
@@ -329,24 +351,28 @@ impl FilesystemEngine {
         }
     }
 
-    fn session_entry(&self, id: &str) -> Result<AsyncRWPtr<SessionEntry>, FlameError> {
-        self.sessions
+    fn session_entry(&self, id: &str) -> Result<EntryPtr<SessionEntry>, FlameError> {
+        let entry = self
+            .sessions
             .read()
             .map_err(|e| FlameError::Storage(format!("Session registry poisoned: {e}")))?
             .get(id)
             .cloned()
-            .ok_or_else(|| FlameError::NotFound(format!("Session lock not found: {id}")))
+            .ok_or_else(|| FlameError::NotFound(format!("Session lock not found: {id}")))?;
+        #[cfg(test)]
+        after_entry_lookup(id);
+        Ok(entry)
     }
 
-    fn application_entry(&self, name: &str) -> Result<AsyncRWPtr<ApplicationEntry>, FlameError> {
+    fn application_entry(&self, name: &str) -> Result<EntryPtr<ApplicationEntry>, FlameError> {
         lookup_entry(&self.applications, name, "Application")
     }
 
-    fn node_entry(&self, name: &str) -> Result<AsyncRWPtr<NodeEntry>, FlameError> {
+    fn node_entry(&self, name: &str) -> Result<EntryPtr<NodeEntry>, FlameError> {
         lookup_entry(&self.nodes, name, "Node")
     }
 
-    fn executor_entry(&self, id: &str) -> Result<AsyncRWPtr<ExecutorEntry>, FlameError> {
+    fn executor_entry(&self, id: &str) -> Result<EntryPtr<ExecutorEntry>, FlameError> {
         lookup_entry(&self.executors, id, "Executor")
     }
 
@@ -869,11 +895,11 @@ impl FilesystemEngine {
     }
 
     /// Reconstruct Closed counters from fixed task headers only.
-    async fn session_metadata(&self, entry: &SessionEntry) -> Result<Session, FlameError> {
+    fn session_metadata(&self, entry: &SessionEntry) -> Result<Session, FlameError> {
         let mut session = Self::session_header(&entry.metadata)?;
         if session.is_closed() {
             let count = {
-                let _commit = entry.commit.lock().await;
+                let _commit = entry.commit.lock();
                 self._count_task(entry, &TaskFilter::by_session(&entry.metadata.id))?
             };
             for task_id in 1..=count {
@@ -1055,18 +1081,17 @@ impl FilesystemEngine {
     }
 }
 
-#[async_trait]
 impl Engine for FilesystemEngine {
-    async fn create_volume(
+    fn create_volume(
         &self,
         record: &crate::apis::Volume,
     ) -> Result<crate::apis::Volume, FlameError> {
-        self._create_volume(record).await
+        self._create_volume(record)
     }
-    async fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
-        self._get_volume(name).await
+    fn get_volume(&self, name: &str) -> Result<Option<crate::apis::Volume>, FlameError> {
+        self._get_volume(name)
     }
-    async fn find_volume_metadata(
+    fn find_volume_metadata(
         &self,
         filter: Option<&VolumeFilter>,
     ) -> Result<Page<Volume>, FlameError> {
@@ -1080,7 +1105,7 @@ impl Engine for FilesystemEngine {
         };
         let mut volumes = Vec::with_capacity(record_names.len());
         for name in record_names {
-            match self._get_volume(&name).await {
+            match self._get_volume(&name) {
                 Ok(Some(volume)) => volumes.push(volume),
                 Ok(None) | Err(FlameError::NotFound(_)) => continue,
                 Err(error) => return Err(error),
@@ -1104,17 +1129,17 @@ impl Engine for FilesystemEngine {
             ),
         })
     }
-    async fn update_volume(
+    fn update_volume(
         &self,
         record: &crate::apis::Volume,
     ) -> Result<crate::apis::Volume, FlameError> {
-        self._update_volume(record).await
+        self._update_volume(record)
     }
-    async fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
-        self._delete_volume(id).await
+    fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
+        self._delete_volume(id)
     }
 
-    async fn register_application(
+    fn register_application(
         &self,
         name: String,
         attr: ApplicationAttributes,
@@ -1158,20 +1183,20 @@ impl Engine for FilesystemEngine {
             remove_entry(
                 &self.applications,
                 &name,
-                OwnedRwLockWriteGuard::rwlock(&entry),
+                ArcRwLockWriteGuard::rwlock(&entry),
             )?;
             return Err(error);
         }
         Ok(application)
     }
 
-    async fn update_application_state(
+    fn update_application_state(
         &self,
         name: ApplicationID,
         state: ApplicationState,
     ) -> Result<Application, FlameError> {
         let shared = self.application_entry(&name)?;
-        let mut entry = write_async!(shared);
+        let mut entry = shared.write();
         validate_entry(&self.applications, &name, &shared)?;
         let mut meta = entry.metadata.clone();
         if meta.state == state as i32 {
@@ -1186,9 +1211,9 @@ impl Engine for FilesystemEngine {
         Ok(application)
     }
 
-    async fn delete_application(&self, name: ApplicationID) -> Result<(), FlameError> {
+    fn delete_application(&self, name: ApplicationID) -> Result<(), FlameError> {
         let shared = self.application_entry(&name)?;
-        let entry = write_async!(shared);
+        let entry = shared.write();
         validate_entry(&self.applications, &name, &shared)?;
         let app = &entry.metadata;
         if app.state != ApplicationState::Disabled as i32 {
@@ -1217,13 +1242,13 @@ impl Engine for FilesystemEngine {
         Ok(())
     }
 
-    async fn update_application(
+    fn update_application(
         &self,
         name: String,
         attr: ApplicationAttributes,
     ) -> Result<Application, FlameError> {
         let shared = self.application_entry(&name)?;
-        let mut entry = write_async!(shared);
+        let mut entry = shared.write();
         validate_entry(&self.applications, &name, &shared)?;
         let mut meta = entry.metadata.clone();
         if meta.state != ApplicationState::Enabled as i32 {
@@ -1271,15 +1296,15 @@ impl Engine for FilesystemEngine {
         Ok(application)
     }
 
-    async fn get_application(&self, id: ApplicationID) -> Result<Application, FlameError> {
+    fn get_application(&self, id: ApplicationID) -> Result<Application, FlameError> {
         let shared = self.application_entry(&id)?;
-        let entry = read_async!(shared);
+        let entry = shared.read();
         validate_entry(&self.applications, &id, &shared)?;
         let metadata = &entry.metadata;
         Self::application_from_metadata(metadata)
     }
 
-    async fn find_applications(
+    fn find_applications(
         &self,
         filter: Option<&ApplicationFilter>,
     ) -> Result<Vec<Application>, FlameError> {
@@ -1298,7 +1323,7 @@ impl Engine for FilesystemEngine {
         }
         let mut apps = Vec::new();
         for name in names {
-            if let Ok(app) = self.get_application(name).await {
+            if let Ok(app) = self.get_application(name) {
                 if filter.is_none_or(|filter| filter.state.is_none_or(|state| app.state == state)) {
                     apps.push(app);
                 }
@@ -1307,7 +1332,7 @@ impl Engine for FilesystemEngine {
         Ok(apps)
     }
 
-    async fn create_session(&self, mut attr: SessionAttributes) -> Result<Session, FlameError> {
+    fn create_session(&self, mut attr: SessionAttributes) -> Result<Session, FlameError> {
         attr.volumes = normalize_volume_mounts(attr.volumes)?;
         if attr.application.is_empty() {
             return Err(FlameError::InvalidConfig(
@@ -1323,7 +1348,7 @@ impl Engine for FilesystemEngine {
         };
         let _application = match application.as_ref() {
             Some(application) => {
-                let guard = read_async!(application);
+                let guard = application.read();
                 validate_entry(&self.applications, &attr.application, application)?;
                 Some(guard)
             }
@@ -1384,26 +1409,26 @@ impl Engine for FilesystemEngine {
             .write()
             .map_err(|e| FlameError::Storage(format!("Session registry poisoned: {e}")))?
             .entry(attr.id.clone())
-            .or_insert_with(|| async_rw_ptr(SessionEntry::new(meta, session_dir)));
+            .or_insert_with(|| entry_ptr(SessionEntry::new(meta, session_dir)));
 
         Ok(session)
     }
 
-    async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
         let entry = self
             .session_entry(&id)
             .map_err(|_| FlameError::NotFound(format!("Session {id} not found")))?;
-        let meta = read_async!(entry);
+        let meta = entry.read();
         validate_entry(&self.sessions, &id, &entry)?;
         self.session_from_metadata(&meta.metadata)
     }
 
-    async fn open_session(
+    fn open_session(
         &self,
         id: SessionID,
         spec: Option<SessionAttributes>,
     ) -> Result<Session, FlameError> {
-        match self.get_session(id.clone()).await {
+        match self.get_session(id.clone()) {
             Ok(ssn) => {
                 if ssn.status.state != SessionState::Open {
                     return Err(FlameError::InvalidState(format!(
@@ -1416,16 +1441,16 @@ impl Engine for FilesystemEngine {
                 Ok(ssn)
             }
             Err(FlameError::NotFound(_)) => match spec {
-                Some(attr) => self.create_session(attr).await,
+                Some(attr) => self.create_session(attr),
                 None => Err(FlameError::NotFound(format!("Session {id} not found"))),
             },
             Err(e) => Err(e),
         }
     }
 
-    async fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
         let shared = self.session_entry(&id)?;
-        let mut entry = write_async!(shared);
+        let mut entry = shared.write();
         validate_entry(&self.sessions, &id, &shared)?;
         let already_closed = entry.is_closed();
         let task_count = self._count_task(&entry, &TaskFilter::by_session(&id))?;
@@ -1463,13 +1488,13 @@ impl Engine for FilesystemEngine {
         Ok(session)
     }
 
-    async fn update_session_state(
+    fn update_session_state(
         &self,
         id: SessionID,
         state: SessionState,
     ) -> Result<Session, FlameError> {
         let shared = self.session_entry(&id)?;
-        let mut entry = write_async!(shared);
+        let mut entry = shared.write();
         validate_entry(&self.sessions, &id, &shared)?;
         ensure!(
             !entry.is_closed(),
@@ -1485,9 +1510,9 @@ impl Engine for FilesystemEngine {
         self.session_from_metadata(&entry.metadata)
     }
 
-    async fn delete_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    fn delete_session(&self, id: SessionID) -> Result<Session, FlameError> {
         let shared = self.session_entry(&id)?;
-        let entry = write_async!(shared);
+        let entry = shared.write();
         validate_entry(&self.sessions, &id, &shared)?;
         if !entry.is_closed() {
             return Err(FlameError::Storage(
@@ -1502,9 +1527,9 @@ impl Engine for FilesystemEngine {
         Ok(session)
     }
 
-    async fn stale_session(&self, id: SessionID) -> Result<(), FlameError> {
+    fn stale_session(&self, id: SessionID) -> Result<(), FlameError> {
         let shared = self.session_entry(&id)?;
-        let entry = write_async!(shared);
+        let entry = shared.write();
         validate_entry(&self.sessions, &id, &shared)?;
         if !entry.is_closed() {
             return Err(FlameError::Storage(
@@ -1538,7 +1563,7 @@ impl Engine for FilesystemEngine {
         Ok(())
     }
 
-    async fn find_session_metadata(&self) -> Result<Vec<Session>, FlameError> {
+    fn find_session_metadata(&self) -> Result<Vec<Session>, FlameError> {
         let entries = self
             .sessions
             .read()
@@ -1548,18 +1573,20 @@ impl Engine for FilesystemEngine {
             .collect::<Vec<_>>();
         let mut sessions = Vec::with_capacity(entries.len());
         for (id, shared) in entries {
-            let entry = read_async!(shared);
+            #[cfg(test)]
+            after_entry_lookup(&id);
+            let entry = shared.read();
             match validate_entry(&self.sessions, &id, &shared) {
                 Ok(()) => {}
                 Err(FlameError::NotFound(_)) => continue,
                 Err(error) => return Err(error),
             }
-            sessions.push(self.session_metadata(&entry).await?);
+            sessions.push(self.session_metadata(&entry)?);
         }
         Ok(sessions)
     }
 
-    async fn create_task(
+    fn create_task(
         &self,
         ssn_id: SessionID,
         input: Option<TaskInput>,
@@ -1614,7 +1641,7 @@ impl Engine for FilesystemEngine {
         // never waits for a task gate: the ID is not visible to anyone until this
         // returns, so no other operation can reference the new task.
         let meta = {
-            let _commit = entry.commit.lock().await;
+            let _commit = entry.commit.lock();
             self.commit_task(&entry, meta)?
         };
 
@@ -1623,13 +1650,13 @@ impl Engine for FilesystemEngine {
         Self::task_with_data(&ssn_id, &meta, input, None, affinity)
     }
 
-    async fn get_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
+    fn get_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
         lock_ssn!(self, &gid.ssn_id, entry);
         let meta = self.read_task_metadata(&entry, gid.task_id)?;
         self.task_from_metadata(&entry, &meta)
     }
 
-    async fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
+    fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
         lock_ssn!(self, &gid.ssn_id, entry);
         ensure!(
             entry.is_open(),
@@ -1644,7 +1671,7 @@ impl Engine for FilesystemEngine {
         self.task_from_metadata(&entry, &meta)
     }
 
-    async fn update_task_state(
+    fn update_task_state(
         &self,
         current: Task,
         task_state: TaskState,
@@ -1664,7 +1691,7 @@ impl Engine for FilesystemEngine {
         self.task_from_metadata(&entry, &meta)
     }
 
-    async fn update_task_result(
+    fn update_task_result(
         &self,
         current: Task,
         task_result: TaskResult,
@@ -1700,13 +1727,13 @@ impl Engine for FilesystemEngine {
         self.task_from_metadata(&entry, &meta)
     }
 
-    async fn find_task_metadata(
+    fn find_task_metadata(
         &self,
         filter: &TaskFilter,
     ) -> Result<crate::apis::Page<Task>, FlameError> {
         lock_ssn!(self, &filter.session, entry);
         let count = {
-            let _commit = entry.commit.lock().await;
+            let _commit = entry.commit.lock();
             self._count_task(&entry, &TaskFilter::by_session(&filter.session))?
         };
         let offset = filter.paging.map_or(0, |paging| paging.offset());
@@ -1790,7 +1817,7 @@ impl Engine for FilesystemEngine {
         })
     }
 
-    async fn create_node(&self, node: &Node) -> Result<Node, FlameError> {
+    fn create_node(&self, node: &Node) -> Result<Node, FlameError> {
         let metadata = NodeMetadata::from_node(node, Utc::now().timestamp());
         let mut entry = new_entry(
             &self.nodes,
@@ -1801,11 +1828,7 @@ impl Engine for FilesystemEngine {
             },
         )?;
         if let Err(error) = self.write_node_metadata(&node.name, &metadata) {
-            remove_entry(
-                &self.nodes,
-                &node.name,
-                OwnedRwLockWriteGuard::rwlock(&entry),
-            )?;
+            remove_entry(&self.nodes, &node.name, ArcRwLockWriteGuard::rwlock(&entry))?;
             return Err(error);
         }
         entry.metadata = metadata;
@@ -1815,20 +1838,20 @@ impl Engine for FilesystemEngine {
         Ok(result)
     }
 
-    async fn get_node(&self, name: &str) -> Result<Option<Node>, FlameError> {
+    fn get_node(&self, name: &str) -> Result<Option<Node>, FlameError> {
         let shared = match self.node_entry(name) {
             Ok(shared) => shared,
             Err(FlameError::NotFound(_)) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let entry = read_async!(shared);
+        let entry = shared.read();
         validate_entry(&self.nodes, name, &shared)?;
         Ok(Some(Self::node_from_metadata(&entry.metadata)))
     }
 
-    async fn update_node(&self, node: &Node) -> Result<Node, FlameError> {
+    fn update_node(&self, node: &Node) -> Result<Node, FlameError> {
         let shared = self.node_entry(&node.name)?;
-        let mut entry = write_async!(shared);
+        let mut entry = shared.write();
         validate_entry(&self.nodes, &node.name, &shared)?;
         let metadata = NodeMetadata::from_node(node, entry.metadata.creation_time);
         self.write_node_metadata(&node.name, &metadata)?;
@@ -1839,13 +1862,13 @@ impl Engine for FilesystemEngine {
         Ok(result)
     }
 
-    async fn delete_node(&self, name: &str) -> Result<(), FlameError> {
+    fn delete_node(&self, name: &str) -> Result<(), FlameError> {
         let shared = match self.node_entry(name) {
             Ok(shared) => shared,
             Err(FlameError::NotFound(_)) => return Ok(()),
             Err(error) => return Err(error),
         };
-        let _entry = write_async!(shared);
+        let _entry = shared.write();
         validate_entry(&self.nodes, name, &shared)?;
         match fs::remove_dir_all(self.node_path(name)) {
             Ok(()) => {}
@@ -1866,7 +1889,7 @@ impl Engine for FilesystemEngine {
         // Node -> executor: active operations on this node have finished; a
         // concurrent move to another node is protected by the executor gate.
         for (id, executor) in executors {
-            let entry = write_async!(executor);
+            let entry = executor.write();
             // An executor deleted while we waited for its gate is already gone.
             if entry.metadata.node == name
                 && validate_entry(&self.executors, &id, &executor).is_ok()
@@ -1878,7 +1901,7 @@ impl Engine for FilesystemEngine {
         Ok(())
     }
 
-    async fn find_nodes(&self) -> Result<Vec<Node>, FlameError> {
+    fn find_nodes(&self) -> Result<Vec<Node>, FlameError> {
         let names = self
             .nodes
             .read()
@@ -1888,7 +1911,7 @@ impl Engine for FilesystemEngine {
             .collect::<Vec<_>>();
         let mut nodes = Vec::new();
         for name in names {
-            match self.get_node(&name).await {
+            match self.get_node(&name) {
                 Ok(Some(node)) => nodes.push(node),
                 // Deletion can win while get_node waits for the captured entry.
                 Ok(None) | Err(FlameError::NotFound(_)) => continue,
@@ -1898,11 +1921,11 @@ impl Engine for FilesystemEngine {
         Ok(nodes)
     }
 
-    async fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
+    fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         let mut executor = executor.clone();
         executor.volumes = normalize_volume_mounts(executor.volumes)?;
         let parent = self.node_entry(&executor.node)?;
-        let _parent = read_async!(parent);
+        let _parent = parent.read();
         validate_entry(&self.nodes, &executor.node, &parent)?;
         let metadata = ExecutorMetadata::from_executor(&executor);
         let mut entry = new_entry(
@@ -1917,7 +1940,7 @@ impl Engine for FilesystemEngine {
             remove_entry(
                 &self.executors,
                 &executor.id,
-                OwnedRwLockWriteGuard::rwlock(&entry),
+                ArcRwLockWriteGuard::rwlock(&entry),
             )?;
             return Err(error);
         }
@@ -1925,7 +1948,7 @@ impl Engine for FilesystemEngine {
         Ok(executor)
     }
 
-    async fn get_executor(&self, id: &ExecutorID) -> Result<Option<Executor>, FlameError> {
+    fn get_executor(&self, id: &ExecutorID) -> Result<Option<Executor>, FlameError> {
         loop {
             let shared = match self.executor_entry(id) {
                 Ok(shared) => shared,
@@ -1933,7 +1956,7 @@ impl Engine for FilesystemEngine {
                 Err(error) => return Err(error),
             };
             let node = {
-                let entry = read_async!(shared);
+                let entry = shared.read();
                 validate_entry(&self.executors, id, &shared)?;
                 entry.metadata.node.clone()
             };
@@ -1942,9 +1965,9 @@ impl Engine for FilesystemEngine {
                 Err(FlameError::NotFound(_)) => return Ok(None),
                 Err(error) => return Err(error),
             };
-            let _parent = read_async!(parent);
+            let _parent = parent.read();
             validate_entry(&self.nodes, &node, &parent)?;
-            let entry = read_async!(shared);
+            let entry = shared.read();
             validate_entry(&self.executors, id, &shared)?;
             if entry.metadata.node != node {
                 continue;
@@ -1953,14 +1976,14 @@ impl Engine for FilesystemEngine {
         }
     }
 
-    async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
+    fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         let mut executor = executor.clone();
         executor.volumes = normalize_volume_mounts(executor.volumes)?;
         let parent = self.node_entry(&executor.node)?;
-        let _parent = read_async!(parent);
+        let _parent = parent.read();
         validate_entry(&self.nodes, &executor.node, &parent)?;
         let shared = self.executor_entry(&executor.id)?;
-        let mut entry = write_async!(shared);
+        let mut entry = shared.write();
         validate_entry(&self.executors, &executor.id, &shared)?;
         let metadata = ExecutorMetadata::from_executor(&executor);
         self.persist_executor(&executor, &metadata, Some(&entry.metadata))?;
@@ -1968,7 +1991,7 @@ impl Engine for FilesystemEngine {
         Ok(executor)
     }
 
-    async fn update_executor_state(
+    fn update_executor_state(
         &self,
         id: &ExecutorID,
         state: ExecutorState,
@@ -1976,14 +1999,14 @@ impl Engine for FilesystemEngine {
         loop {
             let shared = self.executor_entry(id)?;
             let node = {
-                let entry = read_async!(shared);
+                let entry = shared.read();
                 validate_entry(&self.executors, id, &shared)?;
                 entry.metadata.node.clone()
             };
             let parent = self.node_entry(&node)?;
-            let _parent = read_async!(parent);
+            let _parent = parent.read();
             validate_entry(&self.nodes, &node, &parent)?;
-            let mut entry = write_async!(shared);
+            let mut entry = shared.write();
             validate_entry(&self.executors, id, &shared)?;
             if entry.metadata.node != node {
                 continue;
@@ -1996,7 +2019,7 @@ impl Engine for FilesystemEngine {
         }
     }
 
-    async fn delete_executor(&self, id: &ExecutorID) -> Result<(), FlameError> {
+    fn delete_executor(&self, id: &ExecutorID) -> Result<(), FlameError> {
         loop {
             let shared = match self.executor_entry(id) {
                 Ok(shared) => shared,
@@ -2004,7 +2027,7 @@ impl Engine for FilesystemEngine {
                 Err(error) => return Err(error),
             };
             let node = {
-                let entry = read_async!(shared);
+                let entry = shared.read();
                 validate_entry(&self.executors, id, &shared)?;
                 entry.metadata.node.clone()
             };
@@ -2013,9 +2036,9 @@ impl Engine for FilesystemEngine {
                 Err(FlameError::NotFound(_)) => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let _parent = read_async!(parent);
+            let _parent = parent.read();
             validate_entry(&self.nodes, &node, &parent)?;
-            let entry = write_async!(shared);
+            let entry = shared.write();
             validate_entry(&self.executors, id, &shared)?;
             if entry.metadata.node != node {
                 continue;
@@ -2034,7 +2057,7 @@ impl Engine for FilesystemEngine {
         }
     }
 
-    async fn find_executors(&self, node: Option<&str>) -> Result<Vec<Executor>, FlameError> {
+    fn find_executors(&self, node: Option<&str>) -> Result<Vec<Executor>, FlameError> {
         let shared = {
             let executors = self.executors.read().map_err(poisoned)?;
             executors
@@ -2044,7 +2067,9 @@ impl Engine for FilesystemEngine {
         };
         let mut rows = Vec::with_capacity(shared.len());
         for (id, entry) in &shared {
-            let node_name = read_async!(entry).metadata.node.clone();
+            #[cfg(test)]
+            after_entry_lookup(id);
+            let node_name = entry.read().metadata.node.clone();
             let created = fs::metadata(self.executor_path(&node_name, id))
                 .and_then(|metadata| metadata.created())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -2053,7 +2078,7 @@ impl Engine for FilesystemEngine {
         rows.sort();
         let mut executors = Vec::new();
         for (_, id) in rows {
-            match self.get_executor(&id).await {
+            match self.get_executor(&id) {
                 Ok(Some(executor)) => {
                     if node.is_none_or(|name| executor.node == name) {
                         executors.push(executor);

@@ -24,14 +24,14 @@ use super::{poisoned, FilesystemEngine};
 /// Immutable identity allows admission checks without locking other volumes.
 pub(super) struct VolumeEntry {
     id: String,
-    pub(super) lock: tokio::sync::RwLock<()>,
+    pub(super) lock: parking_lot::RwLock<()>,
 }
 
 impl VolumeEntry {
     fn new(volume: &Volume) -> Self {
         Self {
             id: volume.id.clone(),
-            lock: tokio::sync::RwLock::new(()),
+            lock: parking_lot::RwLock::new(()),
         }
     }
 }
@@ -53,7 +53,12 @@ impl FilesystemEngine {
     }
 
     fn volume_entry(&self, name: &str) -> Result<Option<Arc<VolumeEntry>>, FlameError> {
-        Ok(self.volumes.read().map_err(poisoned)?.get(name).cloned())
+        let entry = self.volumes.read().map_err(poisoned)?.get(name).cloned();
+        #[cfg(test)]
+        if entry.is_some() {
+            super::after_entry_lookup(name);
+        }
+        Ok(entry)
     }
 
     fn validate_volume_entry(
@@ -161,13 +166,16 @@ impl FilesystemEngine {
         result
     }
 
-    pub(super) async fn _create_volume(&self, record: &Volume) -> Result<Volume, FlameError> {
+    pub(super) fn _create_volume(&self, record: &Volume) -> Result<Volume, FlameError> {
         let mut record = record.clone();
         record.attributes.name = normalize_volume_name(record.name())?;
         record.validate()?;
         let entry = Arc::new(VolumeEntry::new(&record));
         // A fresh entry is locked before publication, as for other entities.
-        let _guard = entry.lock.try_write().map_err(storage_error)?;
+        let _guard = entry
+            .lock
+            .try_write()
+            .ok_or_else(|| storage_error("fresh volume lock was held"))?;
         {
             let mut entries = self.volumes.write().map_err(poisoned)?;
             if entries.contains_key(record.name()) {
@@ -203,24 +211,24 @@ impl FilesystemEngine {
         result
     }
 
-    pub(super) async fn _get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError> {
+    pub(super) fn _get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError> {
         let name = normalize_volume_name(name)?;
         let Some(entry) = self.volume_entry(&name)? else {
             return Ok(None);
         };
-        let _guard = entry.lock.read().await;
+        let _guard = entry.lock.read();
         self.validate_volume_entry(&name, &entry)?;
         self.read_volume(&name)
     }
 
-    pub(super) async fn _update_volume(&self, candidate: &Volume) -> Result<Volume, FlameError> {
+    pub(super) fn _update_volume(&self, candidate: &Volume) -> Result<Volume, FlameError> {
         let mut candidate = candidate.clone();
         candidate.attributes.name = normalize_volume_name(candidate.name())?;
         candidate.validate()?;
         let entry = self.volume_entry(candidate.name())?.ok_or_else(|| {
             FlameError::NotFound(format!("volume <{}> not found", candidate.name()))
         })?;
-        let _guard = entry.lock.write().await;
+        let _guard = entry.lock.write();
         self.validate_volume_entry(candidate.name(), &entry)?;
         let current = self.read_volume(candidate.name())?.ok_or_else(|| {
             FlameError::NotFound(format!("volume <{}> not found", candidate.name()))
@@ -258,7 +266,7 @@ impl FilesystemEngine {
         Ok(updated)
     }
 
-    pub(super) async fn _delete_volume(&self, id: &str) -> Result<(), FlameError> {
+    pub(super) fn _delete_volume(&self, id: &str) -> Result<(), FlameError> {
         let found = {
             let entries = self.volumes.read().map_err(poisoned)?;
             entries
@@ -268,7 +276,9 @@ impl FilesystemEngine {
         let Some((name, entry)) = found else {
             return Ok(());
         };
-        let _guard = entry.lock.write().await;
+        #[cfg(test)]
+        super::after_entry_lookup(&name);
+        let _guard = entry.lock.write();
         // A queued delete may outlive this entry and its name may be reused.
         // Validate the original entry before touching the canonical file path.
         match self.validate_volume_entry(&name, &entry) {

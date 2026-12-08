@@ -24,7 +24,7 @@ async fn storage(url: &str) -> Storage {
         ..Default::default()
     };
     let mut storage = (*new_ptr(&config).await.unwrap()).clone();
-    storage.engine = engine::connect(url).await.unwrap();
+    storage.engine = engine::connect(url).unwrap();
     storage.context.cluster.storage = url.to_string();
     storage
 }
@@ -220,7 +220,6 @@ async fn close_reconciles_terminal_commit_before_cache_publication() {
                     message: None,
                 },
             )
-            .await
             .unwrap();
         let closed = storage.close_session("s".into()).await.unwrap();
         assert_eq!(
@@ -304,7 +303,6 @@ async fn recovery_keeps_only_active_tasks_and_rebuilds_counts() {
             recovered
                 .engine
                 .find_task_metadata(&TaskFilter::by_session("s"))
-                .await
                 .unwrap()
                 .len(),
             7
@@ -337,7 +335,6 @@ async fn none_listing_keeps_dequeued_tasks_and_counts() {
     let listed = storage
         .engine
         .find_task_metadata(&TaskFilter::by_session("s"))
-        .await
         .unwrap();
     assert_eq!(listed.len(), 2);
     assert!(listed.iter().any(|task| task.id == created.id));
@@ -386,7 +383,6 @@ async fn none_listing_keeps_dequeued_tasks_and_counts() {
     let remaining = storage
         .engine
         .find_task_metadata(&TaskFilter::by_session("s"))
-        .await
         .unwrap();
     assert_eq!(remaining.len(), 2);
     assert!(remaining
@@ -527,7 +523,6 @@ async fn none_history_survives_closed_handoff_until_explicit_deletion() {
         storage
             .engine
             .find_task_metadata(&TaskFilter::by_session("s"))
-            .await
             .unwrap()
             .len(),
         1
@@ -617,7 +612,6 @@ async fn none_retains_history_after_cache_eviction_and_skips_duplicate_updates()
         storage
             .engine
             .find_task_metadata(&TaskFilter::by_session("s"))
-            .await
             .unwrap()
             .len(),
         3

@@ -23,7 +23,6 @@ limitations under the License.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use chrono::Utc;
 
 use stdng::{ensure, lock_ptr, MutexPtr};
@@ -57,7 +56,7 @@ pub struct NoneEngine {
 }
 
 impl NoneEngine {
-    pub async fn new_ptr(_url: &str) -> Result<EnginePtr, FlameError> {
+    pub fn new_ptr(_url: &str) -> Result<EnginePtr, FlameError> {
         tracing::info!("Using none storage engine (in-memory task history)");
         Ok(Arc::new(Self {
             applications: stdng::new_ptr(HashMap::new()),
@@ -141,19 +140,18 @@ impl NoneEngine {
     }
 }
 
-#[async_trait]
 impl Engine for NoneEngine {
     // ========== Volume operations ==========
 
-    async fn create_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
+    fn create_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
         self._create_volume(volume)
     }
 
-    async fn get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError> {
+    fn get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError> {
         self._get_volume(name)
     }
 
-    async fn find_volume_metadata(
+    fn find_volume_metadata(
         &self,
         filter: Option<&VolumeFilter>,
     ) -> Result<Page<Volume>, FlameError> {
@@ -184,17 +182,17 @@ impl Engine for NoneEngine {
         })
     }
 
-    async fn update_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
+    fn update_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
         self._update_volume(volume)
     }
 
-    async fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
+    fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
         self._delete_volume(id)
     }
 
     // ========== Application operations ==========
 
-    async fn register_application(
+    fn register_application(
         &self,
         name: String,
         attr: ApplicationAttributes,
@@ -230,7 +228,7 @@ impl Engine for NoneEngine {
         Ok(app)
     }
 
-    async fn update_application_state(
+    fn update_application_state(
         &self,
         id: ApplicationID,
         state: ApplicationState,
@@ -246,7 +244,7 @@ impl Engine for NoneEngine {
         Ok(app.clone())
     }
 
-    async fn delete_application(&self, id: ApplicationID) -> Result<(), FlameError> {
+    fn delete_application(&self, id: ApplicationID) -> Result<(), FlameError> {
         let mut apps = lock_ptr!(self.applications)?;
         let app = apps
             .get(&id)
@@ -281,7 +279,7 @@ impl Engine for NoneEngine {
         Ok(())
     }
 
-    async fn update_application(
+    fn update_application(
         &self,
         id: String,
         attr: ApplicationAttributes,
@@ -320,14 +318,14 @@ impl Engine for NoneEngine {
         Ok(updated)
     }
 
-    async fn get_application(&self, id: ApplicationID) -> Result<Application, FlameError> {
+    fn get_application(&self, id: ApplicationID) -> Result<Application, FlameError> {
         let apps = lock_ptr!(self.applications)?;
         apps.get(&id)
             .cloned()
             .ok_or_else(|| FlameError::NotFound(format!("application <{}>", id)))
     }
 
-    async fn find_applications(
+    fn find_applications(
         &self,
         filter: Option<&ApplicationFilter>,
     ) -> Result<Vec<Application>, FlameError> {
@@ -343,7 +341,7 @@ impl Engine for NoneEngine {
 
     // ========== Session operations ==========
 
-    async fn create_session(&self, mut attr: SessionAttributes) -> Result<Session, FlameError> {
+    fn create_session(&self, mut attr: SessionAttributes) -> Result<Session, FlameError> {
         attr.volumes = normalize_volume_mounts(attr.volumes)?;
         let session = Session {
             id: attr.id,
@@ -384,16 +382,16 @@ impl Engine for NoneEngine {
         Ok(session)
     }
 
-    async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
         self.with_session(&id, |entry| Ok(entry.metadata.clone()))
     }
 
-    async fn open_session(
+    fn open_session(
         &self,
         id: SessionID,
         spec: Option<SessionAttributes>,
     ) -> Result<Session, FlameError> {
-        match self.get_session(id.clone()).await {
+        match self.get_session(id.clone()) {
             Ok(session) => {
                 ensure!(
                     session.is_open(),
@@ -405,14 +403,14 @@ impl Engine for NoneEngine {
                 Ok(session)
             }
             Err(FlameError::NotFound(_)) => match spec {
-                Some(attr) => self.create_session(attr).await,
+                Some(attr) => self.create_session(attr),
                 None => Err(FlameError::NotFound(format!("session <{id}>"))),
             },
             Err(error) => Err(error),
         }
     }
 
-    async fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
         self.with_session(&id, |entry| {
             if !entry.metadata.is_closed() {
                 ensure!(
@@ -439,7 +437,7 @@ impl Engine for NoneEngine {
         })
     }
 
-    async fn update_session_state(
+    fn update_session_state(
         &self,
         id: SessionID,
         state: SessionState,
@@ -454,7 +452,7 @@ impl Engine for NoneEngine {
         })
     }
 
-    async fn delete_session(&self, id: SessionID) -> Result<Session, FlameError> {
+    fn delete_session(&self, id: SessionID) -> Result<Session, FlameError> {
         let shared = self.session_entry(&id)?;
         let metadata = {
             let entry = lock_ptr!(shared)?;
@@ -477,12 +475,12 @@ impl Engine for NoneEngine {
         Ok(metadata)
     }
 
-    async fn stale_session(&self, id: SessionID) -> Result<(), FlameError> {
-        self.delete_session(id).await?;
+    fn stale_session(&self, id: SessionID) -> Result<(), FlameError> {
+        self.delete_session(id)?;
         Ok(())
     }
 
-    async fn find_session_metadata(&self) -> Result<Vec<Session>, FlameError> {
+    fn find_session_metadata(&self) -> Result<Vec<Session>, FlameError> {
         let entries = lock_ptr!(self.sessions)?
             .iter()
             .map(|(id, entry)| (id.clone(), entry.clone()))
@@ -501,7 +499,7 @@ impl Engine for NoneEngine {
 
     // ========== Task operations ==========
 
-    async fn create_task(
+    fn create_task(
         &self,
         ssn_id: SessionID,
         task_input: Option<TaskInput>,
@@ -531,7 +529,7 @@ impl Engine for NoneEngine {
         })
     }
 
-    async fn get_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
+    fn get_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
         self.with_session(&gid.ssn_id, |entry| {
             entry
                 .tasks
@@ -541,11 +539,11 @@ impl Engine for NoneEngine {
         })
     }
 
-    async fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
+    fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
         self.mutate_task(gid, TaskState::Pending, None, true)
     }
 
-    async fn update_task_state(
+    fn update_task_state(
         &self,
         current: Task,
         task_state: TaskState,
@@ -554,7 +552,7 @@ impl Engine for NoneEngine {
         self.mutate_task(current.gid(), task_state, None, false)
     }
 
-    async fn update_task_result(
+    fn update_task_result(
         &self,
         current: Task,
         task_result: TaskResult,
@@ -567,7 +565,7 @@ impl Engine for NoneEngine {
         )
     }
 
-    async fn find_task_metadata(
+    fn find_task_metadata(
         &self,
         filter: &TaskFilter,
     ) -> Result<crate::apis::Page<Task>, FlameError> {
@@ -608,45 +606,45 @@ impl Engine for NoneEngine {
         })
     }
 
-    async fn create_node(&self, node: &Node) -> Result<Node, FlameError> {
+    fn create_node(&self, node: &Node) -> Result<Node, FlameError> {
         Ok(node.clone())
     }
 
-    async fn get_node(&self, _name: &str) -> Result<Option<Node>, FlameError> {
+    fn get_node(&self, _name: &str) -> Result<Option<Node>, FlameError> {
         Ok(None)
     }
 
-    async fn update_node(&self, node: &Node) -> Result<Node, FlameError> {
+    fn update_node(&self, node: &Node) -> Result<Node, FlameError> {
         Ok(node.clone())
     }
 
-    async fn delete_node(&self, _name: &str) -> Result<(), FlameError> {
+    fn delete_node(&self, _name: &str) -> Result<(), FlameError> {
         Ok(())
     }
 
-    async fn find_nodes(&self) -> Result<Vec<Node>, FlameError> {
+    fn find_nodes(&self) -> Result<Vec<Node>, FlameError> {
         Ok(vec![])
     }
 
     // ========== Executor operations ==========
 
-    async fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
+    fn create_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         let mut executor = executor.clone();
         executor.volumes = normalize_volume_mounts(executor.volumes)?;
         Ok(executor)
     }
 
-    async fn get_executor(&self, _id: &ExecutorID) -> Result<Option<Executor>, FlameError> {
+    fn get_executor(&self, _id: &ExecutorID) -> Result<Option<Executor>, FlameError> {
         Ok(None)
     }
 
-    async fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
+    fn update_executor(&self, executor: &Executor) -> Result<Executor, FlameError> {
         let mut executor = executor.clone();
         executor.volumes = normalize_volume_mounts(executor.volumes)?;
         Ok(executor)
     }
 
-    async fn update_executor_state(
+    fn update_executor_state(
         &self,
         id: &ExecutorID,
         _state: ExecutorState,
@@ -654,11 +652,11 @@ impl Engine for NoneEngine {
         Err(FlameError::NotFound(format!("executor <{}>", id)))
     }
 
-    async fn delete_executor(&self, _id: &ExecutorID) -> Result<(), FlameError> {
+    fn delete_executor(&self, _id: &ExecutorID) -> Result<(), FlameError> {
         Ok(())
     }
 
-    async fn find_executors(&self, _node: Option<&str>) -> Result<Vec<Executor>, FlameError> {
+    fn find_executors(&self, _node: Option<&str>) -> Result<Vec<Executor>, FlameError> {
         Ok(vec![])
     }
 }

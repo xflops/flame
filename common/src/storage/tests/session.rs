@@ -216,10 +216,7 @@ mod open_session {
         assert!(matches!(error, crate::FlameError::InvalidConfig(_)));
         assert!(error.to_string().contains("assigned by the worker"));
         assert!(matches!(
-            storage
-                .engine
-                .get_session("source-in-open-request".into())
-                .await,
+            storage.engine.get_session("source-in-open-request".into()),
             Err(crate::FlameError::NotFound(_))
         ));
     }
@@ -449,7 +446,7 @@ mod list_sessions {
         // Keep event files out of the worktree: this check exercises metadata,
         // so an in-memory event manager is sufficient for both state engines.
         let mut value = (*storage::new_ptr(&test_context()).await.unwrap()).clone();
-        value.engine = storage::engine::connect(url).await.unwrap();
+        value.engine = storage::engine::connect(url).unwrap();
         value.context.cluster.storage = url.to_owned();
         value
     }

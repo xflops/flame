@@ -30,12 +30,13 @@ fn test_engine() -> NoneEngine {
 fn locked_session_does_not_block_other_session_history_or_mutations() {
     let engine = test_engine();
     for id in ["held", "free"] {
-        tokio_test::block_on(engine.create_session(SessionAttributes {
-            id: id.into(),
-            application: "app".into(),
-            ..Default::default()
-        }))
-        .unwrap();
+        engine
+            .create_session(SessionAttributes {
+                id: id.into(),
+                application: "app".into(),
+                ..Default::default()
+            })
+            .unwrap();
     }
     let shared = engine.session_entry("held").unwrap();
     let result = std::thread::scope(|scope| {
@@ -45,30 +46,21 @@ fn locked_session_does_not_block_other_session_history_or_mutations() {
             let engine = &engine;
             scope.spawn(move || {
                 let result = tokio_test::block_on(async {
-                    let task = engine.create_task("free".into(), None, None).await?;
-                    let running = engine
-                        .update_task_state(task, TaskState::Running, None)
-                        .await?;
-                    let finished = engine
-                        .update_task_result(
-                            running,
-                            TaskResult {
-                                state: TaskState::Succeed,
-                                output: Some(bytes::Bytes::from_static(b"result")),
-                                message: None,
-                            },
-                        )
-                        .await?;
-                    let tasks = engine
-                        .find_task_metadata(&TaskFilter::terminal("free"))
-                        .await?;
+                    let task = engine.create_task("free".into(), None, None)?;
+                    let running = engine.update_task_state(task, TaskState::Running, None)?;
+                    let finished = engine.update_task_result(
+                        running,
+                        TaskResult {
+                            state: TaskState::Succeed,
+                            output: Some(bytes::Bytes::from_static(b"result")),
+                            message: None,
+                        },
+                    )?;
+                    let tasks = engine.find_task_metadata(&TaskFilter::terminal("free"))?;
                     assert_eq!(tasks.len(), 1);
                     assert!(tasks[0].output.is_none());
-                    assert_eq!(
-                        engine.get_task(tasks[0].gid()).await?.output,
-                        finished.output
-                    );
-                    let closed = engine.close_session("free".into()).await?;
+                    assert_eq!(engine.get_task(tasks[0].gid())?.output, finished.output);
+                    let closed = engine.close_session("free".into())?;
                     assert_eq!(closed.task_counts.succeed, 1);
                     Ok::<_, FlameError>(())
                 });
@@ -93,16 +85,13 @@ fn stale_session_handles_are_rejected_after_delete_and_recreate() {
         application: "app".into(),
         ..Default::default()
     };
-    tokio_test::block_on(engine.create_session(attr.clone())).unwrap();
+    engine.create_session(attr.clone()).unwrap();
     let stale = engine.session_entry("same").unwrap();
-    let old_task = tokio_test::block_on(engine.create_task(
-        "same".into(),
-        Some(bytes::Bytes::from_static(b"old")),
-        None,
-    ))
-    .unwrap();
-    tokio_test::block_on(engine.close_session("same".into())).unwrap();
-    tokio_test::block_on(engine.delete_session("same".into())).unwrap();
+    let old_task = engine
+        .create_task("same".into(), Some(bytes::Bytes::from_static(b"old")), None)
+        .unwrap();
+    engine.close_session("same".into()).unwrap();
+    engine.delete_session("same".into()).unwrap();
     {
         let _old_entry = lock_ptr!(stale).unwrap();
         assert!(matches!(
@@ -110,7 +99,7 @@ fn stale_session_handles_are_rejected_after_delete_and_recreate() {
             Err(FlameError::NotFound(_))
         ));
     }
-    tokio_test::block_on(engine.create_session(attr)).unwrap();
+    engine.create_session(attr).unwrap();
     let replacement = engine.session_entry("same").unwrap();
     assert!(!Arc::ptr_eq(&stale, &replacement));
     {
@@ -121,19 +110,17 @@ fn stale_session_handles_are_rejected_after_delete_and_recreate() {
         ));
     }
     assert!(matches!(
-        tokio_test::block_on(engine.get_task(old_task.gid())),
+        engine.get_task(old_task.gid()),
         Err(FlameError::NotFound(_))
     ));
-    let task = tokio_test::block_on(engine.create_task(
-        "same".into(),
-        Some(bytes::Bytes::from_static(b"new")),
-        None,
-    ))
-    .unwrap();
+    let task = engine
+        .create_task("same".into(), Some(bytes::Bytes::from_static(b"new")), None)
+        .unwrap();
     assert_eq!(task.id, 1);
     assert_eq!(task.input, Some(bytes::Bytes::from_static(b"new")));
     assert_eq!(
-        tokio_test::block_on(engine.get_session("same".into()))
+        engine
+            .get_session("same".into())
             .unwrap()
             .task_counts
             .pending,
@@ -143,7 +130,7 @@ fn stale_session_handles_are_rejected_after_delete_and_recreate() {
 
 #[tokio::test]
 async fn test_none_engine_create_session() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
 
     let attr = SessionAttributes {
         volumes: Default::default(),
@@ -158,7 +145,7 @@ async fn test_none_engine_create_session() {
         resreq: None,
     };
 
-    let session = engine.create_session(attr).await.unwrap();
+    let session = engine.create_session(attr).unwrap();
     assert_eq!(session.id, "test-session");
     assert_eq!(session.application, "test-app");
     assert_eq!(session.status.state, SessionState::Open);
@@ -166,68 +153,59 @@ async fn test_none_engine_create_session() {
 
 #[tokio::test]
 async fn test_none_engine_get_session_returns_not_found() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
 
-    let result = engine.get_session("test-session".to_string()).await;
+    let result = engine.get_session("test-session".to_string());
     assert!(result.is_err());
     assert!(matches!(result.unwrap_err(), FlameError::NotFound(_)));
 }
 
 #[tokio::test]
 async fn test_none_engine_find_sessions_returns_empty() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
 
-    let sessions = engine.find_session_metadata().await.unwrap();
+    let sessions = engine.find_session_metadata().unwrap();
     assert!(sessions.is_empty());
 }
 
 #[tokio::test]
 async fn session_metadata_and_retry_keep_history_until_delete_or_restart() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
     let attr = SessionAttributes {
         id: "history".into(),
         application: "app".into(),
         ..Default::default()
     };
-    engine.create_session(attr.clone()).await.unwrap();
-    let created = engine
-        .create_task("history".into(), None, None)
-        .await
-        .unwrap();
+    engine.create_session(attr.clone()).unwrap();
+    let created = engine.create_task("history".into(), None, None).unwrap();
     let running = engine
         .update_task_state(created.clone(), TaskState::Running, None)
-        .await
         .unwrap();
     assert!(matches!(
-        engine.create_session(attr.clone()).await,
+        engine.create_session(attr.clone()),
         Err(FlameError::AlreadyExist(_))
     ));
-    let opened = engine
-        .open_session("history".into(), Some(attr))
-        .await
-        .unwrap();
+    let opened = engine.open_session("history".into(), Some(attr)).unwrap();
     assert_eq!(opened.task_counts.running, 1);
     assert!(opened.tasks.is_empty());
     assert!(opened.tasks_index.is_empty());
-    let retried = engine.retry_task(running.gid()).await.unwrap();
+    let retried = engine.retry_task(running.gid()).unwrap();
     assert_eq!(retried.state, TaskState::Pending);
     assert_eq!(retried.version, running.version + 1);
     assert_eq!(
-        engine.get_task(created.gid()).await.unwrap().version,
+        engine.get_task(created.gid()).unwrap().version,
         retried.version
     );
-    let metadata = engine.find_session_metadata().await.unwrap();
+    let metadata = engine.find_session_metadata().unwrap();
     assert_eq!(metadata.len(), 1);
     assert_eq!(metadata[0].task_counts.pending, 1);
     assert_eq!(metadata[0].task_counts.running, 0);
     assert!(metadata[0].tasks.is_empty());
     assert!(matches!(
-        engine
-            .retry_task(TaskGID {
-                ssn_id: "history".into(),
-                task_id: 99
-            })
-            .await,
+        engine.retry_task(TaskGID {
+            ssn_id: "history".into(),
+            task_id: 99
+        }),
         Err(FlameError::NotFound(_))
     ));
     let unknown = Task {
@@ -235,47 +213,42 @@ async fn session_metadata_and_retry_keep_history_until_delete_or_restart() {
         ..created.clone()
     };
     assert!(matches!(
-        engine
-            .update_task_state(unknown.clone(), TaskState::Failed, None)
-            .await,
+        engine.update_task_state(unknown.clone(), TaskState::Failed, None),
         Err(FlameError::NotFound(_))
     ));
     assert!(matches!(
-        engine
-            .update_task_result(unknown, TaskResult::default())
-            .await,
+        engine.update_task_result(unknown, TaskResult::default()),
         Err(FlameError::NotFound(_))
     ));
     assert_eq!(
         engine
             .get_session("history".into())
-            .await
             .unwrap()
             .task_counts
             .pending,
         1
     );
-    let closed = engine.close_session("history".into()).await.unwrap();
+    let closed = engine.close_session("history".into()).unwrap();
     assert_eq!(closed.task_counts.cancelled, 1);
     assert_eq!(
-        engine.get_task(created.gid()).await.unwrap().state,
+        engine.get_task(created.gid()).unwrap().state,
         TaskState::Cancelled
     );
     assert!(matches!(
-        engine.retry_task(created.gid()).await,
+        engine.retry_task(created.gid()),
         Err(FlameError::InvalidState(_))
     ));
-    let fresh = NoneEngine::new_ptr("none").await.unwrap();
-    assert!(fresh.find_session_metadata().await.unwrap().is_empty());
+    let fresh = NoneEngine::new_ptr("none").unwrap();
+    assert!(fresh.find_session_metadata().unwrap().is_empty());
     assert!(matches!(
-        fresh.get_task(created.gid()).await,
+        fresh.get_task(created.gid()),
         Err(FlameError::NotFound(_))
     ));
 }
 
 #[tokio::test]
 async fn test_none_engine_task_id_allocation() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
 
     let attr = SessionAttributes {
         volumes: Default::default(),
@@ -289,30 +262,27 @@ async fn test_none_engine_task_id_allocation() {
         priority: 0,
         resreq: None,
     };
-    engine.create_session(attr).await.unwrap();
+    engine.create_session(attr).unwrap();
 
     let task1 = engine
         .create_task("test-session".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task1.id, 1);
 
     let task2 = engine
         .create_task("test-session".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task2.id, 2);
 
     let task3 = engine
         .create_task("test-session".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task3.id, 3);
 }
 
 #[tokio::test]
 async fn test_none_engine_task_id_per_session() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
 
     let attr1 = SessionAttributes {
         volumes: Default::default(),
@@ -326,7 +296,7 @@ async fn test_none_engine_task_id_per_session() {
         priority: 0,
         resreq: None,
     };
-    engine.create_session(attr1).await.unwrap();
+    engine.create_session(attr1).unwrap();
 
     let attr2 = SessionAttributes {
         volumes: Default::default(),
@@ -340,30 +310,27 @@ async fn test_none_engine_task_id_per_session() {
         priority: 0,
         resreq: None,
     };
-    engine.create_session(attr2).await.unwrap();
+    engine.create_session(attr2).unwrap();
 
     let task1_s1 = engine
         .create_task("session-1".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task1_s1.id, 1);
 
     let task1_s2 = engine
         .create_task("session-2".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task1_s2.id, 1);
 
     let task2_s1 = engine
         .create_task("session-1".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task2_s1.id, 2);
 }
 
 #[tokio::test]
 async fn test_none_engine_delete_session_cleans_counter() {
-    let engine = NoneEngine::new_ptr("none").await.unwrap();
+    let engine = NoneEngine::new_ptr("none").unwrap();
 
     let attr = SessionAttributes {
         volumes: Default::default(),
@@ -377,33 +344,29 @@ async fn test_none_engine_delete_session_cleans_counter() {
         priority: 0,
         resreq: None,
     };
-    engine.create_session(attr.clone()).await.unwrap();
+    engine.create_session(attr.clone()).unwrap();
 
     let task1 = engine
         .create_task("test-session".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task1.id, 1);
 
-    engine.close_session("test-session".into()).await.unwrap();
-    let result = engine.delete_session("test-session".to_string()).await;
+    engine.close_session("test-session".into()).unwrap();
+    let result = engine.delete_session("test-session".to_string());
     assert_eq!(result.unwrap().id, "test-session");
     assert!(matches!(
-        engine.get_task(task1.gid()).await,
+        engine.get_task(task1.gid()),
         Err(FlameError::NotFound(_))
     ));
     assert!(matches!(
-        engine
-            .find_task_metadata(&TaskFilter::by_session("test-session"))
-            .await,
+        engine.find_task_metadata(&TaskFilter::by_session("test-session")),
         Err(FlameError::NotFound(_))
     ));
 
-    engine.create_session(attr).await.unwrap();
+    engine.create_session(attr).unwrap();
 
     let task_new = engine
         .create_task("test-session".to_string(), None, None)
-        .await
         .unwrap();
     assert_eq!(task_new.id, 1);
 }

@@ -22,20 +22,16 @@ async fn unsupported_storage_urls_are_rejected() {
         "",
     ] {
         assert!(
-            matches!(connect(url).await, Err(FlameError::InvalidConfig(_))),
+            matches!(connect(url), Err(FlameError::InvalidConfig(_))),
             "{url}"
         );
     }
 }
 #[tokio::test]
 async fn filesystem_aliases_and_none_are_supported() {
-    assert!(connect("none").await.is_ok());
+    assert!(connect("none").is_ok());
     let dir = tempfile::tempdir().unwrap();
     for scheme in ["fs", "file", "filesystem"] {
-        assert!(
-            connect(&format!("{scheme}://{}", dir.path().join(scheme).display()))
-                .await
-                .is_ok()
-        );
+        assert!(connect(&format!("{scheme}://{}", dir.path().join(scheme).display())).is_ok());
     }
 }

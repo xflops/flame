@@ -16,12 +16,12 @@ use super::poisoned;
 use crate::apis::{Executor, Node, SessionState, TaskID, TaskState};
 use crate::FlameError;
 use chrono::Utc;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use stdng::{read_ptr, write_ptr, RWPtr};
-use tokio::sync::Mutex;
 
 /// Task metadata stored in tasks.bin with fixed-size records.
 ///
