@@ -869,6 +869,7 @@ fn cleanup_directory(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::devices::DeviceManager;
     use common::apis::{ExecutorState, ResourceRequirement, Shim as ShimType};
     use tempfile::tempdir;

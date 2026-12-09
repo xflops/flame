@@ -22,6 +22,27 @@ use super::{
 };
 use crate::FlameError;
 
+impl From<rpc::RegisterNodeResult> for RegisterNodeResult {
+    fn from(result: rpc::RegisterNodeResult) -> Self {
+        match result {
+            rpc::RegisterNodeResult::Ok => Self::Ok,
+            rpc::RegisterNodeResult::InventoryMismatch => Self::InventoryMismatch,
+        }
+    }
+}
+
+impl TryFrom<i32> for RegisterNodeResult {
+    type Error = FlameError;
+
+    fn try_from(code: i32) -> Result<Self, Self::Error> {
+        rpc::RegisterNodeResult::try_from(code)
+            .map(Into::into)
+            .map_err(|_| {
+                FlameError::InvalidState(format!("unknown node registration result code: {code}"))
+            })
+    }
+}
+
 impl TryFrom<rpc::VolumeAttributes> for VolumeAttributes {
     type Error = FlameError;
 

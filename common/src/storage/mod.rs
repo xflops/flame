@@ -541,7 +541,8 @@ impl Storage {
         Ok(())
     }
 
-    /// Deletes multiple executors and retries their running tasks.
+    /// Deletes executors after retrying their running tasks.
+    /// Retains executors with volume references or failed task retries.
     /// Returns the list of executor IDs that were successfully deleted.
     pub async fn delete_executors(
         &self,
@@ -552,50 +553,6 @@ impl Storage {
         let mut deleted_executor_ids = Vec::new();
 
         for executor in executors {
-            // If executor has a running task, retry it
-            if let (Some(task_id), Some(ref ssn_id)) = (executor.task_id, &executor.ssn_id) {
-                let gid = TaskGID {
-                    ssn_id: ssn_id.clone(),
-                    task_id,
-                };
-                let active = self
-                    .get_session_ptr(ssn_id.clone())
-                    .await
-                    .and_then(|session| {
-                        let ssn = lock_ptr!(session)?;
-                        ssn.active_task(task_id)
-                    });
-                if let Ok(Some(_)) = active {
-                    match self.engine.retry_task(gid.clone()).await {
-                        Ok(task) => {
-                            // Update the in-memory session with the retried task
-                            if let Ok(ssn_ptr) = self.get_session_ptr(ssn_id.clone()).await {
-                                if let Ok(mut ssn) = lock_ptr!(ssn_ptr) {
-                                    if ssn.tasks.contains_key(&task.id) {
-                                        let _ = ssn.update_task(&task);
-                                    }
-                                }
-                            }
-                            tracing::info!(
-                                "Retried task {} for session {} due to executor {} cleanup",
-                                task_id,
-                                ssn_id,
-                                executor.id
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "Failed to retry task {} for session {}: {}",
-                                task_id,
-                                ssn_id,
-                                e
-                            );
-                        }
-                    }
-                }
-            }
-
-            // Delete the executor
             if let Err(e) = self.delete_executor(executor.id.clone()).await {
                 tracing::warn!("Failed to delete executor {}: {}", executor.id, e);
             } else {
@@ -1563,24 +1520,50 @@ impl Storage {
 
     pub async fn delete_executor(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Storage::delete_executor");
-        let _sessions = self.sessions.lock().await;
-        let has_mounts = match self.get_executor_ptr(id.clone()) {
-            Ok(current) => !lock_ptr!(current)?.volumes.is_empty(),
+        let sessions = self.sessions.lock().await;
+        let executor = match self.get_executor_ptr(id.clone()) {
+            Ok(current) => Some(lock_ptr!(current)?.clone()),
             // Preserve idempotent deletion while checking durable records
             // that have not been published in the in-memory registry.
-            Err(FlameError::NotFound(_)) => self
-                .engine
-                .get_executor(&id)
-                .await?
-                .is_some_and(|executor| !executor.volumes.is_empty()),
+            Err(FlameError::NotFound(_)) => self.engine.get_executor(&id).await?,
             Err(error) => return Err(error),
         };
         ensure!(
-            !has_mounts,
+            executor
+                .as_ref()
+                .is_none_or(|executor| executor.volumes.is_empty()),
             FlameError::InvalidState(format!(
                 "executor <{id}> has unresolved volume mount cleanup"
             ))
         )?;
+        // Reuse the session directory guard held for the mount check.
+        let retry_task = async |ssn_id: SessionID, task_id: TaskID| -> Result<(), FlameError> {
+            let Some(session) = sessions.get(&ssn_id) else {
+                return Ok(());
+            };
+            {
+                let current = lock_ptr!(session.ptr)?;
+                if current.is_closed() || current.active_task(task_id)?.is_none() {
+                    return Ok(());
+                }
+            }
+            let task = self.engine.retry_task(TaskGID { ssn_id, task_id }).await?;
+            let mut session = lock_ptr!(session.ptr)?;
+            if session.tasks.contains_key(&task.id) {
+                session.update_task(&task)?;
+            }
+            tracing::info!(
+                "Retried task {} for session {} due to executor {id} cleanup",
+                task.id,
+                task.ssn_id
+            );
+            Ok(())
+        };
+        if let Some((ssn_id, task_id)) =
+            executor.and_then(|executor| executor.ssn_id.zip(executor.task_id))
+        {
+            retry_task(ssn_id, task_id).await?;
+        }
         self.engine.delete_executor(&id).await?;
 
         let mut exe_map = lock_ptr!(self.executors)?;

@@ -393,6 +393,57 @@ async fn full_queue_waiter_can_finish_after_node_drains() {
 }
 
 #[tokio::test]
+async fn mismatch_drains_full_queue_before_waiting_for_executor_lock() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let node = create_test_node("mismatch-full-node");
+    controller.register_node(&node, &[]).await.unwrap();
+    controller
+        .register_application("test-app".into(), create_test_application())
+        .await
+        .unwrap();
+    let session = controller
+        .create_session(create_test_session_attr("mismatch-full-session"))
+        .await
+        .unwrap();
+    let executor = storage
+        .create_executor(node.name.clone(), session.id)
+        .await
+        .unwrap();
+    let (sender, _receiver) = controller
+        .get_node_channel(&node.name)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..256 {
+        sender.send(executor.clone()).await.unwrap();
+    }
+    let c = controller.clone();
+    let e = executor.clone();
+    let update = tokio::spawn(async move { c.register_executor(&e).await });
+    tokio::task::yield_now().await;
+    assert!(!update.is_finished());
+    assert!(tokio::time::timeout(
+        Duration::from_millis(50),
+        controller.storage.lock_executor(&executor.id)
+    )
+    .await
+    .is_err());
+
+    let result = tokio::time::timeout(Duration::from_secs(3), controller.register_node(&node, &[]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, RegisterNodeResult::InventoryMismatch);
+    tokio::time::timeout(Duration::from_secs(3), update)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(controller.get_executor(executor.id).is_err());
+}
+
+#[tokio::test]
 async fn missing_executor_is_deleted_and_its_task_is_retried() {
     let storage = create_test_storage().await;
     let controller = new_ptr(storage.clone());
@@ -452,7 +503,10 @@ async fn missing_executor_is_deleted_and_its_task_is_retried() {
             .is_err()
     );
 
-    controller.register_node(&node, &[]).await.unwrap();
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
 
     assert!(tokio::time::timeout(Duration::from_secs(1), waiting)
         .await
@@ -473,21 +527,15 @@ async fn missing_executor_is_deleted_and_its_task_is_retried() {
     );
     assert_eq!(lock_ptr!(pointer).unwrap().state, ExecutorState::Released);
     assert!(lock_ptr!(pointer).unwrap().volumes.is_empty());
-    let (_, receiver) = controller
-        .get_node_channel(&node.name)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), receiver.recv())
-            .await
-            .is_err()
+    assert!(controller.get_node_connection(&node.name).await.is_none());
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::Ok
     );
-    controller.register_node(&node, &[]).await.unwrap();
 }
 
 #[tokio::test]
-async fn cleanup_ack_fails_interrupted_task_without_retry() {
+async fn unregister_retries_assigned_task() {
     let storage = create_test_storage().await;
     let controller = new_ptr(storage.clone());
     let node = create_test_node("terminal-recovery-node");
@@ -513,7 +561,7 @@ async fn cleanup_ack_fails_interrupted_task_without_retry() {
         .await
         .unwrap();
     storage
-        .update_task_state(session_ptr, task_ptr, TaskState::Running, None)
+        .update_task_state(session_ptr.clone(), task_ptr, TaskState::Running, None)
         .await
         .unwrap();
     let mut executor = storage
@@ -525,10 +573,27 @@ async fn cleanup_ack_fails_interrupted_task_without_retry() {
     executor.task_id = Some(task.id);
     storage.update_executor(&executor).await.unwrap();
 
+    let mut waiting_executor = executor.clone();
+    waiting_executor.id = "waiting-executor".into();
+    waiting_executor.state = ExecutorState::Bound;
+    waiting_executor.task_id = None;
+    let waiting_executor = stdng::new_ptr(waiting_executor);
+    let mut waiting = Box::pin(controller.wait_for_task_ready(&session_ptr, &waiting_executor));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+            .await
+            .is_err()
+    );
+
     controller
         .unregister_executor(executor.id.clone())
         .await
         .unwrap();
+
+    assert!(tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap());
 
     assert_eq!(
         controller
@@ -536,7 +601,7 @@ async fn cleanup_ack_fails_interrupted_task_without_retry() {
             .await
             .unwrap()
             .state,
-        TaskState::Failed
+        TaskState::Pending
     );
     assert!(matches!(
         controller.get_executor(executor.id).unwrap_err(),
@@ -598,7 +663,7 @@ async fn test_register_node_rejects_a_new_node_that_reports_executors() {
 
     let result = controller.register_node(&node, &[reported]).await;
 
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
+    assert!(matches!(result, Ok(RegisterNodeResult::InventoryMismatch)));
     // Nothing was recorded for the rejected node.
     assert!(storage.get_node("new-busy-node").unwrap().is_none());
     assert!(matches!(
@@ -627,12 +692,11 @@ async fn test_register_node_rejects_executors_unknown_to_a_known_node() {
 
     let result = controller.register_node(&node, &[known, unknown]).await;
 
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
-    // The rejection changes nothing: the known executor is untouched.
-    assert_eq!(
-        controller.get_executor(known_id).unwrap().state,
-        ExecutorState::Binding
-    );
+    assert!(matches!(result, Ok(RegisterNodeResult::InventoryMismatch)));
+    assert!(matches!(
+        controller.get_executor(known_id),
+        Err(FlameError::NotFound(_))
+    ));
     assert!(matches!(
         controller.get_executor("unknown-executor".to_string()),
         Err(FlameError::NotFound(_))
@@ -697,4 +761,368 @@ async fn test_register_node_updates_node_info() {
     let stored_node = storage.get_node("update-node").unwrap().unwrap();
     assert_eq!(stored_node.capacity.cpu, 16);
     assert_eq!(stored_node.allocatable.memory, 28672);
+}
+
+#[tokio::test]
+async fn mismatch_retains_mounted_record_and_running_task() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "mounted-mismatch").await;
+    controller
+        .bind_executor_completed(id.clone(), None, None)
+        .await
+        .unwrap();
+    let task = controller
+        .create_task("mounted-mismatch".to_string(), None, None)
+        .await
+        .unwrap();
+    controller.launch_task(id.clone()).await.unwrap().unwrap();
+    let mut executor = controller.get_executor(id.clone()).unwrap();
+    executor.volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    storage.update_executor(&executor).await.unwrap();
+    assert!(matches!(
+        storage.delete_executor(id.clone()).await,
+        Err(FlameError::InvalidState(_))
+    ));
+
+    let node = create_test_node("bind-node");
+    let unknown = Executor {
+        id: "unknown-mounted-peer".into(),
+        node: node.name.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        controller
+            .register_node(&node, &[executor.clone(), unknown])
+            .await
+            .unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert_eq!(
+        storage.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+    let retained = controller.get_executor(id.clone()).unwrap();
+    assert_eq!(retained.state, ExecutorState::Releasing);
+    assert_eq!(retained.volumes, executor.volumes);
+    assert_eq!(retained.task_id, executor.task_id);
+    assert_eq!(retained.ssn_id, executor.ssn_id);
+    assert_eq!(
+        controller
+            .get_task("mounted-mismatch".into(), task.id)
+            .await
+            .unwrap()
+            .state,
+        TaskState::Running
+    );
+    // Matching IDs allow the node to reconnect while cleanup continues; the
+    // reported lifecycle state or empty mount list is not cleanup proof.
+    let mut reported = executor.clone();
+    reported.state = ExecutorState::Released;
+    reported.volumes.clear();
+    assert_eq!(
+        controller.register_node(&node, &[reported]).await.unwrap(),
+        RegisterNodeResult::Ok
+    );
+    let retained = controller.get_executor(id.clone()).unwrap();
+    assert_eq!(retained.state, ExecutorState::Releasing);
+    assert_eq!(retained.volumes, executor.volumes);
+    assert_eq!(retained.task_id, executor.task_id);
+    assert_eq!(retained.ssn_id, executor.ssn_id);
+    // After FEM completes local cleanup it omits the executor from a later
+    // registration. FSM can then clear its volume references and retry the task.
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(matches!(
+        controller.get_executor(id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        controller
+            .get_task("mounted-mismatch".into(), task.id)
+            .await
+            .unwrap()
+            .state,
+        TaskState::Pending
+    );
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::Ok
+    );
+}
+
+#[tokio::test]
+async fn mismatch_retained_mounted_executor_reloads_as_releasing() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "mounted-restart").await;
+    let mut executor = controller.get_executor(id.clone()).unwrap();
+    executor.volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    storage.update_executor(&executor).await.unwrap();
+    let node = create_test_node("bind-node");
+    let unknown = Executor {
+        id: "unknown-mounted-peer".into(),
+        node: node.name.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        controller
+            .register_node(&node, &[executor.clone(), unknown])
+            .await
+            .unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+
+    let recovered = crate::storage::new_ptr(storage.context()).await.unwrap();
+    recovered.load_data().await.unwrap();
+    let saved = {
+        lock_ptr!(recovered.get_executor_ptr(id).unwrap())
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(saved.state, ExecutorState::Releasing);
+    assert_eq!(saved.volumes, executor.volumes);
+    assert_eq!(saved.ssn_id, executor.ssn_id);
+    assert_eq!(saved.task_id, executor.task_id);
+    assert_eq!(
+        recovered.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+}
+
+#[tokio::test]
+async fn mismatch_cleans_mounted_record_absent_from_first_report() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "mounted-absent").await;
+    let mut executor = controller.get_executor(id.clone()).unwrap();
+    executor.volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    storage.update_executor(&executor).await.unwrap();
+    let node = create_test_node("bind-node");
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(matches!(
+        controller.get_executor(id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        storage.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::Ok
+    );
+}
+
+#[tokio::test]
+async fn partial_mismatch_cleanup_allows_matching_inventory_to_reconnect() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "partial-mismatch").await;
+    let remaining = storage
+        .create_executor("bind-node".into(), "partial-mismatch".into())
+        .await
+        .unwrap();
+    let root = storage
+        .context()
+        .cluster
+        .storage
+        .strip_prefix("fs://")
+        .unwrap();
+    let path = std::path::Path::new(root)
+        .join("nodes/bind-node/executors")
+        .join(&remaining.id);
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::write(&path, b"inject delete failure").unwrap();
+
+    let node = create_test_node("bind-node");
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(matches!(
+        controller.get_executor(id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert!(controller.get_executor(remaining.id.clone()).is_ok());
+    assert_eq!(
+        storage.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+
+    // A matching inventory can reconnect while FEM continues cleanup.
+    assert_eq!(
+        controller
+            .register_node(&node, std::slice::from_ref(&remaining))
+            .await
+            .unwrap(),
+        RegisterNodeResult::Ok
+    );
+    assert!(controller.get_executor(remaining.id.clone()).is_ok());
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(matches!(
+        controller.get_executor(remaining.id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::Ok
+    );
+}
+
+#[tokio::test]
+async fn mismatch_interrupts_task_waiter_and_rejects_new_allocation() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "waiting-mismatch").await;
+    controller
+        .bind_executor_completed(id.clone(), None, None)
+        .await
+        .unwrap();
+    let waiter = tokio::spawn({
+        let controller = controller.clone();
+        let id = id.clone();
+        async move { controller.launch_task(id).await }
+    });
+    tokio::task::yield_now().await;
+
+    let node = create_test_node("bind-node");
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    let stopped = tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stopped, Ok(None) | Err(FlameError::NotFound(_))));
+    assert!(matches!(
+        controller
+            .create_executor(node.name, "waiting-mismatch".into())
+            .await,
+        Err(FlameError::InvalidState(_))
+    ));
+}
+
+#[tokio::test]
+async fn unregister_waiting_on_mismatch_does_not_fail_retried_task() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "unregister-race").await;
+    controller
+        .bind_executor_completed(id.clone(), None, None)
+        .await
+        .unwrap();
+    let task = controller
+        .create_task("unregister-race".into(), None, None)
+        .await
+        .unwrap();
+    controller.launch_task(id.clone()).await.unwrap().unwrap();
+    let executor = controller.get_executor(id.clone()).unwrap();
+    let unregister;
+    {
+        let _node_guard = controller.storage.lock_executor(&id).await.unwrap();
+        unregister = tokio::spawn({
+            let controller = controller.clone();
+            let id = id.clone();
+            async move { controller.unregister_executor(id).await }
+        });
+        tokio::task::yield_now().await;
+        storage.delete_executors(&[executor]).await.unwrap();
+    }
+    unregister.await.unwrap().unwrap();
+    assert_eq!(
+        controller
+            .get_task("unregister-race".into(), task.id)
+            .await
+            .unwrap()
+            .state,
+        TaskState::Pending
+    );
+}
+
+#[tokio::test]
+async fn mismatch_retains_executor_if_task_retry_fails() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "retry-error").await;
+    controller
+        .bind_executor_completed(id.clone(), None, None)
+        .await
+        .unwrap();
+    let task = controller
+        .create_task("retry-error".into(), None, None)
+        .await
+        .unwrap();
+    controller.launch_task(id.clone()).await.unwrap().unwrap();
+    let root = storage
+        .context()
+        .cluster
+        .storage
+        .strip_prefix("fs://")
+        .unwrap();
+    let path = std::path::Path::new(root).join("sessions/retry-error/tasks.bin");
+    let data = std::fs::read(&path).unwrap();
+    std::fs::write(&path, []).unwrap();
+    let node = create_test_node("bind-node");
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(controller.get_executor(id.clone()).is_ok());
+    assert_eq!(
+        storage.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+    assert!(controller.unregister_executor(id.clone()).await.is_err());
+    assert!(controller.get_executor(id.clone()).is_ok());
+    std::fs::write(&path, data).unwrap();
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(matches!(
+        controller.get_executor(id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        controller
+            .get_task("retry-error".into(), task.id)
+            .await
+            .unwrap()
+            .state,
+        TaskState::Pending
+    );
 }

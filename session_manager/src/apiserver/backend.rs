@@ -31,7 +31,7 @@ use ::rpc::flame::v1 as rpc;
 use crate::apiserver::Flame;
 use crate::controller::ControllerPtr;
 use crate::model::{Executor, NodeConnectionPtr, NodeConnectionReceiver};
-use common::apis::{ExecutorState, FlameResult, Node, Shim, TaskResult};
+use common::apis::{ExecutorState, FlameResult, Node, RegisterNodeResult, Shim, TaskResult};
 use common::FlameError;
 
 /// Timeout for heartbeat in seconds. If no heartbeat is received within this
@@ -184,9 +184,20 @@ impl Backend for Flame {
                 .ok_or(FlameError::InvalidConfig("node is required".to_string()))?,
         );
 
-        // Convert reported executors from proto
-        let reported_executors: Vec<Executor> =
-            req.executors.into_iter().map(Executor::from).collect();
+        let reported_executors: Vec<Executor> = req
+            .executors
+            .into_iter()
+            .map(|executor| {
+                let metadata = executor
+                    .metadata
+                    .as_ref()
+                    .ok_or_else(|| Status::invalid_argument("executor metadata is required"))?;
+                if metadata.id.trim().is_empty() {
+                    return Err(Status::invalid_argument("executor id is required"));
+                }
+                Ok(executor.into())
+            })
+            .collect::<Result<_, Status>>()?;
 
         tracing::info!(
             "Registering node <{}> with {} executors",
@@ -195,11 +206,21 @@ impl Backend for Flame {
         );
 
         // Delegate all registration logic to controller
-        self.controller
+        let result = self
+            .controller
             .register_node(&node, &reported_executors)
             .await?;
-
-        Ok(Response::new(rpc::Result::default()))
+        let message = match result {
+            RegisterNodeResult::Ok => None,
+            RegisterNodeResult::InventoryMismatch => Some(format!(
+                "node <{}> executor inventory differs from Session Manager",
+                node.name
+            )),
+        };
+        Ok(Response::new(rpc::Result {
+            return_code: rpc::RegisterNodeResult::from(result) as i32,
+            message,
+        }))
     }
 
     /// Deprecated: Use `watch_node` streaming RPC instead for better efficiency.

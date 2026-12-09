@@ -28,8 +28,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 use common::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationState, CommonData, Event,
-    EventScope, ExecutorID, ExecutorState, FlameResult, Node, NodeState, Session,
-    SessionAttributes, SessionID, SessionPtr, SessionState, Signal, Task, TaskGID, TaskID,
+    EventScope, ExecutorID, ExecutorState, FlameResult, Node, NodeState, RegisterNodeResult,
+    Session, SessionAttributes, SessionID, SessionPtr, SessionState, Signal, Task, TaskGID, TaskID,
     TaskInput, TaskOptions, TaskPtr, TaskResult, TaskState,
 };
 
@@ -347,19 +347,12 @@ impl Controller {
     // Node Management
     // ========================================================================
 
-    /// Registers a node and aligns executor state.
-    ///
-    /// This is the main entry point for node registration. It:
-    /// 1. Registers/updates the node in storage (preserving existing state)
-    /// 2. Connects the node (creates in Connected state, calls on_connected)
-    /// 3. Compares reported executors with DB executors
-    /// 4. Releases orphaned executors (in DB but not reported)
-    /// 5. Sends all executors to the node for initial sync
+    /// Register a node when its executor inventory matches FSM's records.
     pub async fn register_node(
         &self,
         node: &Node,
         reported_executors: &[Executor],
-    ) -> Result<(), FlameError> {
+    ) -> Result<RegisterNodeResult, FlameError> {
         trace_fn!("Controller::register_node");
 
         // Check if node exists to preserve its state
@@ -371,19 +364,68 @@ impl Controller {
             .list_executors(Some(&ExecutorFilter::by_node(&node.name)))
             .await?;
 
-        // The node may only report executors this Session Manager knows. An unknown
-        // one is capacity nothing counts (a new node, or executors deleted while the
-        // node was away), so the site admin clears the node (for example by
-        // restarting it) before it joins. Nothing is stored for a rejected node.
-        let unknown = reported_executors
+        let reported_ids: HashSet<&str> = reported_executors
             .iter()
-            .filter(|reported| !db_executors.iter().any(|db_exec| db_exec.id == reported.id))
-            .count();
-        if unknown > 0 {
-            return Err(FlameError::InvalidState(format!(
-                "node <{}> reports {} executors unknown to Session Manager; clear them before it joins",
-                node.name, unknown
-            )));
+            .map(|executor| executor.id.as_str())
+            .collect();
+        let db_ids: HashSet<&str> = db_executors
+            .iter()
+            .map(|executor| executor.id.as_str())
+            .collect();
+        if reported_ids != db_ids {
+            if let Some(connection) = self.connection_manager.get_connection(&node.name).await {
+                self.connection_manager.drain(&connection).await?;
+            }
+            if existing_state.is_some() {
+                self.storage
+                    .update_node_state(&node.name, NodeState::NotReady)
+                    .await?;
+            }
+            for recorded in &db_executors {
+                let executor_lock = match self.storage.lock_executor(&recorded.id).await {
+                    Ok(guard) => guard,
+                    Err(FlameError::NotFound(_)) => continue,
+                    Err(error) => return Err(error),
+                };
+                let mut executor = {
+                    let mut executor = lock_ptr!(executor_lock)?;
+                    executor.signal = Some(Signal::Interrupt);
+                    executor.clone()
+                };
+                self.notifier
+                    .executors
+                    .notify(&executor.id, executor.id.clone())?;
+                if !executor.volumes.is_empty() && reported_ids.contains(executor.id.as_str()) {
+                    if executor.state != ExecutorState::Releasing {
+                        executor.set_state(ExecutorState::Releasing);
+                        if let Err(error) = self.storage.update_executor(&executor).await {
+                            tracing::warn!(executor_id = %executor.id, %error, "Failed to mark executor for cleanup");
+                        }
+                    }
+                    continue;
+                }
+                if !executor.volumes.is_empty() {
+                    executor.volumes.clear();
+                    match self.storage.update_executor(&executor).await {
+                        Ok(cleaned) => executor = cleaned,
+                        Err(error) => {
+                            tracing::warn!(executor_id = %executor.id, %error, "Failed to record executor volume cleanup");
+                            continue;
+                        }
+                    }
+                }
+                if let Err(error) = self.storage.delete_executor(executor.id.clone()).await {
+                    tracing::warn!(executor_id = %executor.id, %error, "Failed to clean mismatched executor");
+                    continue;
+                }
+                if let (Some(session), Some(task)) = (&executor.ssn_id, executor.task_id) {
+                    let _ = self.notifier.tasks.notify(session, task);
+                }
+                lock_ptr!(executor_lock)?.set_state(ExecutorState::Released);
+                self.notifier.executors.remove(&executor.id)?;
+            }
+            self.notify_scheduler();
+            return Ok(RegisterNodeResult::InventoryMismatch);
         }
 
         // Create node with preserved state (or use input state for new nodes)
@@ -402,56 +444,13 @@ impl Controller {
         // Connect node and get sender (creates connection if not exists, calls on_connected)
         let (sender, _receiver) = self.connection_manager.connect(&node.name).await?;
 
-        // Build sets for comparison
-        let reported_ids: HashSet<&str> = reported_executors
-            .iter()
-            .map(|executor| executor.id.as_str())
-            .collect();
-
-        // Absence from FEM confirms that local executor cleanup has completed.
-        // Remove the FSM record and retry any assigned task.
         for db_exec in &db_executors {
-            if !reported_ids.contains(db_exec.id.as_str()) {
-                tracing::info!(
-                    "Executor <{}> in DB but not reported by node <{}>. Removing executor.",
-                    db_exec.id,
-                    node.name
-                );
-                let executor_lock = match self.storage.lock_executor(&db_exec.id).await {
-                    Ok(guard) => guard,
-                    Err(FlameError::NotFound(_)) => continue,
-                    Err(error) => return Err(error),
-                };
-                let executor = executor_lock.clone();
-                let mut cleaned = { lock_ptr!(executor)?.clone() };
-                if !cleaned.volumes.is_empty() {
-                    cleaned.volumes.clear();
-                    cleaned = self.storage.update_executor(&cleaned).await?;
-                }
-                let deleted = self
-                    .storage
-                    .delete_executors(std::slice::from_ref(&cleaned))
-                    .await?;
-                if let (Some(session_id), Some(task_id)) = (&cleaned.ssn_id, cleaned.task_id) {
-                    let _ = self.notifier.tasks.notify(session_id, task_id);
-                }
-                ensure!(
-                    deleted.contains(&cleaned.id),
-                    FlameError::Internal(format!("failed to delete executor <{}>", cleaned.id))
-                )?;
-                lock_ptr!(executor)?.set_state(ExecutorState::Released);
-                self.notifier.executors.remove(&cleaned.id)?;
-                self.notify_scheduler();
-                continue;
-            }
-
-            // Only replay executors whose runtime was actually reported.
             if let Err(e) = sender.send(db_exec.clone()).await {
                 tracing::warn!("Failed to send executor <{}> to node: {:?}", db_exec.id, e);
             }
         }
 
-        Ok(())
+        Ok(RegisterNodeResult::Ok)
     }
 
     /// Gets the sender and receiver handles for a node's connection.
@@ -1401,51 +1400,22 @@ impl Controller {
             (*exe).clone()
         };
 
-        // Crash recovery is terminal in v1: after the node confirms targeted
-        // service destruction, fail the interrupted task instead of retrying it.
-        if let (Some(task_id), Some(ssn_id)) = (executor.task_id, executor.ssn_id.as_ref()) {
-            let task = match self
-                .storage
-                .get_task_ptr(TaskGID {
-                    ssn_id: ssn_id.clone(),
-                    task_id,
-                })
-                .await
-            {
-                Ok(task) => Some(task),
-                Err(FlameError::NotFound(_)) => None,
-                Err(error) => return Err(error),
-            };
-            if let Some(task) = task {
-                let ssn_ptr = self.storage.get_session_ptr(ssn_id.clone()).await?;
-                self.storage
-                    .update_task_state(
-                        ssn_ptr,
-                        task,
-                        TaskState::Failed,
-                        Some(format!(
-                            "Executor <{}> was lost; its service was destroyed without retry",
-                            executor.id
-                        )),
-                    )
-                    .await?;
-                let _ = self.notifier.tasks.notify(ssn_id, task_id);
-            }
-        }
-
         let next = stdng::new_ptr(executor.clone());
         let state = executors::from(self.storage.clone(), next.clone())?;
         state.unregister_executor().await?;
         // Unregister is FEM's acknowledgement that its service and journaled
         // mounts have been cleaned up, including restart recovery.
-        let cleaned = {
-            let mut next = lock_ptr!(next)?;
-            next.volumes.clear();
-            next.clone()
-        };
-        let cleaned = self.storage.update_executor(&cleaned).await?;
-        self.storage.delete_executor(id.clone()).await?;
+        let mut task_owner = executor.clone();
+        task_owner.volumes.clear();
+        let task_owner = self.storage.update_executor(&task_owner).await?;
+        self.storage.delete_executor(task_owner.id.clone()).await?;
+        if let (Some(session_id), Some(task_id)) = (&executor.ssn_id, executor.task_id) {
+            let _ = self.notifier.tasks.notify(session_id, task_id);
+        }
         // Existing waiters can retain the pointer after it leaves the map.
+        let mut cleaned = lock_ptr!(next)?.clone();
+        cleaned.volumes.clear();
+        cleaned.version = task_owner.version;
         *lock_ptr!(exe_ptr)? = cleaned.clone();
         self.notifier.executors.remove(&id)?;
 

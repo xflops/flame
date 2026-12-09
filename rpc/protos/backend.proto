@@ -11,6 +11,7 @@ option go_package = "github.com/flame-sh/flame/sdk/go/rpc/v1";
   e.g. register executor, invoke tasks and so on.
  */
 service Backend {
+  // Result.return_code contains a RegisterNodeResult value.
   rpc RegisterNode(RegisterNodeRequest) returns (Result) {}
   // Deprecated: Use WatchNode streaming RPC instead for better efficiency.
   // SyncNode uses polling which is less efficient than server-push.
@@ -85,6 +86,11 @@ message CompleteTaskRequest {
 message RegisterNodeRequest {
   Node node = 1;
   repeated Executor executors = 2;  // Current executors on this node for state alignment
+}
+
+enum RegisterNodeResult {
+  REGISTER_NODE_RESULT_OK = 0;
+  REGISTER_NODE_RESULT_INVENTORY_MISMATCH = 1;
 }
 
 message ReleaseNodeRequest {

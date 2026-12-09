@@ -617,6 +617,86 @@ async fn releasing_stops_runtime_before_unpublish_and_preserves_failed_cleanup()
     assert!(stdng::lock_ptr!(shared).unwrap().volume_manager.is_some());
 }
 
+#[tokio::test]
+async fn interrupted_executor_stays_in_inventory_until_volume_cleanup_succeeds() {
+    use crate::devices::gpu::GpuManager;
+    use crate::devices::DeviceManagers;
+    use crate::manager::ExecutorManager;
+    use common::apis::{ExecutorState, ResourceRequirement};
+    use stdng::{lock_ptr, new_ptr};
+
+    let directory = tempfile::tempdir().unwrap();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let fake = Arc::new(FakeNode {
+        journal: directory.path().join("journals/executor.json"),
+        fail_cleanup: AtomicBool::new(true),
+        consumers_stopped: Some(stopped.clone()),
+        ..Default::default()
+    });
+    let devices = Arc::new(DeviceManagers::with_gpu(
+        GpuManager::new()
+            .with_workdir(directory.path())
+            .with_inventory(vec!["GPU-a".into()])
+            .unwrap(),
+    ));
+    let volume_manager = manager(directory.path(), fake.clone()).await;
+    let manager = ExecutorManager::for_test(Default::default(), devices.clone());
+    let mut executor = crate::devices::test_executor(ResourceRequirement {
+        gpu: 1,
+        ..Default::default()
+    });
+    executor.id = "executor".into();
+    executor.assignments = devices.allocate(&executor).unwrap();
+    executor.dev_mgr = Some(devices);
+    executor.volume_manager = Some(Arc::new(volume_manager));
+    let (volume, mounts) = fixture();
+    executor.session = Some(executor_session(mounts));
+    executor.publish_volumes(&[volume]).await.unwrap();
+    executor.shim_instance = Some(stdng::async_ptr(StoppedRuntime(stopped.clone())));
+    executor.state = ExecutorState::Bound;
+    let shared = new_ptr(executor);
+    lock_ptr!(manager.executors)
+        .unwrap()
+        .insert("executor".into(), shared.clone());
+
+    // Mark the executor before starting its loop to deterministically exercise
+    // the interruption path instead of making a backend task RPC.
+    manager.interrupt_executors().unwrap();
+    crate::executor::start(manager.client.clone(), shared.clone()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while fake.unpublishes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(stopped.load(Ordering::SeqCst));
+    manager.reap_interrupted().unwrap();
+    assert!(lock_ptr!(manager.executors)
+        .unwrap()
+        .contains_key("executor"));
+    assert_ne!(lock_ptr!(shared).unwrap().state, ExecutorState::Released);
+    assert!(fake.journal.exists());
+    assert!(directory.path().join("gpu/executor.json").exists());
+
+    fake.fail_cleanup.store(false, Ordering::SeqCst);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while lock_ptr!(shared).unwrap().state != ExecutorState::Released {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    manager.reap_interrupted().unwrap();
+    // Local cleanup is sufficient even with an unreachable backend.
+    assert!(!lock_ptr!(manager.executors)
+        .unwrap()
+        .contains_key("executor"));
+    assert!(!fake.journal.exists());
+    assert!(!directory.path().join("gpu/executor.json").exists());
+    assert!(fake.unpublishes.load(Ordering::SeqCst) >= 2);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn recovery_preserves_publications_until_consumer_cleanup_succeeds() {

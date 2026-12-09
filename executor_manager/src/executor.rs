@@ -338,9 +338,11 @@ pub fn start(client: BackendClient, executor: ExecutorPtr) -> Result<(), FlameEr
             let result = tokio::select! {
                 result = wait_for_interrupt(&executor) => {
                     if let Err(error) = result {
-                        tracing::error!(%error, "Failed to check executor interrupt signal");
+                        tracing::error!(%error, "Failed to check executor interrupt flag");
                         return;
                     }
+                    tracing::warn!(executor_id = %exec.id, state = %exec.state,
+                        "Interrupting executor and cancelling its current operation");
                     if let Ok(mut shared) = lock_ptr!(executor) {
                         if shared.state != ExecutorState::Released {
                             shared.update(&state.executor());
@@ -400,8 +402,8 @@ async fn interrupt_executor(executor: &ExecutorPtr) {
         match result {
             Ok(()) => return,
             Err(error) => {
-                let current = executor.lock();
-                tracing::warn!(executor_id = %current.id, node = %current.node, %error,
+                let executor = executor.lock();
+                tracing::warn!(executor_id = %executor.id, node = %executor.node, %error,
                     "Failed to interrupt executor; retrying");
             }
         }
@@ -563,7 +565,7 @@ mod tests {
             ..Default::default()
         });
         metadata.assignments = devices.allocate(&metadata).unwrap();
-        metadata.dev_mgr = Some(devices.clone());
+        metadata.dev_mgr = Some(devices);
         metadata.state = ExecutorState::Releasing;
         let entered = Arc::new(Notify::new());
         let finish = Arc::new(Notify::new());
@@ -602,6 +604,92 @@ mod tests {
             .join(crate::devices::GPU)
             .join(format!("{id}.json"))
             .exists());
+    }
+
+    #[tokio::test]
+    async fn stopping_interrupts_inflight_destroy_and_preserves_its_state() {
+        let mut metadata = crate::devices::test_executor(ResourceRequirement::default());
+        metadata.state = ExecutorState::Releasing;
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        metadata.shim_instance = Some(async_ptr(DelayedDestroy {
+            fail_first: false,
+            entered: entered.clone(),
+            finish: finish.clone(),
+        }));
+        let executor = stdng::new_ptr(metadata);
+        start(BackendClient::default(), executor.clone()).unwrap();
+        entered.notified().await;
+        lock_ptr!(executor).unwrap().signal = Some(ExecutorSignal::Interrupted);
+        entered.notified().await;
+        finish.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock_ptr!(executor).unwrap().state != ExecutorState::Released {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(lock_ptr!(executor).unwrap().state, ExecutorState::Released);
+        assert!(lock_ptr!(executor).unwrap().shim_instance.is_none());
+    }
+
+    #[tokio::test]
+    async fn interrupted_worker_retries_failed_cleanup() {
+        let mut metadata = crate::devices::test_executor(ResourceRequirement::default());
+        metadata.state = ExecutorState::Bound;
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        metadata.shim_instance = Some(async_ptr(DelayedDestroy {
+            fail_first: true,
+            entered: entered.clone(),
+            finish: finish.clone(),
+        }));
+        let executor = stdng::new_ptr(metadata);
+        lock_ptr!(executor).unwrap().signal = Some(ExecutorSignal::Interrupted);
+        let worker = executor.clone();
+        tokio::spawn(async move { interrupt_executor(&worker).await });
+        entered.notified().await;
+        finish.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        assert_ne!(lock_ptr!(executor).unwrap().state, ExecutorState::Released);
+        finish.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while lock_ptr!(executor).unwrap().state != ExecutorState::Released {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn interrupted_executor_releases_without_backend() {
+        let mut metadata = crate::devices::test_executor(ResourceRequirement::default());
+        metadata.state = ExecutorState::Bound;
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        metadata.shim_instance = Some(async_ptr(DelayedDestroy {
+            fail_first: false,
+            entered: entered.clone(),
+            finish: finish.clone(),
+        }));
+        let executor = stdng::new_ptr(metadata);
+        lock_ptr!(executor).unwrap().signal = Some(ExecutorSignal::Interrupted);
+        start(BackendClient::default(), executor.clone()).unwrap();
+        entered.notified().await;
+        assert_ne!(lock_ptr!(executor).unwrap().state, ExecutorState::Released);
+        finish.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while lock_ptr!(executor).unwrap().state != ExecutorState::Released {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(lock_ptr!(executor).unwrap().state, ExecutorState::Released);
     }
 
     #[tokio::test]

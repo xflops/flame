@@ -523,7 +523,7 @@ impl Shim for HostShim {
                 "Host volume consumers require an executor cgroup for cleanup".into(),
             ));
         }
-        let mut instance = match Self::launch_instance(
+        let instance = match Self::launch_instance(
             app,
             &self.executor,
             &work_dir,
@@ -539,22 +539,20 @@ impl Shim for HostShim {
             }
         };
         self.cgroup = cgroup;
+        self.work_dir = Some(work_dir);
+        self.instance = Some(instance);
         perf_log!("process_spawned",
             executor = %self.executor.id,
             elapsed_ms = start.elapsed().as_secs_f64() * 1e3,
         );
         if let Err(error) = instance_client.connect().await {
             // Retain ownership if cleanup fails so the GPU assignment stays leased.
-            self.work_dir = Some(work_dir);
-            self.instance = Some(instance);
             self.destroy_instance().await.map_err(|cleanup| {
                 FlameError::Internal(format!("{error}; Host instance cleanup failed: {cleanup}"))
             })?;
             return Err(error);
         }
-        self.work_dir = Some(work_dir);
         self.instance_client = Some(instance_client);
-        self.instance = Some(instance);
         perf_log!("create_instance_end",
             executor = %self.executor.id,
             elapsed_ms = start.elapsed().as_secs_f64() * 1e3,
@@ -990,6 +988,33 @@ mod tests {
         instance.stop().await.unwrap();
         assert!(instance.child.try_wait().unwrap().is_some());
         assert!(instance.child.id().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn force_stop_reaps_process_ignoring_sigterm_without_waiting_for_grace_period() {
+        use tokio::io::AsyncReadExt;
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; printf ready; exec sleep 60"])
+            .stdout(Stdio::piped())
+            .current_dir(std::env::temp_dir())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut ready = [0_u8; 5];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut ready)
+            .await
+            .unwrap();
+        let mut instance = HostInstance::new(child);
+        tokio::time::timeout(Duration::from_secs(2), instance.stop_with_signal(true))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(instance.child.try_wait().unwrap().is_some());
     }
 
     #[cfg(unix)]

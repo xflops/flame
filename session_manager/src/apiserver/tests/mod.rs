@@ -14,6 +14,7 @@ limitations under the License.
 use super::*;
 use std::net::IpAddr;
 
+mod backend;
 mod frontend;
 
 #[test]

@@ -166,6 +166,7 @@ async fn executor_cleanup_does_not_retry_evicted_tasks() {
                 .unwrap();
             executor.ssn_id = Some(session_id.into());
             executor.task_id = Some(created.id);
+            storage.update_executor(&executor).await.unwrap();
             let deleted = storage
                 .delete_executors(std::slice::from_ref(&executor))
                 .await
@@ -178,6 +179,7 @@ async fn executor_cleanup_does_not_retry_evicted_tasks() {
             .unwrap();
         executor.ssn_id = Some("s".into());
         executor.task_id = Some(created.id);
+        storage.update_executor(&executor).await.unwrap();
         storage.close_session("s".into()).await.unwrap();
         // A stale assignment in a closed session must not block executor deletion.
         let deleted = storage

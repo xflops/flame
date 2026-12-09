@@ -102,17 +102,17 @@ impl From<rpc::Executor> for Executor {
 
 impl From<&rpc::Executor> for Executor {
     fn from(e: &rpc::Executor) -> Self {
-        let spec = e.spec.clone().unwrap();
-        let status = e.status.clone().unwrap();
-        let metadata = e.metadata.clone().unwrap();
+        let spec = e.spec.clone().unwrap_or_default();
+        let status = e.status.clone().unwrap_or_default();
+        let metadata = e.metadata.clone().unwrap_or_default();
 
-        let state = rpc::ExecutorState::try_from(status.state).unwrap().into();
+        let state = ExecutorState::from(status.state);
 
         Executor {
             id: metadata.id.clone(),
             version: metadata.version.unwrap_or(1),
             node: spec.node.clone(),
-            resreq: spec.resreq.unwrap().into(),
+            resreq: spec.resreq.unwrap_or_default().into(),
             shim: Shim::from(spec.shim()),
             application: spec.application.clone(),
             signal: None,
@@ -173,6 +173,33 @@ impl From<&Executor> for rpc::Executor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_executor_preserves_reported_fields_and_accepts_unknown_state() {
+        let original = Executor {
+            id: "executor".into(),
+            version: 7,
+            node: "node".into(),
+            application: "app".into(),
+            ssn_id: Some("session".into()),
+            state: ExecutorState::Bound,
+            ..Default::default()
+        };
+        let mut wire = rpc::Executor::from(&original);
+        let decoded = Executor::from(&wire);
+        assert_eq!(decoded.id, original.id);
+        assert_eq!(decoded.version, original.version);
+        assert_eq!(decoded.node, original.node);
+        assert_eq!(decoded.application, original.application);
+        assert_eq!(decoded.ssn_id, original.ssn_id);
+        assert_eq!(decoded.state, original.state);
+
+        wire.status.as_mut().unwrap().state = i32::MAX;
+        assert_eq!(Executor::from(&wire).state, ExecutorState::Unknown);
+        wire.spec = None;
+        wire.status = None;
+        assert_eq!(Executor::from(&wire).id, original.id);
+    }
 
     #[test]
     fn unbinding_detects_departure_and_session_ownership_change() {

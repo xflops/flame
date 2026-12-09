@@ -31,6 +31,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn register_node_result_round_trips_and_rejects_unknown_codes() {
+        use rpc::flame::v1 as rpc;
+        for result in [
+            RegisterNodeResult::Ok,
+            RegisterNodeResult::InventoryMismatch,
+        ] {
+            let wire = rpc::RegisterNodeResult::from(result);
+            assert_eq!(RegisterNodeResult::from(wire), result);
+            assert_eq!(RegisterNodeResult::try_from(wire as i32).unwrap(), result);
+        }
+        assert!(RegisterNodeResult::try_from(-1).is_err());
+    }
+
+    #[test]
     fn test_resreq_from_string() {
         let cases = vec![
             ("cpu=1,mem=256", (1, 256)),

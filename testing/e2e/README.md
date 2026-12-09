@@ -33,3 +33,26 @@ Configure the client endpoints through the normal Flame configuration or
 `FLAME_ENDPOINT` and `FLAME_CACHE_ENDPOINT`; the cache address must also be
 reachable from the executor. The Python installer on the worker must use the
 updated SDK. The tests use ordinary CPU capacity and need no GPU.
+
+## Node recovery after a drain timeout
+
+The opt-in `test_node_recovery.py` starts its own FSM and Host FEM processes
+with temporary configuration, serves a local test application, and forwards
+FEM's backend connection through a controllable local TCP proxy. The test
+severs and restores that connection, waits for the real drain timeout, and
+checks that the original FEM process rejoins and executes a replacement task.
+No existing cluster is used. The test requires local TCP and Unix sockets,
+Python dependencies for the current SDK, and the FSM and FEM debug binaries.
+
+Build and run from the repository root:
+
+```bash
+cargo build -p flame-session-manager -p flame-executor-manager --offline
+FLAME_E2E_NODE_RECOVERY=1 PYTHONPATH=testing/e2e/src:sdk/python/src \
+  sdk/python/.venv/bin/python -m pytest testing/e2e/tests/test_node_recovery.py -q
+```
+
+The fixture uses the default 30-second drain timeout and FEM reconnect backoff;
+allow at least five minutes for the test and its process teardown. It writes
+test data to pytest's temporary directory and stops its own service processes.
+The standard E2E CI jobs do not currently run this opt-in fixture.
