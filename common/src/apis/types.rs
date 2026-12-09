@@ -186,6 +186,13 @@ pub struct FlameResult {
     pub message: Option<String>,
 }
 
+/// Codes carried in the result of node registration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegisterNodeResult {
+    Ok,
+    InventoryMismatch,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TaskResult {
     pub state: TaskState,

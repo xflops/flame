@@ -546,7 +546,12 @@ fn cycle(controller: &ControllerPtr, options: &PluginsOptions) -> Result<(), Fla
     tokio_test::block_on(DispatchAction::new_ptr().execute(&mut ctx))?;
     tokio_test::block_on(AllocateAction::new_ptr().execute(&mut ctx))?;
     for executor in tokio_test::block_on(controller.list_executors(None))? {
-        if executor.state == common::apis::ExecutorState::Void {
+        if executor.state == common::apis::ExecutorState::Void
+            && controller
+                .storage()
+                .get_node(&executor.node)?
+                .is_some_and(|node| node.state == common::apis::NodeState::Ready)
+        {
             tokio_test::block_on(controller.register_executor(&executor))?;
         }
     }

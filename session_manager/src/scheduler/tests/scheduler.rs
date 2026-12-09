@@ -647,7 +647,9 @@ fn test_void_executor_on_a_node_that_is_not_ready_is_not_reused() -> Result<(), 
     let session = session_with_task(&controller)?;
     // An executor left behind on the dead node, as the incident did.
     let stranded = tokio_test::block_on(
-        controller.create_executor("node_dead".to_string(), session.id.clone()),
+        controller
+            .storage()
+            .create_executor("node_dead".to_string(), session.id.clone()),
     )?;
     tokio_test::block_on(
         controller

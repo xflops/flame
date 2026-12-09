@@ -25,7 +25,7 @@ use tokio::time::{interval, timeout};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Streaming;
 
-use common::apis::{Node, NodeInfo};
+use common::apis::{Node, NodeInfo, RegisterNodeResult};
 use common::ctx::FlameClusterContext;
 use common::FlameError;
 use rpc::flame::v1 as proto;
@@ -34,7 +34,7 @@ use stdng::{lock_ptr, MutexPtr};
 use crate::client::BackendClient;
 use crate::devices::DeviceManagers;
 use crate::executor::{Executor, ExecutorPtr};
-use crate::manager::{ExecutorManager, ExecutorMessage};
+use crate::manager::ExecutorManager;
 
 /// Default interval between heartbeats in seconds.
 const DEFAULT_HEARTBEAT_INTERVAL_SECS: u64 = 5;
@@ -48,6 +48,23 @@ const MAX_RECONNECT_INTERVAL_SECS: u64 = 30;
 /// Timeout for receiving responses from the server.
 const RESPONSE_TIMEOUT_SECS: u64 = 10;
 
+enum StreamError {
+    Connection(FlameError),
+    Executor(FlameError),
+}
+
+impl From<FlameError> for StreamError {
+    fn from(error: FlameError) -> Self {
+        Self::Connection(error)
+    }
+}
+
+impl From<stdng::Error> for StreamError {
+    fn from(error: stdng::Error) -> Self {
+        Self::Connection(error.into())
+    }
+}
+
 /// Manages the bidirectional WatchNode stream lifecycle.
 ///
 /// The StreamHandler is responsible for:
@@ -56,7 +73,7 @@ const RESPONSE_TIMEOUT_SECS: u64 = 10;
 /// - Sending periodic heartbeats with current node status
 /// - Handling reconnection with exponential backoff
 /// - Processing executor state notifications from the server
-/// - Forwarding executor updates to the manager for action derivation
+/// - Applying executor updates through the manager in stream order
 #[derive(Clone)]
 pub struct StreamHandler {
     /// A clone of the executor manager: its configuration (what the node reports about it, such
@@ -88,19 +105,19 @@ impl StreamHandler {
         })
     }
 
-    /// Runs the stream handler, forwarding executor updates to the manager.
+    /// Runs the stream handler and applies executor updates through the manager.
     ///
     /// This method establishes the WatchNode stream and continuously
     /// processes responses from the server. On stream failure, it
     /// attempts to reconnect with exponential backoff.
     ///
     /// This is a long-running, self-recovering task that handles errors
-    /// internally and never returns under normal operation.
-    pub async fn run(&mut self, executor_tx: mpsc::Sender<ExecutorMessage>) {
+    /// internally and returns if applying an executor update fails.
+    pub async fn run(&mut self) -> Result<(), FlameError> {
         let mut current_reconnect_interval = self.reconnect_interval;
 
         loop {
-            match self.run_stream(&executor_tx).await {
+            match self.run_stream().await {
                 Ok(()) => {
                     // Stream closed gracefully, reset reconnect interval
                     current_reconnect_interval = self.reconnect_interval;
@@ -112,7 +129,8 @@ impl StreamHandler {
                         node_name
                     );
                 }
-                Err(e) => {
+                Err(StreamError::Executor(error)) => return Err(error),
+                Err(StreamError::Connection(e)) => {
                     let node_name = lock_ptr!(self.node)
                         .map(|n| n.name.clone())
                         .unwrap_or_else(|_| "unknown".to_string());
@@ -143,10 +161,7 @@ impl StreamHandler {
     /// 2. Start WatchNode stream and immediately send first heartbeat to identify the node
     /// 3. Server sends all executors on first heartbeat (initial sync)
     /// 4. Continue sending periodic heartbeats
-    async fn run_stream(
-        &mut self,
-        executor_tx: &mpsc::Sender<ExecutorMessage>,
-    ) -> Result<(), FlameError> {
+    async fn run_stream(&mut self) -> Result<(), StreamError> {
         // Get current node state
         // Inventory discovery may read sysfs; keep it off Tokio and outside the node lock.
         let mut info = tokio::task::spawn_blocking(NodeInfo::discover)
@@ -185,10 +200,22 @@ impl StreamHandler {
             node.name,
             current_executors.len()
         );
-        self.manager
+        match self
+            .manager
             .client
             .register_node(&node, &current_executors)
-            .await?;
+            .await?
+        {
+            RegisterNodeResult::Ok => {}
+            RegisterNodeResult::InventoryMismatch => {
+                self.interrupt_executors().await?;
+                return Err(FlameError::InvalidState(format!(
+                    "executor inventory mismatch on node <{}>; local executors cleaned",
+                    node.name
+                ))
+                .into());
+            }
+        }
 
         // Create channels for the bidirectional stream
         let (request_tx, request_rx) = mpsc::channel::<proto::WatchNodeRequest>(32);
@@ -220,12 +247,23 @@ impl StreamHandler {
         let heartbeat_handle = tokio::spawn(handler.send_heartbeats(heartbeat_tx));
 
         // Process responses
-        let result = self.process_responses(response_stream, executor_tx).await;
+        let result = self.process_responses(response_stream).await;
 
         // Cancel heartbeat task
         heartbeat_handle.abort();
 
         result
+    }
+
+    pub(crate) async fn interrupt_executors(&self) -> Result<(), FlameError> {
+        self.manager.interrupt_executors()?;
+        loop {
+            self.manager.reap_interrupted()?;
+            if lock_ptr!(self.manager.executors)?.is_empty() {
+                return Ok(());
+            }
+            tokio::time::sleep(self.reconnect_interval).await;
+        }
     }
 
     async fn send_heartbeats(self, heartbeat_tx: mpsc::Sender<proto::WatchNodeRequest>) {
@@ -273,10 +311,9 @@ impl StreamHandler {
 
     /// Processes responses from the server stream.
     async fn process_responses(
-        &self,
+        &mut self,
         mut stream: Streaming<proto::WatchNodeResponse>,
-        executor_tx: &mpsc::Sender<ExecutorMessage>,
-    ) -> Result<(), FlameError> {
+    ) -> Result<(), StreamError> {
         loop {
             match timeout(
                 Duration::from_secs(RESPONSE_TIMEOUT_SECS * 3), // Allow for missed heartbeats
@@ -285,10 +322,11 @@ impl StreamHandler {
             .await
             {
                 Ok(Ok(Some(response))) => {
-                    if let Some(msg) = self.handle_response(response)? {
-                        executor_tx.send(msg).await.map_err(|e| {
-                            FlameError::Internal(format!("Failed to send executor: {}", e))
-                        })?;
+                    if let Some(executor) = self.handle_response(response)? {
+                        self.manager
+                            .handle_executor_update(executor)
+                            .await
+                            .map_err(StreamError::Executor)?;
                     }
                 }
                 Ok(Ok(None)) => {
@@ -296,10 +334,10 @@ impl StreamHandler {
                     return Ok(());
                 }
                 Ok(Err(e)) => {
-                    return Err(FlameError::Network(format!("Stream error: {}", e)));
+                    return Err(FlameError::Network(format!("Stream error: {}", e)).into());
                 }
                 Err(_) => {
-                    return Err(FlameError::Network("Response timeout".to_string()));
+                    return Err(FlameError::Network("Response timeout".to_string()).into());
                 }
             }
         }
@@ -307,12 +345,11 @@ impl StreamHandler {
 
     /// Handles a single response from the server.
     ///
-    /// Returns an ExecutorMessage if the response contains an executor update,
-    /// which the caller is responsible for forwarding to the manager.
+    /// Returns the executor update, if present, for the manager to apply.
     fn handle_response(
         &self,
         response: proto::WatchNodeResponse,
-    ) -> Result<Option<ExecutorMessage>, FlameError> {
+    ) -> Result<Option<Executor>, FlameError> {
         match response.response {
             Some(proto::watch_node_response::Response::Executor(proto_executor)) => {
                 let executor: Executor = Executor::try_from(&proto_executor)?;
@@ -323,7 +360,7 @@ impl StreamHandler {
                     executor.state
                 );
 
-                Ok(Some(ExecutorMessage::Update(executor)))
+                Ok(Some(executor))
             }
             Some(proto::watch_node_response::Response::Ack(ack)) => {
                 tracing::trace!(
@@ -571,8 +608,7 @@ mod tests {
             let response = proto::WatchNodeResponse {
                 response: Some(proto::watch_node_response::Response::Executor(encoded)),
             };
-            let Some(ExecutorMessage::Update(decoded)) = handler.handle_response(response).unwrap()
-            else {
+            let Some(decoded) = handler.handle_response(response).unwrap() else {
                 panic!("expected executor update");
             };
             assert_eq!(decoded.id, executor.id);

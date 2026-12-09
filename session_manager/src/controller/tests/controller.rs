@@ -13,6 +13,78 @@ limitations under the License.
 
 use super::*;
 
+#[tokio::test]
+async fn release_idle_executor_on_not_ready_node() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "not-ready-release").await;
+    controller
+        .bind_session_completed(id.clone(), None)
+        .await
+        .unwrap();
+    controller.unbind_executor(id.clone()).await.unwrap();
+    controller
+        .unbind_executor_completed(id.clone())
+        .await
+        .unwrap();
+    storage
+        .update_node_state("bind-node", NodeState::NotReady)
+        .await
+        .unwrap();
+
+    controller.release_executor(id.clone()).await.unwrap();
+    assert_eq!(
+        controller.get_executor(id).unwrap().state,
+        ExecutorState::Releasing
+    );
+}
+
+#[tokio::test]
+async fn mismatch_prevents_late_bind_and_unbind_completion() {
+    for unbinding in [false, true] {
+        let storage = create_test_storage().await;
+        let controller = new_ptr(storage.clone());
+        let id = create_binding_executor(
+            &controller,
+            if unbinding { "late-unbind" } else { "late-bind" },
+        )
+        .await;
+        if unbinding {
+            controller
+                .bind_session_completed(id.clone(), None)
+                .await
+                .unwrap();
+            controller.unbind_executor(id.clone()).await.unwrap();
+        }
+        let pending = {
+            let _node_guard = controller.storage.lock_executor(&id).await.unwrap();
+            let worker = controller.clone();
+            let executor_id = id.clone();
+            let pending = tokio::spawn(async move {
+                if unbinding {
+                    worker.unbind_executor_completed(executor_id).await
+                } else {
+                    worker.bind_session_completed(executor_id, None).await
+                }
+            });
+            tokio::task::yield_now().await;
+            storage
+                .update_node_state("bind-node", NodeState::NotReady)
+                .await
+                .unwrap();
+            let mut retained = controller.get_executor(id.clone()).unwrap();
+            retained.state = ExecutorState::Releasing;
+            storage.update_executor(&retained).await.unwrap();
+            pending
+        };
+        assert!(pending.await.unwrap().is_err());
+        assert_eq!(
+            controller.get_executor(id).unwrap().state,
+            ExecutorState::Releasing
+        );
+    }
+}
+
 #[test]
 fn task_options_reject_invalid_affinity_keys() {
     assert!(Controller::validate_task_options(&TaskOptions {
@@ -236,6 +308,65 @@ async fn unregister_executor_is_idempotent() {
         controller.get_executor(id),
         Err(FlameError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn unregister_retries_after_task_retry_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = FlameClusterContext {
+        cluster: FlameCluster {
+            storage: format!("fs://{}", directory.path().display()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let controller = new_ptr(crate::storage::new_ptr(&config).await.unwrap());
+    let session_id = "unregister-retry";
+    let id = create_binding_executor(&controller, session_id).await;
+    controller
+        .bind_executor_completed(id.clone(), None, None)
+        .await
+        .unwrap();
+    let task = controller
+        .create_task(session_id.into(), None, None)
+        .await
+        .unwrap();
+    controller.launch_task(id.clone()).await.unwrap();
+    let mut executor = controller.get_executor(id.clone()).unwrap();
+    executor.state = ExecutorState::Releasing;
+    controller
+        .storage()
+        .update_executor(&executor)
+        .await
+        .unwrap();
+
+    let path = directory
+        .path()
+        .join("sessions")
+        .join(session_id)
+        .join("tasks.bin");
+    let original = std::fs::read(&path).unwrap();
+    std::fs::write(&path, []).unwrap();
+    let result = controller.unregister_executor(id.clone()).await;
+    std::fs::write(&path, original).unwrap();
+    assert!(result.is_err());
+    let retained = controller.get_executor(id.clone()).unwrap();
+    assert_eq!(retained.state, ExecutorState::Releasing);
+    assert_eq!(retained.task_id, Some(task.id));
+
+    controller.unregister_executor(id.clone()).await.unwrap();
+    assert!(matches!(
+        controller.get_executor(id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        controller
+            .get_task(session_id.into(), task.id)
+            .await
+            .unwrap()
+            .state,
+        TaskState::Pending
+    );
 }
 
 #[tokio::test]

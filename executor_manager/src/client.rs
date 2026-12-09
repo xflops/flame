@@ -28,7 +28,8 @@ use ::rpc::flame::v1::{
 
 use crate::executor::Executor;
 use common::apis::{
-    Application, FlameResult, Node, ResourceRequirement, Session, Shim, TaskContext, TaskResult,
+    Application, FlameResult, Node, RegisterNodeResult, ResourceRequirement, Session, Shim,
+    TaskContext, TaskResult,
 };
 use common::ctx::FlameClusterContext;
 use common::net::host_for_uri;
@@ -98,18 +99,25 @@ impl BackendClient {
         &mut self,
         node: &Node,
         executors: &[Executor],
-    ) -> Result<(), FlameError> {
+    ) -> Result<RegisterNodeResult, FlameError> {
         let req = RegisterNodeRequest {
             node: Some(node.clone().into()),
             executors: executors.iter().map(rpc::Executor::from).collect(),
         };
 
-        self.client
+        let result = self
+            .client
             .register_node(req)
             .await
-            .map_err(FlameError::from)?;
-
-        Ok(())
+            .map_err(FlameError::from)?
+            .into_inner();
+        RegisterNodeResult::try_from(result.return_code).map_err(|_| {
+            FlameError::InvalidState(format!(
+                "node registration failed with result code {}: {}",
+                result.return_code,
+                result.message.unwrap_or_default()
+            ))
+        })
     }
 
     /// # Deprecated

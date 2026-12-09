@@ -515,6 +515,135 @@ mod delete_executor {
 
 mod delete_executors {
     use super::*;
+    use crate::apis::{Executor, TaskState, VolumeMount};
+
+    async fn running_executor(storage: &storage::StoragePtr) -> (Executor, i64) {
+        storage
+            .create_session(create_session_attr("cleanup-session"))
+            .await
+            .unwrap();
+        storage
+            .register_node(&create_test_node("cleanup-node"))
+            .await
+            .unwrap();
+        let task = storage
+            .create_task("cleanup-session".into(), None, None)
+            .await
+            .unwrap();
+        let session = storage
+            .get_session_ptr("cleanup-session".into())
+            .await
+            .unwrap();
+        let task_ptr = storage.get_task_ptr(task.gid()).await.unwrap();
+        storage
+            .update_task_state(session, task_ptr, TaskState::Running, None)
+            .await
+            .unwrap();
+        let mut executor = storage
+            .create_executor("cleanup-node".into(), "cleanup-session".into())
+            .await
+            .unwrap();
+        executor.ssn_id = Some("cleanup-session".into());
+        executor.task_id = Some(task.id);
+        storage.update_executor(&executor).await.unwrap();
+        (executor, task.id)
+    }
+
+    #[tokio::test]
+    async fn direct_delete_retries_assigned_task() {
+        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        let (executor, task_id) = running_executor(&storage).await;
+        storage.delete_executor(executor.id.clone()).await.unwrap();
+        assert!(storage.get_executor_ptr(executor.id).is_err());
+        assert_eq!(
+            storage
+                .get_task("cleanup-session".into(), task_id)
+                .await
+                .unwrap()
+                .state,
+            TaskState::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn mounted_executor_does_not_retry_task_before_cleanup() {
+        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        let (mut executor, task_id) = running_executor(&storage).await;
+        executor.volumes.insert(
+            "workspace".into(),
+            VolumeMount {
+                source: None,
+                mount_path: "/workspace".into(),
+                read_only: false,
+            },
+        );
+        storage.update_executor(&executor).await.unwrap();
+        assert!(storage
+            .delete_executors(std::slice::from_ref(&executor))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(storage.get_executor_ptr(executor.id.clone()).is_ok());
+        assert_eq!(
+            storage
+                .get_task("cleanup-session".into(), task_id)
+                .await
+                .unwrap()
+                .state,
+            TaskState::Running
+        );
+        executor.volumes.clear();
+        storage.update_executor(&executor).await.unwrap();
+        assert_eq!(
+            storage
+                .delete_executors(std::slice::from_ref(&executor))
+                .await
+                .unwrap(),
+            vec![executor.id]
+        );
+        assert_eq!(
+            storage
+                .get_task("cleanup-session".into(), task_id)
+                .await
+                .unwrap()
+                .state,
+            TaskState::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_task_retry_retains_executor_for_later_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = test_context();
+        ctx.cluster.storage = format!("fs://{}", root.path().display());
+        let storage = storage::new_ptr(&ctx).await.unwrap();
+        let (executor, task_id) = running_executor(&storage).await;
+        let path = root.path().join("sessions/cleanup-session/tasks.bin");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, []).unwrap();
+        assert!(storage
+            .delete_executors(std::slice::from_ref(&executor))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(storage.get_executor_ptr(executor.id.clone()).is_ok());
+        std::fs::write(&path, original).unwrap();
+        assert_eq!(
+            storage
+                .delete_executors(std::slice::from_ref(&executor))
+                .await
+                .unwrap(),
+            vec![executor.id]
+        );
+        assert_eq!(
+            storage
+                .get_task("cleanup-session".into(), task_id)
+                .await
+                .unwrap()
+                .state,
+            TaskState::Pending
+        );
+    }
 
     #[tokio::test]
     async fn deletes_multiple_executors() {

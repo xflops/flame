@@ -16,6 +16,15 @@ use rpc::flame::v1 as rpc;
 use super::types::*;
 use super::{Volume, VolumeAttributes, VolumeMount, VolumeState};
 
+impl From<RegisterNodeResult> for rpc::RegisterNodeResult {
+    fn from(result: RegisterNodeResult) -> Self {
+        match result {
+            RegisterNodeResult::Ok => Self::Ok,
+            RegisterNodeResult::InventoryMismatch => Self::InventoryMismatch,
+        }
+    }
+}
+
 impl From<ResourceRequirement> for rpc::ResourceRequirement {
     fn from(req: ResourceRequirement) -> Self {
         Self {
