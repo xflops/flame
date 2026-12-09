@@ -385,6 +385,89 @@ mod delete_executor {
     use super::*;
 
     #[tokio::test]
+    async fn storage_update_and_delete_do_not_reacquire_lifecycle_lock() {
+        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        storage
+            .register_node(&create_test_node("guard-node"))
+            .await
+            .unwrap();
+        storage
+            .create_session(create_session_attr("guard-session"))
+            .await
+            .unwrap();
+        let mut executor = storage
+            .create_executor("guard-node".into(), "guard-session".into())
+            .await
+            .unwrap();
+        let _guard = storage.lock_executor(&executor.id).await.unwrap();
+        executor.volumes.insert(
+            "data".into(),
+            crate::apis::VolumeMount {
+                source: None,
+                mount_path: "/data".into(),
+                read_only: false,
+            },
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            storage.update_executor(&executor),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        executor.volumes.clear();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            storage.update_executor(&executor),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            storage.delete_executor(executor.id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_lock_rejects_an_executor_replaced_while_waiting() {
+        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        storage
+            .register_node(&create_test_node("lock-node"))
+            .await
+            .unwrap();
+        storage
+            .create_session(create_session_attr("lock-session"))
+            .await
+            .unwrap();
+        let executor = storage
+            .create_executor("lock-node".into(), "lock-session".into())
+            .await
+            .unwrap();
+        let id = executor.id.clone();
+        let mut waiting = Box::pin(storage.lock_executor(&id));
+        {
+            let _guard = storage.lock_executor(&id).await.unwrap();
+            std::future::poll_fn(|context| {
+                assert!(std::future::Future::poll(waiting.as_mut(), context).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            lock_ptr!(storage.executors).unwrap().insert(
+                id.clone(),
+                std::sync::Arc::new(storage::ExecutorEntry::new(stdng::new_ptr(executor))),
+            );
+        }
+        assert!(matches!(
+            waiting.await,
+            Err(crate::FlameError::InvalidState(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn deletes_executor_from_storage() {
         let ctx = test_context();
         let storage = storage::new_ptr(&ctx).await.unwrap();

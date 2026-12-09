@@ -682,6 +682,24 @@ async fn scheduler_unbind_wakes_task_wait_and_preserves_pending_work() {
 }
 
 #[tokio::test]
+async fn interrupt_does_not_wait_for_executor_lifecycle_lock() {
+    let (controller, executor_id) = bound_task_waiter(0).await;
+    let guard = controller
+        .storage
+        .lock_executor(&executor_id)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        controller.interrupt_executor(executor_id.clone()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(lock_ptr!(guard.clone()).unwrap().is_interrupted());
+}
+
+#[tokio::test]
 async fn cancelled_launch_waiting_for_executor_lock_keeps_task_pending() {
     let (controller, executor_id) = bound_task_waiter(0).await;
     let task = controller
@@ -695,7 +713,8 @@ async fn cancelled_launch_waiting_for_executor_lock_keeps_task_pending() {
         .unwrap();
     {
         let _guard = controller
-            .lock_executor_updates(&executor_id)
+            .storage
+            .lock_executor(&executor_id)
             .await
             .unwrap();
         let cloned = controller.clone();
@@ -742,7 +761,8 @@ async fn concurrent_launches_do_not_assign_two_tasks_to_one_executor() {
     let (first, second);
     {
         let _guard = controller
-            .lock_executor_updates(&executor_id)
+            .storage
+            .lock_executor(&executor_id)
             .await
             .unwrap();
         let c = controller.clone();

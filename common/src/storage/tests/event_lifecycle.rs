@@ -146,9 +146,13 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
             let mut sessions = storage.sessions.lock().await;
             let shared = sessions
                 .entry(snapshot.id.clone())
-                .or_insert_with(|| stdng::new_ptr(snapshot.clone()))
+                .or_insert_with(|| {
+                    Arc::new(super::super::SessionEntry::new(stdng::new_ptr(
+                        snapshot.clone(),
+                    )))
+                })
                 .clone();
-            let session = lock_ptr!(shared).unwrap();
+            let session = lock_ptr!(shared.ptr).unwrap();
             storage.setup_session(&session, None).unwrap();
         }
         assert!(Arc::ptr_eq(
@@ -168,9 +172,13 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
             let mut sessions = storage.sessions.lock().await;
             let shared = sessions
                 .entry(snapshot.id.clone())
-                .or_insert_with(|| stdng::new_ptr(snapshot.clone()))
+                .or_insert_with(|| {
+                    Arc::new(super::super::SessionEntry::new(stdng::new_ptr(
+                        snapshot.clone(),
+                    )))
+                })
                 .clone();
-            let session = lock_ptr!(shared).unwrap();
+            let session = lock_ptr!(shared.ptr).unwrap();
             assert!(matches!(
                 storage.setup_session(&session, None),
                 Err(FlameError::InvalidState(_))
@@ -186,7 +194,7 @@ async fn delayed_open_preserves_cached_tasks_and_observes_close() {
 
 /// Checks publication retains the async session map during event setup.
 struct SetupLockCheck {
-    sessions: stdng::AsyncPtr<HashMap<SessionID, SessionPtr>>,
+    sessions: stdng::AsyncPtr<HashMap<SessionID, Arc<super::super::SessionEntry>>>,
     inner: MemoryEventManager,
     calls: std::sync::atomic::AtomicUsize,
 }

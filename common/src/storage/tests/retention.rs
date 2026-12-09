@@ -389,12 +389,12 @@ async fn resource_pages_preserve_state_priority_and_creation_order() {
         ] {
             executors.insert(
                 id.into(),
-                stdng::new_ptr(Executor {
+                Arc::new(super::super::ExecutorEntry::new(stdng::new_ptr(Executor {
                     id: id.into(),
                     node: node.into(),
                     state,
                     ..Default::default()
-                }),
+                }))),
             );
         }
     }

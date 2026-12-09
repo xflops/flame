@@ -498,7 +498,7 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
 #[tokio::test]
 async fn none_history_survives_closed_handoff_until_explicit_deletion() {
     let mut storage = storage("none").await;
-    storage.max_sessions = Some(1);
+    storage.max_sessions = Some(stdng::async_ptr(1));
     let ssn = session(&storage).await;
     let created = storage.create_task("s".into(), None, None).await.unwrap();
     storage
