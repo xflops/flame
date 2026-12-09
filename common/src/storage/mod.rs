@@ -33,7 +33,7 @@ use crate::apis::{
     Application, ApplicationAttributes, ApplicationID, ApplicationPtr, ApplicationState, Event,
     EventScope, ExecutorID, ExecutorState, Node, NodePtr, NodeState, Session, SessionAttributes,
     SessionID, SessionPtr, SessionState, Shim, Task, TaskGID, TaskID, TaskInput, TaskOptions,
-    TaskPtr, TaskResult, TaskState, VolumePtr,
+    TaskPtr, TaskResult, TaskState,
 };
 use crate::ctx::FlameClusterContext;
 use crate::FlameError;
@@ -75,17 +75,35 @@ fn selected_pointers<T>(
     }
 }
 
+struct StorageEntry<T> {
+    ptr: MutexPtr<T>,
+    lock: AsyncPtr<MutexPtr<T>>,
+}
+
+impl<T> StorageEntry<T> {
+    fn new(ptr: MutexPtr<T>) -> Self {
+        Self {
+            lock: stdng::async_ptr(ptr.clone()),
+            ptr,
+        }
+    }
+}
+
+type ExecutorEntry = StorageEntry<Executor>;
+type SessionEntry = StorageEntry<Session>;
+type VolumeEntry = StorageEntry<crate::apis::Volume>;
+
 #[derive(Clone)]
 pub struct Storage {
     context: FlameClusterContext,
     engine: EnginePtr,
-    sessions: AsyncPtr<HashMap<SessionID, SessionPtr>>,
-    executors: MutexPtr<HashMap<ExecutorID, ExecutorPtr>>,
+    sessions: AsyncPtr<HashMap<SessionID, Arc<SessionEntry>>>,
+    executors: MutexPtr<HashMap<ExecutorID, Arc<ExecutorEntry>>>,
     nodes: MutexPtr<HashMap<String, NodePtr>>,
     applications: MutexPtr<HashMap<String, ApplicationPtr>>,
-    volumes: AsyncPtr<HashMap<String, VolumePtr>>,
+    volumes: AsyncPtr<HashMap<String, Arc<VolumeEntry>>>,
     event_manager: EventManagerPtr,
-    max_sessions: Option<usize>,
+    max_sessions: Option<AsyncPtr<usize>>,
 }
 
 pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameError> {
@@ -105,7 +123,7 @@ pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameEr
         applications: stdng::new_ptr(HashMap::new()),
         volumes: stdng::async_ptr(HashMap::new()),
         event_manager,
-        max_sessions: config.cluster.limits.max_sessions,
+        max_sessions: config.cluster.limits.max_sessions.map(stdng::async_ptr),
     }))
 }
 
@@ -152,27 +170,52 @@ impl Storage {
             .cloned()
             .collect::<Vec<_>>();
         let mut sessions = Vec::new();
-        for shared in live {
-            let session = lock_ptr!(shared)?;
+        for entry in live {
+            let guard = entry.lock.lock().await;
+            let id = { lock_ptr!(guard)?.id.clone() };
+            if !self
+                .sessions
+                .lock()
+                .await
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry))
+            {
+                continue;
+            }
+            let session = lock_ptr!(guard)?;
             if !session.is_suspended() {
                 sessions.push(session.clone());
             }
         }
         let executors = lock_ptr!(self.executors)?
             .values()
-            .map(|ptr| Ok((*lock_ptr!(ptr)?).clone()))
+            .map(|entry| Ok((*lock_ptr!(entry.ptr)?).clone()))
             .collect::<Result<Vec<_>, FlameError>>()?;
         let nodes = lock_ptr!(self.nodes)?
             .values()
             .map(|ptr| Ok((*lock_ptr!(ptr)?).clone()))
             .collect::<Result<Vec<_>, FlameError>>()?;
-        let volumes = self
+        let volume_entries = self
             .volumes
             .lock()
             .await
-            .values()
-            .map(|ptr| Ok((*lock_ptr!(ptr)?).clone()))
-            .collect::<Result<Vec<_>, FlameError>>()?;
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect::<Vec<_>>();
+        let mut volumes = Vec::with_capacity(volume_entries.len());
+        for (name, entry) in volume_entries {
+            let _guard = entry.lock.lock().await;
+            if !self
+                .volumes
+                .lock()
+                .await
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry))
+            {
+                continue;
+            }
+            volumes.push(lock_ptr!(entry.ptr)?.clone());
+        }
         Ok(StorageSnapshot {
             applications,
             sessions,
@@ -225,7 +268,10 @@ impl Storage {
             }
             {
                 let mut directory = self.sessions.lock().await;
-                directory.insert(session.id.clone(), stdng::new_ptr(session));
+                directory.insert(
+                    session.id.clone(),
+                    Arc::new(SessionEntry::new(stdng::new_ptr(session))),
+                );
             }
         }
 
@@ -262,7 +308,10 @@ impl Storage {
                 };
 
             let mut exe_map = lock_ptr!(self.executors)?;
-            exe_map.insert(executor.id.clone(), ExecutorPtr::new(executor.into()));
+            exe_map.insert(
+                executor.id.clone(),
+                Arc::new(ExecutorEntry::new(ExecutorPtr::new(executor.into()))),
+            );
         }
 
         Ok(())
@@ -278,18 +327,26 @@ impl Storage {
         Ok(session)
     }
 
+    /// Serialize capacity changes through commit when a limit is configured.
+    async fn lock_max_sessions(&self) -> Option<tokio::sync::MutexGuard<'_, usize>> {
+        match &self.max_sessions {
+            Some(limit) => Some(limit.lock().await),
+            None => None,
+        }
+    }
+
     /// Reject when the Open count among cached pointers is already at the limit.
-    /// The caller holds the map.
+    /// The caller holds the map and, when configured, the limit guard.
     fn ensure_open_capacity<'a>(
-        &self,
-        cached: impl IntoIterator<Item = &'a SessionPtr>,
+        limit: Option<&usize>,
+        cached: impl IntoIterator<Item = &'a Arc<SessionEntry>>,
     ) -> Result<(), FlameError> {
-        let Some(max) = self.max_sessions else {
+        let Some(&max) = limit else {
             return Ok(());
         };
         let mut open = 0;
         for session in cached {
-            if lock_ptr!(session)?.is_open() {
+            if lock_ptr!(session.ptr)?.is_open() {
                 open += 1;
             }
         }
@@ -430,7 +487,7 @@ impl Storage {
         let exe_map = lock_ptr!(self.executors)?;
         let execs = exe_map.values();
         for exec in execs {
-            let exec = lock_ptr!(exec)?;
+            let exec = lock_ptr!(exec.ptr)?;
             if exec.node == node.name {
                 res.push(Executor {
                     volumes: exec.volumes.clone(),
@@ -556,29 +613,30 @@ impl Storage {
             attr.volumes.values().all(|mount| mount.source.is_none()),
             FlameError::InvalidConfig("volume sources are assigned by the worker".into())
         )?;
+        let limit = self.lock_max_sessions().await;
         let mut directory = self.sessions.lock().await;
         ensure!(
             !directory.contains_key(&attr.id),
             FlameError::AlreadyExist(format!("session <{}>", attr.id))
         )?;
-        self.ensure_open_capacity(directory.values())?;
+        Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
         let session = self.engine.create_session(attr).await?;
         event_result(
             self.event_manager.setup_events(EventScope::from(&session)),
             "create",
             &session.id,
         );
-        directory.insert(session.id.clone(), stdng::new_ptr(session.clone()));
+        directory.insert(
+            session.id.clone(),
+            Arc::new(SessionEntry::new(stdng::new_ptr(session.clone()))),
+        );
         Ok(session)
     }
 
     /// Close a session in any non-closed state.
     pub async fn close_session(&self, id: SessionID) -> Result<Session, FlameError> {
-        let directory = self.sessions.lock().await;
-        let shared = directory
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| FlameError::NotFound(format!("session <{id}>")))?;
+        let guard = self.lock_session(&id).await?;
+        let shared = guard.clone();
         {
             let session = lock_ptr!(shared)?;
             if session.is_closed() {
@@ -648,23 +706,22 @@ impl Storage {
             state != SessionState::Closed,
             FlameError::InvalidState("use close_session to close a session".into())
         )?;
-        let directory = self.sessions.lock().await;
-        let ssn_ptr = directory
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| FlameError::NotFound(format!("session <{id}>")))?;
-        ensure!(
-            !lock_ptr!(ssn_ptr)?.is_closed(),
-            FlameError::InvalidState(format!("Session <{id}> is closed"))
-        )?;
-
-        let was_open = lock_ptr!(ssn_ptr)?.is_open();
-        if state == SessionState::Open && !was_open {
-            self.ensure_open_capacity(directory.values())?;
-        }
-        // Pause launches immediately when leaving Open, but never admit work
-        // into a resumed session before its underlying state commits.
+        let guard = self.lock_session(&id).await?;
+        let ssn_ptr = guard.clone();
+        // A failed suspension may restore Open, so capacity admission must
+        // remain reserved until the engine result is reconciled.
+        let limit = self.lock_max_sessions().await;
         let previous = {
+            let directory = self.sessions.lock().await;
+            ensure!(
+                !lock_ptr!(ssn_ptr)?.is_closed(),
+                FlameError::InvalidState(format!("Session <{id}> is closed"))
+            )?;
+            let was_open = lock_ptr!(ssn_ptr)?.is_open();
+            if state == SessionState::Open && !was_open {
+                Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
+            }
+            // Stop launches before suspension I/O; publish resumption after commit.
             let mut session = lock_ptr!(ssn_ptr)?;
             let previous = session.status.state;
             if state != SessionState::Open {
@@ -696,13 +753,8 @@ impl Storage {
     }
 
     pub async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
-        let shared = {
-            let directory = self.sessions.lock().await;
-            directory
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| FlameError::NotFound(format!("Session <{id}> not found")))?
-        };
+        let guard = self.lock_session(&id).await?;
+        let shared = guard.clone();
         let mut session = lock_ptr!(shared)?.clone();
         session.events = event_result(
             self.event_manager
@@ -721,16 +773,36 @@ impl Storage {
         inspect: impl FnOnce(Option<&SessionPtr>) -> Result<R, FlameError>,
     ) -> Result<R, FlameError> {
         let sessions = self.sessions.lock().await;
-        inspect(sessions.get(id))
+        inspect(sessions.get(id).map(|entry| &entry.ptr))
     }
 
     pub async fn get_session_ptr(&self, id: SessionID) -> Result<SessionPtr, FlameError> {
-        self.with_session_ptr(&id, |session| {
-            session
-                .cloned()
-                .ok_or_else(|| FlameError::NotFound(id.clone()))
-        })
-        .await
+        let guard = self.lock_session(&id).await?;
+        Ok(guard.clone())
+    }
+
+    /// Lock one current session without holding the directory while waiting.
+    async fn lock_session(
+        &self,
+        id: &SessionID,
+    ) -> Result<tokio::sync::OwnedMutexGuard<SessionPtr>, FlameError> {
+        let entry = self
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| FlameError::NotFound(format!("Session <{id}> not found")))?;
+        let guard = entry.lock.clone().lock_owned().await;
+        ensure!(
+            self.sessions
+                .lock()
+                .await
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry)),
+            FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+        )?;
+        Ok(guard)
     }
 
     pub async fn open_session(
@@ -743,19 +815,34 @@ impl Storage {
                 .is_none_or(|attr| attr.volumes.values().all(|mount| mount.source.is_none())),
             FlameError::InvalidConfig("volume sources are assigned by the worker".into())
         )?;
-        let mut directory = self.sessions.lock().await;
-        let cached = directory.get(&id).cloned();
-        if let Some(shared) = cached {
-            let session = lock_ptr!(shared)?;
-            return self.setup_session(&session, spec.as_ref());
-        }
-        self.ensure_open_capacity(directory.values())?;
-        let session = self.engine.open_session(id, spec.clone()).await?;
-        let shared = directory
-            .entry(session.id.clone())
-            .or_insert_with(|| stdng::new_ptr(session))
-            .clone();
-        let session = lock_ptr!(shared)?;
+        let existing = self.sessions.lock().await.get(&id).cloned();
+        let entry = if let Some(existing) = existing {
+            existing
+        } else {
+            let limit = self.lock_max_sessions().await;
+            let mut directory = self.sessions.lock().await;
+            if let Some(existing) = directory.get(&id) {
+                existing.clone()
+            } else {
+                Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
+                let session = self.engine.open_session(id, spec.clone()).await?;
+                let result = self.setup_session(&session, spec.as_ref());
+                directory.insert(
+                    session.id.clone(),
+                    Arc::new(SessionEntry::new(stdng::new_ptr(session))),
+                );
+                return result;
+            }
+        };
+        let _guard = entry.lock.lock().await;
+        let directory = self.sessions.lock().await;
+        ensure!(
+            directory
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry)),
+            FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+        )?;
+        let session = lock_ptr!(entry.ptr)?;
         self.setup_session(&session, spec.as_ref())
     }
 
@@ -788,11 +875,8 @@ impl Storage {
     }
 
     pub async fn get_task_ptr(&self, gid: TaskGID) -> Result<TaskPtr, FlameError> {
-        let ssn_map = self.sessions.lock().await;
-        let ssn_ptr = ssn_map
-            .get(&gid.ssn_id)
-            .ok_or(FlameError::NotFound(gid.ssn_id.to_string()))?;
-
+        let guard = self.lock_session(&gid.ssn_id).await?;
+        let ssn_ptr = guard.clone();
         let ssn = lock_ptr!(ssn_ptr)?;
         let task_ptr = ssn
             .tasks
@@ -803,17 +887,12 @@ impl Storage {
     }
 
     pub async fn delete_session(&self, shared: &SessionPtr) -> Result<Session, FlameError> {
-        let mut sessions = self.sessions.lock().await;
         let id = { lock_ptr!(shared)?.id.clone() };
-        {
-            let current = sessions
-                .get(&id)
-                .ok_or_else(|| FlameError::NotFound(format!("Session <{id}> was removed")))?;
-            ensure!(
-                Arc::ptr_eq(current, shared),
-                FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
-            )?;
-        }
+        let guard = self.lock_session(&id).await?;
+        ensure!(
+            Arc::ptr_eq(&guard, shared),
+            FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+        )?;
         let previous = self.session_for_removal(shared)?;
         self.event_manager
             .remove_events(EventScope::from(&previous))?;
@@ -823,9 +902,10 @@ impl Storage {
             Err(error) => return Err(error),
         };
         self.remove_cached_session(shared, &removed.id)?;
+        let mut sessions = self.sessions.lock().await;
         if sessions
             .get(&removed.id)
-            .is_some_and(|current| Arc::ptr_eq(current, shared))
+            .is_some_and(|current| Arc::ptr_eq(&current.ptr, shared))
         {
             sessions.remove(&removed.id);
         }
@@ -833,17 +913,12 @@ impl Storage {
     }
 
     pub async fn stale_session(&self, shared: &SessionPtr) -> Result<(), FlameError> {
-        let mut sessions = self.sessions.lock().await;
         let id = { lock_ptr!(shared)?.id.clone() };
-        {
-            let current = sessions
-                .get(&id)
-                .ok_or_else(|| FlameError::NotFound(format!("Session <{id}> was removed")))?;
-            ensure!(
-                Arc::ptr_eq(current, shared),
-                FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
-            )?;
-        }
+        let guard = self.lock_session(&id).await?;
+        ensure!(
+            Arc::ptr_eq(&guard, shared),
+            FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
+        )?;
         let previous = self.session_for_removal(shared)?;
         self.event_manager
             .remove_events(EventScope::from(&previous))?;
@@ -852,9 +927,10 @@ impl Storage {
             Err(error) => return Err(error),
         }
         self.remove_cached_session(shared, &previous.id)?;
+        let mut sessions = self.sessions.lock().await;
         if sessions
             .get(&previous.id)
-            .is_some_and(|current| Arc::ptr_eq(current, shared))
+            .is_some_and(|current| Arc::ptr_eq(&current.ptr, shared))
         {
             sessions.remove(&previous.id);
         }
@@ -892,11 +968,29 @@ impl Storage {
     ) -> Result<Page<Session>, FlameError> {
         let shared = {
             let sessions = self.sessions.lock().await;
-            selected_pointers(&sessions, filter.and_then(|filter| filter.ids.as_deref()))
+            match filter.and_then(|filter| filter.ids.as_deref()) {
+                Some(ids) => ids
+                    .iter()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .filter_map(|id| sessions.get(id).cloned())
+                    .collect::<Vec<_>>(),
+                None => sessions.values().cloned().collect(),
+            }
         };
         let mut sessions = Vec::with_capacity(shared.len());
-        for session in shared {
-            sessions.push(lock_ptr!(session)?.metadata());
+        for entry in shared {
+            let guard = entry.lock.lock().await;
+            let id = { lock_ptr!(guard)?.id.clone() };
+            if self
+                .sessions
+                .lock()
+                .await
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry))
+            {
+                sessions.push(lock_ptr!(guard)?.metadata());
+            }
         }
         let retry_limits = self.session_retry_limits();
         sessions.retain(|session| {
@@ -936,9 +1030,17 @@ impl Storage {
         &self,
         filter: Option<&ExecutorFilter>,
     ) -> Result<Page<Executor>, FlameError> {
-        let shared = {
+        let shared: Vec<ExecutorPtr> = {
             let entries = lock_ptr!(self.executors)?;
-            selected_pointers(&entries, filter.and_then(|filter| filter.ids.as_deref()))
+            match filter.and_then(|filter| filter.ids.as_deref()) {
+                Some(ids) => ids
+                    .iter()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .filter_map(|id| entries.get(id).map(|entry| entry.ptr.clone()))
+                    .collect(),
+                None => entries.values().map(|entry| entry.ptr.clone()).collect(),
+            }
         };
         let mut executors = Vec::with_capacity(shared.len());
         for shared in shared {
@@ -1338,7 +1440,7 @@ impl Storage {
             for name in mounts.keys() {
                 if let Some(volume) = volumes.get(name) {
                     ensure!(
-                        lock_ptr!(volume)?.state != crate::apis::VolumeState::Deleting,
+                        lock_ptr!(volume.ptr)?.state != crate::apis::VolumeState::Deleting,
                         FlameError::InvalidState(format!("volume <{name}> is deleting"))
                     )?;
                 }
@@ -1366,7 +1468,7 @@ impl Storage {
 
         let mut exe_map = lock_ptr!(self.executors)?;
         let exe = ExecutorPtr::new(e.clone().into());
-        exe_map.insert(e.id.clone(), exe.clone());
+        exe_map.insert(e.id.clone(), Arc::new(ExecutorEntry::new(exe)));
 
         Ok(e.clone())
     }
@@ -1377,7 +1479,31 @@ impl Storage {
             .get(&id)
             .ok_or(FlameError::NotFound(id.to_string()))?;
 
-        Ok(exe.clone())
+        Ok(exe.ptr.clone())
+    }
+
+    /// Lock an executor's lifecycle and return its current shared pointer.
+    pub async fn lock_executor(
+        &self,
+        id: &ExecutorID,
+    ) -> Result<tokio::sync::OwnedMutexGuard<ExecutorPtr>, FlameError> {
+        let entry = {
+            let executors = lock_ptr!(self.executors)?;
+            executors
+                .get(id)
+                .cloned()
+                .ok_or_else(|| FlameError::NotFound(id.clone()))?
+        };
+        let guard = entry.lock.clone().lock_owned().await;
+        let executors = lock_ptr!(self.executors)?;
+        let current = executors
+            .get(id)
+            .ok_or_else(|| FlameError::NotFound(id.clone()))?;
+        ensure!(
+            Arc::ptr_eq(current, &entry),
+            FlameError::InvalidState(format!("executor <{id}> changed before update"))
+        )?;
+        Ok(guard)
     }
 
     /// Persist an executor update and return the revision assigned by the engine.
@@ -1409,7 +1535,7 @@ impl Storage {
                 }
                 if let Some(current) = volumes.get(name) {
                     ensure!(
-                        lock_ptr!(current)?.state != crate::apis::VolumeState::Deleting,
+                        lock_ptr!(current.ptr)?.state != crate::apis::VolumeState::Deleting,
                         FlameError::InvalidState(format!("volume <{name}> is deleting"))
                     )?;
                 }
@@ -1418,8 +1544,8 @@ impl Storage {
         let executor = self.engine.update_executor(executor).await?;
 
         let exe_map = lock_ptr!(self.executors)?;
-        if let Some(exe_ptr) = exe_map.get(&executor.id) {
-            let mut exe = lock_ptr!(exe_ptr)?;
+        if let Some(entry) = exe_map.get(&executor.id) {
+            let mut exe = lock_ptr!(entry.ptr)?;
             // Concurrent writes can finish publishing their cache entries in a
             // different order from the engine commits.
             if executor.version > exe.version {

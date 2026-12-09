@@ -18,9 +18,9 @@ use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct Gate {
-    started: tokio::sync::Notify,
-    release: tokio::sync::Notify,
+pub(super) struct Gate {
+    pub(super) started: tokio::sync::Notify,
+    pub(super) release: tokio::sync::Notify,
 }
 struct ControlledEngine {
     inner: EnginePtr,
@@ -34,14 +34,15 @@ struct ControlledEngine {
     volume_faults: Option<Arc<VolumeFaults>>,
 }
 #[derive(Default)]
-struct VolumeFaults {
-    reads: AtomicUsize,
-    fail_reads: AtomicBool,
-    fail_update_before_commit: AtomicBool,
-    fail_update_after_commit: AtomicBool,
-    create_gate: Option<Arc<Gate>>,
-    update_gate: Option<Arc<Gate>>,
-    delete_gate: Option<Arc<Gate>>,
+pub(super) struct VolumeFaults {
+    pub(super) reads: AtomicUsize,
+    pub(super) fail_reads: AtomicBool,
+    pub(super) fail_update_before_commit: AtomicBool,
+    pub(super) fail_update_after_commit: AtomicBool,
+    pub(super) create_gate: Option<Arc<Gate>>,
+    pub(super) update_gate: Option<Arc<Gate>>,
+    pub(super) update_gate_volume_id: Option<String>,
+    pub(super) delete_gate: Option<Arc<Gate>>,
 }
 
 #[async_trait::async_trait]
@@ -92,7 +93,12 @@ impl Engine for ControlledEngine {
         }
         let stored = self.inner.update_volume(volume).await?;
         if let Some(faults) = &self.volume_faults {
-            if let Some(gate) = &faults.update_gate {
+            if let Some(gate) = faults.update_gate.as_ref().filter(|_| {
+                faults
+                    .update_gate_volume_id
+                    .as_ref()
+                    .is_none_or(|id| id == &volume.id)
+            }) {
                 gate.started.notify_one();
                 gate.release.notified().await;
             }
@@ -346,7 +352,7 @@ fn attributes(id: &str) -> SessionAttributes {
 #[tokio::test]
 async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_capacity() {
     let mut storage = storage().await;
-    storage.max_sessions = Some(1);
+    storage.max_sessions = Some(stdng::async_ptr(1));
     storage.create_session(attributes("old")).await.unwrap();
     storage.create_task("old".into(), None, None).await.unwrap();
     let live = storage.get_session_ptr("old".into()).await.unwrap();
@@ -377,10 +383,15 @@ async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_cap
 #[tokio::test]
 async fn resume_is_not_visible_to_launch_observers_before_commit() {
     let mut storage = storage().await;
-    storage.max_sessions = Some(1);
+    storage.max_sessions = Some(stdng::async_ptr(1));
     storage.create_session(attributes("paused")).await.unwrap();
     storage
         .update_session_state("paused".into(), SessionState::Suspended)
+        .await
+        .unwrap();
+    storage.create_session(attributes("other")).await.unwrap();
+    storage
+        .update_session_state("other".into(), SessionState::Suspended)
         .await
         .unwrap();
     let retained = storage.get_session_ptr("paused".into()).await.unwrap();
@@ -406,30 +417,64 @@ async fn resume_is_not_visible_to_launch_observers_before_commit() {
         })
     };
     gate.started.notified().await;
-    // The cached resource remains restrictive while the async directory guard
-    // serializes lookups with the pending resume commit.
+    // The cached resource remains restrictive while its lifecycle guard
+    // serializes same-session reads with the pending resume commit.
     assert!(lock_ptr!(retained).unwrap().is_suspended());
-    assert!(storage.sessions.try_lock().is_err());
+    assert!(storage.sessions.try_lock().is_ok());
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        storage.get_session("other".into())
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .is_suspended());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        storage.create_task("other".into(), None, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let mut observed = std::pin::pin!(storage.get_session("paused".into()));
     std::future::poll_fn(|context| {
         assert!(std::future::Future::poll(observed.as_mut(), context).is_pending());
         std::task::Poll::Ready(())
     })
     .await;
+    let mut admitting = {
+        let storage = storage.clone();
+        tokio::spawn(async move { storage.create_session(attributes("admitted")).await })
+    };
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut admitting)
+            .await
+            .is_err()
+    );
     gate.release.notify_one();
     assert!(resuming.await.unwrap().is_err());
+    admitting.await.unwrap().unwrap();
     assert!(observed.await.unwrap().is_suspended());
-    assert!(storage.list_sessions(None).await.unwrap()[0].is_suspended());
-    assert!(storage.snapshot().await.unwrap().sessions.is_empty());
+    assert!(storage
+        .list_sessions(None)
+        .await
+        .unwrap()
+        .iter()
+        .find(|session| session.id == "paused")
+        .unwrap()
+        .is_suspended());
+    assert!(storage
+        .snapshot()
+        .await
+        .unwrap()
+        .sessions
+        .iter()
+        .all(|session| session.id != "paused" && session.id != "other"));
     assert!(storage
         .get_session("paused".into())
         .await
         .unwrap()
         .is_suspended());
-    storage
-        .create_session(attributes("admitted"))
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
@@ -512,7 +557,7 @@ fn exact_owner_filters_deduplicate_ids_without_locking_unrelated_history() {
     });
 }
 
-/// The async session map serializes removal, recreation and directory readers.
+/// Removal serializes operations on its session without blocking other sessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocked_delete_serializes_removers_and_same_id_recreation() {
     let mut storage = storage().await;
@@ -539,7 +584,7 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
         tokio::spawn(async move { storage.delete_session(&pointer).await })
     };
     gate.started.notified().await;
-    let directory_locked = storage.sessions.try_lock().is_err();
+    let directory_available = storage.sessions.try_lock().is_ok();
     let session_available = pointer.try_lock().is_some();
     let entered = Arc::new(tokio::sync::Notify::new());
     let mut second = {
@@ -553,12 +598,17 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
     };
     entered.notified().await;
     let waiting = tokio::time::timeout(std::time::Duration::from_millis(30), &mut second).await;
-    let mut recreating = {
-        let storage = storage.clone();
-        tokio::spawn(async move { storage.create_session(attributes("expired")).await })
-    };
-    let creation_waiting =
-        tokio::time::timeout(std::time::Duration::from_millis(30), &mut recreating).await;
+    let creation_result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        storage.create_session(attributes("expired")),
+    )
+    .await;
+    let mut opening = std::pin::pin!(storage.open_session("expired".into(), None));
+    std::future::poll_fn(|context| {
+        assert!(std::future::Future::poll(opening.as_mut(), context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
     let mut progress = {
         let storage = storage.clone();
         tokio::spawn(async move {
@@ -569,29 +619,29 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
             Ok::<_, FlameError>(())
         })
     };
-    let progress_waiting =
-        tokio::time::timeout(std::time::Duration::from_millis(30), &mut progress).await;
+    let progress_result =
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut progress).await;
     // Release before assertions so a regression cannot strand a waiting task.
     gate.release.notify_one();
     let removed = deleting.await.unwrap().unwrap();
     assert!(
-        directory_locked,
-        "removal did not retain the async session map during engine I/O"
+        directory_available,
+        "removal retained the session directory during engine I/O"
     );
     assert!(session_available, "session mutex crossed engine I/O");
     assert!(waiting.is_err(), "second remover bypassed admission");
     assert!(
-        creation_waiting.is_err(),
-        "same-ID creation bypassed admission"
+        matches!(creation_result, Ok(Err(FlameError::AlreadyExist(_)))),
+        "same-ID creation should report the entry while deletion is in progress"
     );
     assert!(
-        progress_waiting.is_err(),
-        "directory readers bypassed the pending metadata commit"
+        matches!(progress_result, Ok(Ok(Ok(())))),
+        "an unrelated session could not make progress"
     );
-    progress.await.unwrap().unwrap();
     assert!(second.await.unwrap().is_err());
     assert_eq!(removed.id, "expired");
-    recreating.await.unwrap().unwrap();
+    assert!(matches!(opening.await, Err(FlameError::NotFound(_))));
+    storage.create_session(attributes("expired")).await.unwrap();
     let replacement = storage.get_session_ptr("expired".into()).await.unwrap();
     assert!(!Arc::ptr_eq(&pointer, &replacement));
     assert!(storage
@@ -910,7 +960,7 @@ async fn executor_delete_checks_unpublished_durable_mounts_and_remains_idempoten
         .is_none());
 }
 
-fn volume_request() -> crate::apis::Volume {
+pub(super) fn volume_request() -> crate::apis::Volume {
     let mut volume = crate::apis::Volume::new(crate::apis::VolumeAttributes {
         name: "workspace".into(),
         driver: "nfs".into(),
@@ -924,13 +974,13 @@ fn volume_request() -> crate::apis::Volume {
     volume
 }
 
-async fn volume_storage(path: &std::path::Path) -> Storage {
+pub(super) async fn volume_storage(path: &std::path::Path) -> Storage {
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", path.display());
     (*new_ptr(&context).await.unwrap()).clone()
 }
 
-fn inject_volume_faults(storage: &mut Storage, faults: Arc<VolumeFaults>) {
+pub(super) fn inject_volume_faults(storage: &mut Storage, faults: Arc<VolumeFaults>) {
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
         close_error: false,
@@ -1310,7 +1360,15 @@ async fn same_uuid_updates_serialize_and_deleting_cannot_be_reopened() {
         gate.started.notified().await;
         // The first durable commit has not yet published its response. The
         // second same-UUID snapshot must wait rather than bypassing admission.
-        assert!(storage.volumes.try_lock().is_err());
+        assert!(storage.volumes.try_lock().is_ok());
+        let entry = storage
+            .volumes
+            .lock()
+            .await
+            .get(original.name())
+            .unwrap()
+            .clone();
+        assert!(entry.lock.try_lock().is_err());
         let stale_update = {
             let storage = storage.clone();
             let original = original.clone();

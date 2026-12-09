@@ -31,6 +31,7 @@ mod task;
 mod retention;
 
 mod concurrency;
+mod volume_parallel;
 
 mod volume_events;
 

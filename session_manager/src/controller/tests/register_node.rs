@@ -336,7 +336,7 @@ async fn full_update_queue_does_not_block_other_executors() {
     );
     tokio::time::timeout(
         Duration::from_secs(1),
-        controller.lock_executor_updates(&other.id),
+        controller.storage.lock_executor(&other.id),
     )
     .await
     .unwrap()

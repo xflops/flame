@@ -14,7 +14,7 @@ limitations under the License.
 pub mod snapshot;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -160,7 +160,6 @@ pub struct Controller {
     connection_manager: ConnectionManager<NodeCallbacks>,
     notifier: NotifyManagerPtr,
     gc: gc::State,
-    executor_locks: stdng::MutexPtr<HashMap<ExecutorID, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 pub type ControllerPtr = Arc<Controller>;
@@ -175,37 +174,10 @@ pub fn new_ptr(storage: StoragePtr) -> ControllerPtr {
         connection_manager: ConnectionManager::new(callbacks),
         notifier: NotifyManager::new_ptr(),
         gc,
-        executor_locks: stdng::new_ptr(HashMap::new()),
     })
 }
 
 impl Controller {
-    async fn lock_executor_updates(
-        &self,
-        id: &ExecutorID,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, FlameError> {
-        let executor = self.storage.get_executor_ptr(id.clone())?;
-        let lock = {
-            let mut locks = lock_ptr!(self.executor_locks)?;
-            locks.retain(|_, value| value.strong_count() > 0);
-            match locks.get(id).and_then(Weak::upgrade) {
-                Some(lock) => lock,
-                None => {
-                    let lock = Arc::new(tokio::sync::Mutex::new(()));
-                    locks.insert(id.clone(), Arc::downgrade(&lock));
-                    lock
-                }
-            }
-        };
-        let guard = lock.lock_owned().await;
-        let current = self.storage.get_executor_ptr(id.clone())?;
-        ensure!(
-            Arc::ptr_eq(&executor, &current),
-            FlameError::InvalidState(format!("executor <{id}> changed before update"))
-        )?;
-        Ok(guard)
-    }
-
     /// Send while holding the executor's lifecycle lock so a later update
     /// cannot pass it. Stop waiting if the connection drains or is replaced.
     async fn publish_executor_update(&self, executor: Executor) {
@@ -445,16 +417,12 @@ impl Controller {
                     db_exec.id,
                     node.name
                 );
-                let _executor_lock = match self.lock_executor_updates(&db_exec.id).await {
+                let executor_lock = match self.storage.lock_executor(&db_exec.id).await {
                     Ok(guard) => guard,
                     Err(FlameError::NotFound(_)) => continue,
                     Err(error) => return Err(error),
                 };
-                let executor = match self.storage.get_executor_ptr(db_exec.id.clone()) {
-                    Ok(executor) => executor,
-                    Err(FlameError::NotFound(_)) => continue,
-                    Err(error) => return Err(error),
-                };
+                let executor = executor_lock.clone();
                 let mut cleaned = { lock_ptr!(executor)?.clone() };
                 if !cleaned.volumes.is_empty() {
                     cleaned.volumes.clear();
@@ -830,8 +798,8 @@ impl Controller {
 
         // Serialize the initial creation with unregister. If another path
         // already removed the record, do not publish a stale creation.
-        let _executor_lock = self.lock_executor_updates(&executor.id).await?;
-        let current = self.get_executor(executor.id.clone())?;
+        let executor_lock = self.storage.lock_executor(&executor.id).await?;
+        let current = lock_ptr!(executor_lock)?.clone();
         ensure!(
             current.state == ExecutorState::Void,
             FlameError::InvalidState(format!(
@@ -860,17 +828,15 @@ impl Controller {
     }
 
     /// Prepare lifecycle changes privately; storage publishes them after saving.
-    fn clone_executor_ptr(&self, id: ExecutorID) -> Result<ExecutorPtr, FlameError> {
-        let executor = self.storage.get_executor_ptr(id)?;
+    fn clone_executor_ptr(&self, executor: &ExecutorPtr) -> Result<ExecutorPtr, FlameError> {
         let snapshot = lock_ptr!(executor)?.clone();
         Ok(stdng::new_ptr(snapshot))
     }
 
     pub async fn register_executor(&self, e: &Executor) -> Result<(), FlameError> {
         trace_fn!("Controller::register_executor");
-        let _executor_lock = self.lock_executor_updates(&e.id).await?;
-
-        let exe_ptr = self.clone_executor_ptr(e.id.clone())?;
+        let executor_lock = self.storage.lock_executor(&e.id).await?;
+        let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
         state.register_executor().await?;
         let executor = lock_ptr!(exe_ptr)?.clone();
@@ -1005,9 +971,8 @@ impl Controller {
 
     pub async fn bind_session(&self, id: ExecutorID, ssn_id: SessionID) -> Result<(), FlameError> {
         trace_fn!("Controller::bind_session");
-        let _executor_lock = self.lock_executor_updates(&id).await?;
-
-        let exe_ptr = self.clone_executor_ptr(id.clone())?;
+        let executor_lock = self.storage.lock_executor(&id).await?;
+        let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
 
         let ssn_ptr = self.storage.get_session_ptr(ssn_id).await?;
         let open = {
@@ -1062,9 +1027,8 @@ impl Controller {
         result: Option<FlameResult>,
     ) -> Result<(), FlameError> {
         trace_fn!("Controller::bind_session_completed");
-        let _executor_lock = self.lock_executor_updates(&id).await?;
-
-        let exe_ptr = self.clone_executor_ptr(id.clone())?;
+        let executor_lock = self.storage.lock_executor(&id).await?;
+        let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
 
         state.bind_session_completed(result).await?;
@@ -1137,8 +1101,8 @@ impl Controller {
                     Ok(Some(task))
                 }
                 Err(FlameError::NotFound(_)) => {
-                    let _executor_lock = self.lock_executor_updates(&id).await?;
-                    let exe_ptr = self.storage.get_executor_ptr(id.clone())?;
+                    let executor_lock = self.storage.lock_executor(&id).await?;
+                    let exe_ptr = executor_lock.clone();
                     Self::unassign_task(&exe_ptr, &gid)?;
                     let executor = { lock_ptr!(exe_ptr)?.clone() };
                     self.storage.update_executor(&executor).await?;
@@ -1176,8 +1140,8 @@ impl Controller {
 
             // Claim only after acquiring the executor lock: cancellation while
             // waiting for it must not remove a task from the pending index.
-            let _executor_lock = self.lock_executor_updates(&id).await?;
-            let exe_ptr = self.storage.get_executor_ptr(id.clone())?;
+            let executor_lock = self.storage.lock_executor(&id).await?;
+            let exe_ptr = executor_lock.clone();
             let assigned_task = {
                 let executor = lock_ptr!(exe_ptr)?;
                 if executor.ssn_id.as_ref() != Some(&ssn_id) {
@@ -1269,11 +1233,11 @@ impl Controller {
         attributes: Option<rpc::ExecutorAttributes>,
     ) -> Result<(), FlameError> {
         trace_fn!("Controller::complete_task");
-        let _executor_lock = self.lock_executor_updates(&id).await?;
+        let executor_lock = self.storage.lock_executor(&id).await?;
+        let exe_ptr = executor_lock.clone();
         let attributes = attributes
             .map(Self::validate_executor_attributes)
             .transpose()?;
-        let exe_ptr = self.storage.get_executor_ptr(id.clone())?;
         let (ssn_id, task_id, host) = {
             let exe = lock_ptr!(exe_ptr)?;
             (
@@ -1354,8 +1318,8 @@ impl Controller {
     /// Acknowledge the worker beginning its normal unbinding handshake.
     pub async fn unbind_executor(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Controller::unbind_executor");
-        let _executor_lock = self.lock_executor_updates(&id).await?;
-        let exe_ptr = self.clone_executor_ptr(id.clone())?;
+        let executor_lock = self.storage.lock_executor(&id).await?;
+        let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
         state.unbind_executor().await?;
 
@@ -1373,8 +1337,8 @@ impl Controller {
 
     pub async fn unbind_executor_completed(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Controller::unbind_executor_completed");
-        let _executor_lock = self.lock_executor_updates(&id).await?;
-        let exe_ptr = self.clone_executor_ptr(id.clone())?;
+        let executor_lock = self.storage.lock_executor(&id).await?;
+        let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
         // Session cleanup leaves executor-scoped publications reserved until
         // service destruction is acknowledged by unregister_executor.
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
@@ -1390,8 +1354,8 @@ impl Controller {
 
     pub async fn release_executor(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Controller::release_executor");
-        let _executor_lock = self.lock_executor_updates(&id).await?;
-        let exe_ptr = self.clone_executor_ptr(id.clone())?;
+        let executor_lock = self.storage.lock_executor(&id).await?;
+        let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
         state.release_executor().await?;
 
@@ -1425,19 +1389,12 @@ impl Controller {
 
     pub async fn unregister_executor(&self, id: ExecutorID) -> Result<(), FlameError> {
         trace_fn!("Controller::unregister_executor");
-        let _executor_lock = match self.lock_executor_updates(&id).await {
+        let executor_lock = match self.storage.lock_executor(&id).await {
             Ok(guard) => guard,
             Err(FlameError::NotFound(_)) => return Ok(()),
             Err(error) => return Err(error),
         };
-        let exe_ptr = match self.storage.get_executor_ptr(id.clone()) {
-            Ok(executor) => executor,
-            // Removal is idempotent: FEM can acknowledge an executor that SM
-            // already deleted without changing its normal cleanup workflow.
-            Err(FlameError::NotFound(_)) => return Ok(()),
-            Err(error) => return Err(error),
-        };
-
+        let exe_ptr = executor_lock.clone();
         // Get executor info before unregistering for notification
         let executor = {
             let exe = lock_ptr!(exe_ptr)?;

@@ -19,21 +19,40 @@ use crate::apis::{normalize_volume_name, Volume, VolumePtr, VolumeState};
 impl Storage {
     pub async fn get_volume_ptr(&self, name: &str) -> Result<VolumePtr, FlameError> {
         let name = normalize_volume_name(name)?;
-        self.volumes
+        let (entry, _guard) = self.lock_volume(&name).await?;
+        Ok(entry.ptr.clone())
+    }
+
+    /// Lock the current entry for a canonical name.
+    async fn lock_volume(
+        &self,
+        name: &str,
+    ) -> Result<(Arc<VolumeEntry>, tokio::sync::OwnedMutexGuard<VolumePtr>), FlameError> {
+        let entry = self
+            .volumes
             .lock()
             .await
-            .get(&name)
+            .get(name)
             .cloned()
-            .ok_or_else(|| FlameError::NotFound(format!("volume <{name}> not found")))
+            .ok_or_else(|| FlameError::NotFound(format!("volume <{name}> not found")))?;
+        let guard = entry.lock.clone().lock_owned().await;
+        let volumes = self.volumes.lock().await;
+        ensure!(
+            volumes
+                .get(name)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry)),
+            FlameError::NotFound(format!("volume <{name}> was removed or replaced"))
+        )?;
+        Ok((entry, guard))
     }
 
     pub(super) fn cache_volume(
-        volumes: &mut HashMap<String, VolumePtr>,
+        volumes: &mut HashMap<String, Arc<VolumeEntry>>,
         mut volume: Volume,
     ) -> Result<(), FlameError> {
         volume.events.clear();
-        if let Some(shared) = volumes.get(volume.name()) {
-            let mut current = lock_ptr!(shared)?;
+        if let Some(entry) = volumes.get(volume.name()) {
+            let mut current = lock_ptr!(entry.ptr)?;
             if current.id == volume.id {
                 if current.state == VolumeState::Deleting {
                     volume.state = VolumeState::Deleting;
@@ -42,7 +61,10 @@ impl Storage {
                 return Ok(());
             }
         }
-        volumes.insert(volume.name().to_string(), stdng::new_ptr(volume));
+        volumes.insert(
+            volume.name().to_string(),
+            Arc::new(VolumeEntry::new(stdng::new_ptr(volume))),
+        );
         Ok(())
     }
 
@@ -50,22 +72,33 @@ impl Storage {
     pub async fn create_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
         let mut proposed = volume.clone();
         proposed.attributes.name = normalize_volume_name(volume.name())?;
-        let mut volumes = self.volumes.lock().await;
-        if !volumes.contains_key(proposed.name()) {
-            match self._create_volume(&proposed, &mut volumes).await {
-                Ok(volume) => return Ok(volume),
-                // An uncertain earlier creation may have committed. The
-                // targeted update in _create_volume recovers its identity.
-                Err(FlameError::AlreadyExist(_)) => {}
-                Err(error) => return Err(error),
+        let entry = {
+            let mut volumes = self.volumes.lock().await;
+            if !volumes.contains_key(proposed.name()) {
+                match self._create_volume(&proposed, &mut volumes).await {
+                    Ok(volume) => return Ok(volume),
+                    // An uncertain earlier creation may have committed. The
+                    // targeted update in _create_volume recovers its identity.
+                    Err(FlameError::AlreadyExist(_)) => {}
+                    Err(error) => return Err(error),
+                }
             }
-        }
-        let current = {
-            let shared = volumes.get(proposed.name()).ok_or_else(|| {
+            volumes.get(proposed.name()).cloned().ok_or_else(|| {
                 FlameError::AlreadyExist(format!("volume <{}> already exists", proposed.name()))
-            })?;
-            lock_ptr!(shared)?.clone()
+            })?
         };
+        let _guard = entry.lock.lock().await;
+        let volumes = self.volumes.lock().await;
+        ensure!(
+            volumes
+                .get(proposed.name())
+                .is_some_and(|current| Arc::ptr_eq(current, &entry)),
+            FlameError::NotFound(format!(
+                "volume <{}> was removed or replaced",
+                proposed.name()
+            ))
+        )?;
+        let current = { lock_ptr!(entry.ptr)?.clone() };
         ensure!(
             current.attributes == proposed.attributes,
             FlameError::AlreadyExist(format!(
@@ -83,7 +116,7 @@ impl Storage {
     async fn _create_volume(
         &self,
         volume: &Volume,
-        volumes: &mut HashMap<String, VolumePtr>,
+        volumes: &mut HashMap<String, Arc<VolumeEntry>>,
     ) -> Result<Volume, FlameError> {
         let name = normalize_volume_name(volume.name())?;
         let stored = match self.engine.create_volume(volume).await {
@@ -122,20 +155,22 @@ impl Storage {
             .map(crate::apis::VolumeFilter::canonical_names)
             .transpose()?
             .flatten();
-        let shared = self
+        let keys = self
             .volumes
             .lock()
             .await
-            .values()
+            .keys()
+            .filter(|name| names.as_ref().is_none_or(|names| names.contains(*name)))
             .cloned()
             .collect::<Vec<_>>();
-        let mut volumes = shared
-            .into_iter()
-            .map(|shared| {
-                let volume = { lock_ptr!(shared)?.clone() };
-                Ok(volume)
-            })
-            .collect::<Result<Vec<_>, FlameError>>()?;
+        let mut volumes = Vec::with_capacity(keys.len());
+        for name in keys {
+            match self.get_volume_ptr(&name).await {
+                Ok(shared) => volumes.push(lock_ptr!(shared)?.clone()),
+                Err(FlameError::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
         volumes.retain(|volume| {
             names
                 .as_ref()
@@ -162,18 +197,87 @@ impl Storage {
     }
 
     pub async fn update_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
+        let name = normalize_volume_name(volume.name())?;
+        let entry = {
+            let mut volumes = self.volumes.lock().await;
+            match volumes.get(&name) {
+                Some(entry) => entry.clone(),
+                None => return self._update_volume(volume, &mut volumes).await,
+            }
+        };
+        let _guard = entry.lock.clone().lock_owned().await;
+        self.update_volume_entry(volume, &name, &entry).await
+    }
+
+    /// Update an existing volume while its entry lock excludes same-name changes.
+    async fn update_volume_entry(
+        &self,
+        volume: &Volume,
+        name: &str,
+        entry: &Arc<VolumeEntry>,
+    ) -> Result<Volume, FlameError> {
+        {
+            let volumes = self.volumes.lock().await;
+            ensure!(
+                volumes
+                    .get(name)
+                    .is_some_and(|current| Arc::ptr_eq(current, entry)),
+                FlameError::VersionMismatch("volume was replaced".into())
+            )?;
+            let mut current = lock_ptr!(entry.ptr)?;
+            ensure!(
+                current.id == volume.id,
+                FlameError::VersionMismatch("volume was replaced".into())
+            )?;
+            ensure!(
+                current.state != VolumeState::Deleting || volume.state == VolumeState::Deleting,
+                FlameError::InvalidState("volume deletion cannot be reversed".into())
+            )?;
+            // Block new mount admission before a deletion commit can suspend.
+            if volume.state == VolumeState::Deleting {
+                current.state = VolumeState::Deleting;
+            }
+        }
+        let result = self.engine.update_volume(volume).await;
+        let recovered = match &result {
+            Ok(stored) => Ok(Some(stored.clone())),
+            Err(_) => self.engine.get_volume(name).await,
+        };
         let mut volumes = self.volumes.lock().await;
-        self._update_volume(volume, &mut volumes).await
+        ensure!(
+            volumes
+                .get(name)
+                .is_some_and(|current| Arc::ptr_eq(current, entry)),
+            FlameError::VersionMismatch("volume was replaced".into())
+        )?;
+        match recovered {
+            Ok(Some(stored)) => Self::cache_volume(&mut volumes, stored)?,
+            Ok(None) => {
+                if let Some(previous) = volumes.remove(name) {
+                    let id = { lock_ptr!(previous.ptr)?.id.clone() };
+                    event_result(
+                        self.event_manager
+                            .remove_events(EventScope::volume(id.clone())),
+                        "remove",
+                        &id,
+                    );
+                }
+            }
+            Err(read_error) => {
+                tracing::warn!(%read_error, volume = %name, "failed to read volume after update error")
+            }
+        }
+        result.map(|stored| self.volume_with_events(stored))
     }
 
     async fn _update_volume(
         &self,
         volume: &Volume,
-        volumes: &mut HashMap<String, VolumePtr>,
+        volumes: &mut HashMap<String, Arc<VolumeEntry>>,
     ) -> Result<Volume, FlameError> {
         let name = normalize_volume_name(volume.name())?;
-        if let Some(shared) = volumes.get(&name) {
-            let current = lock_ptr!(shared)?;
+        if let Some(entry) = volumes.get(&name) {
+            let current = lock_ptr!(entry.ptr)?;
             ensure!(
                 current.id == volume.id,
                 FlameError::VersionMismatch("volume was replaced".into())
@@ -186,8 +290,8 @@ impl Storage {
         // Like session suspension, publish a restrictive state before I/O so
         // uncertain durability cannot reopen admission after deletion begins.
         if volume.state == VolumeState::Deleting {
-            if let Some(shared) = volumes.get(&name) {
-                let mut current = lock_ptr!(shared)?;
+            if let Some(entry) = volumes.get(&name) {
+                let mut current = lock_ptr!(entry.ptr)?;
                 if current.id == volume.id {
                     current.state = VolumeState::Deleting;
                 }
@@ -203,7 +307,7 @@ impl Storage {
                     Ok(Some(stored)) => Self::cache_volume(volumes, stored)?,
                     Ok(None) => {
                         if let Some(previous) = volumes.remove(&name) {
-                            let id = { lock_ptr!(previous)?.id.clone() };
+                            let id = { lock_ptr!(previous.ptr)?.id.clone() };
                             event_result(
                                 self.event_manager
                                     .remove_events(EventScope::volume(id.clone())),
@@ -222,18 +326,43 @@ impl Storage {
     }
 
     pub async fn delete_volume(&self, id: &str) -> Result<(), FlameError> {
-        let mut volumes = self.volumes.lock().await;
-        let mut name = None;
-        for (candidate, shared) in volumes.iter() {
-            if lock_ptr!(shared)?.id == id {
-                name = Some(candidate.clone());
-                break;
+        let (name, entry) = {
+            let volumes = self.volumes.lock().await;
+            let mut found = None;
+            for (candidate, entry) in volumes.iter() {
+                if lock_ptr!(entry.ptr)?.id == id {
+                    found = Some((candidate.clone(), entry.clone()));
+                    break;
+                }
+            }
+            match found {
+                Some(found) => found,
+                None => return self.engine.delete_volume(id).await,
+            }
+        };
+        let _guard = entry.lock.clone().lock_owned().await;
+        {
+            let volumes = self.volumes.lock().await;
+            if !volumes
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry))
+            {
+                return self.engine.delete_volume(id).await;
             }
         }
         let result = self.engine.delete_volume(id).await;
-        let Some(name) = name else {
-            return result;
+        let recovered = if result.is_err() {
+            Some(self.engine.get_volume(&name).await)
+        } else {
+            None
         };
+        let mut volumes = self.volumes.lock().await;
+        ensure!(
+            volumes
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry)),
+            FlameError::VersionMismatch("volume was replaced".into())
+        )?;
         if result.is_ok() {
             volumes.remove(&name);
             event_result(
@@ -242,14 +371,14 @@ impl Storage {
                 "remove",
                 id,
             );
-        } else {
-            match self.engine.get_volume(&name).await {
+        } else if let Some(recovered) = recovered {
+            match recovered {
                 Ok(Some(stored)) => Self::cache_volume(&mut volumes, stored)?,
                 Ok(None) => {
                     // A failed directory sync can follow successful unlink.
                     // Retire the actual affected resource, not the caller's ID.
                     if let Some(previous) = volumes.remove(&name) {
-                        let id = { lock_ptr!(previous)?.id.clone() };
+                        let id = { lock_ptr!(previous.ptr)?.id.clone() };
                         event_result(
                             self.event_manager
                                 .remove_events(EventScope::volume(id.clone())),
@@ -317,20 +446,15 @@ impl Storage {
         } else {
             None
         };
-        let mut volumes = self.volumes.lock().await;
-        let current = {
-            let shared = volumes
-                .get(&name)
-                .ok_or_else(|| FlameError::NotFound(format!("volume <{name}> not found")))?;
-            lock_ptr!(shared)?.clone()
-        };
+        let (entry, _guard) = self.lock_volume(&name).await?;
+        let current = lock_ptr!(entry.ptr)?.clone();
         ensure!(
             current.id == volume.id,
             FlameError::VersionMismatch("volume was replaced".into())
         )?;
         if let Some(sessions) = sessions.as_ref() {
             for shared in sessions.values() {
-                let session = lock_ptr!(shared)?;
+                let session = lock_ptr!(shared.ptr)?;
                 ensure!(
                     session.is_closed() || !session.volumes.contains_key(current.name()),
                     FlameError::InvalidState(format!(
@@ -343,7 +467,7 @@ impl Storage {
             {
                 let executors = lock_ptr!(self.executors)?;
                 for shared in executors.values() {
-                    let executor = lock_ptr!(shared)?;
+                    let executor = lock_ptr!(shared.ptr)?;
                     ensure!(
                         !executor.volumes.contains_key(current.name()),
                         FlameError::InvalidState(format!(
@@ -357,6 +481,83 @@ impl Storage {
         }
         let mut updated = current;
         updated.state = state;
-        self._update_volume(&updated, &mut volumes).await
+        self.update_volume_entry(&updated, &name, &entry).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apis::VolumeAttributes;
+
+    fn volume(name: &str) -> Volume {
+        Volume::new(VolumeAttributes {
+            name: name.into(),
+            driver: "nfs".into(),
+            parameters: HashMap::new(),
+            capacity_bytes: None,
+            read_only: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn unrelated_volume_update_does_not_wait_for_another_entry() {
+        let mut context = FlameClusterContext::default();
+        context.cluster.storage = "none".into();
+        let storage = new_ptr(&context).await.unwrap();
+        let first = storage.create_volume(&volume("first")).await.unwrap();
+        let second = storage.create_volume(&volume("second")).await.unwrap();
+        let entry = storage
+            .volumes
+            .lock()
+            .await
+            .get(first.name())
+            .unwrap()
+            .clone();
+        let mut blocked = Box::pin(storage.update_volume_state(&first, VolumeState::Failed));
+        {
+            let _guard = entry.lock.lock().await;
+            std::future::poll_fn(|context| {
+                assert!(std::future::Future::poll(blocked.as_mut(), context).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let updated = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                storage.update_volume_state(&second, VolumeState::Failed),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(updated.state, VolumeState::Failed);
+        }
+        assert_eq!(blocked.await.unwrap().state, VolumeState::Failed);
+    }
+
+    #[tokio::test]
+    async fn delete_waits_for_same_volume_update() {
+        let mut context = FlameClusterContext::default();
+        context.cluster.storage = "none".into();
+        let storage = new_ptr(&context).await.unwrap();
+        let volume = storage.create_volume(&volume("first")).await.unwrap();
+        let entry = storage
+            .volumes
+            .lock()
+            .await
+            .get(volume.name())
+            .unwrap()
+            .clone();
+        let mut deletion = Box::pin(storage.delete_volume(&volume.id));
+        {
+            let _guard = entry.lock.lock().await;
+            std::future::poll_fn(|context| {
+                assert!(std::future::Future::poll(deletion.as_mut(), context).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert!(storage.volumes.lock().await.contains_key(volume.name()));
+        }
+        deletion.await.unwrap();
+        assert!(storage.get_volume(volume.name()).await.unwrap().is_none());
     }
 }
