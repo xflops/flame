@@ -152,18 +152,7 @@ class Session:
     ) -> "Future[CommandResult]":
         self._ensure_open()
         payload = _encode_request(code, language, cwd, envs, input, timeout)
-        raw_future = self._session.submit(payload)
-        mapped: Future = Future()
-
-        def complete(done: Future) -> None:
-            try:
-                mapped.set_result(_decode_result(done.result()))
-            except Exception as exc:
-                mapped.set_exception(exc)
-
-        register = getattr(raw_future, "_add_internal_callback", raw_future.add_done_callback)
-        register(complete)
-        return mapped
+        return self._session._start_task(payload, decoder=_decode_result)
 
     def close(self) -> None:
         if self._closed:

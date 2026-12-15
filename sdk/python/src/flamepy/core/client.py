@@ -5,7 +5,7 @@ import logging
 import os
 import threading
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
-from typing import Any, Dict, Iterable, Mapping, Optional, Union
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Union
 
 from flamepy.core._bridge import LoopThread
 from flamepy.core.aio import client as aio_client
@@ -357,7 +357,9 @@ class Session:
         """Schedule a task without waiting for CreateTask to acknowledge it."""
         return self._start_task(input_data, option)
 
-    def _start_task(self, input_data: bytes, option: Optional[TaskOptions]) -> "TaskFuture":
+    def _start_task(self, input_data: bytes, option: Optional[TaskOptions] = None, *, decoder: Optional[Callable[[Optional[bytes]], Any]] = None) -> "TaskFuture":
+        # Decode SDK results before publishing the same TaskFuture so user
+        # callbacks keep the connection's off-loop dispatch and backpressure.
         result = TaskFuture(self.connection)
         with self.connection._pending_lock:
             self.connection._pending.add(result)
@@ -395,7 +397,8 @@ class Session:
                     result._release_held_callback_slot()
                     return
                 try:
-                    result.set_result(done.result())
+                    output = done.result()
+                    result.set_result(decoder(output) if decoder is not None else output)
                 except asyncio.CancelledError:
                     result.set_exception(FlameError(FlameErrorCode.INTERNAL, "task watch cancelled"))
                 except Exception as error:
