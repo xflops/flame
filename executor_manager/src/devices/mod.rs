@@ -93,6 +93,24 @@ pub struct DeviceManagers {
 }
 
 impl DeviceManagers {
+    /// Only a fresh FEM with no live executors may retire persisted claims.
+    /// Discovery during reconnects and heartbeats must retain those claims.
+    #[cfg(any(test, target_os = "linux"))]
+    pub(crate) async fn cleanup<F, Fut>(
+        names: &[String],
+        workdir: &std::path::Path,
+        reclaim_device: F,
+    ) -> Result<(), FlameError>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = Result<(), FlameError>>,
+    {
+        if names.iter().any(|name| name == GPU) {
+            gpu::cleanup(workdir, reclaim_device).await?;
+        }
+        Ok(())
+    }
+
     /// Load the host managers plus `names`, holding `system` back for system
     /// daemons: that much CPU and memory is neither reported as capacity nor
     /// handed to executors.

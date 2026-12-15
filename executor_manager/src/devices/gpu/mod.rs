@@ -19,6 +19,8 @@ mod storage;
 use discovery::GpuDiscovery;
 
 use std::collections::{HashMap, HashSet};
+#[cfg(any(test, target_os = "linux"))]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -27,6 +29,21 @@ use common::FlameError;
 
 use crate::devices::{DeviceAssignment, DeviceManager};
 use crate::executor::Executor;
+
+/// The old process cannot unregister these executor IDs after a restart.
+/// Keep each durable claim until the corresponding runtime has stopped.
+#[cfg(any(test, target_os = "linux"))]
+pub(super) async fn cleanup<F, Fut>(workdir: &Path, mut reclaim_device: F) -> Result<(), FlameError>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), FlameError>>,
+{
+    for id in storage::load(workdir)?.into_keys() {
+        reclaim_device(id.clone()).await?;
+        storage::remove(workdir, &id)?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Default)]
 struct GpuState {
@@ -240,7 +257,6 @@ impl DeviceManager for GpuManager {
 mod tests {
     use super::*;
     use common::apis::ExecutorState;
-    use std::path::Path;
     use tempfile::TempDir;
 
     fn manager() -> (TempDir, GpuManager) {
@@ -422,6 +438,45 @@ mod tests {
         }
         refresher.join().unwrap();
         assert!(manager.allocate(&executor(2)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn startup_cleanup_frees_capacity_only_after_runtime_exit() {
+        use crate::devices::{DeviceManagers, GPU};
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = executor(2);
+        let names = [GPU.to_string()];
+        {
+            let previous = restored(directory.path());
+            previous.allocate(&owner).unwrap();
+        }
+        let file = storage::assignment_path(directory.path(), &owner.id).unwrap();
+        let result = DeviceManagers::cleanup(&names, directory.path(), |id| {
+            assert_eq!(id, owner.id);
+            assert!(file.exists());
+            std::future::ready(Err(FlameError::Internal("runtime still active".into())))
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(file.exists());
+        assert!(restored(directory.path()).allocate(&executor(1)).is_err());
+
+        DeviceManagers::cleanup(&names, directory.path(), |id| {
+            assert_eq!(id, owner.id);
+            assert!(file.exists());
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert!(!file.exists());
+        let fresh = restored(directory.path());
+        let replacement = executor(2);
+        fresh.allocate(&replacement).unwrap();
+        fresh
+            .refresh_inventory(vec!["GPU-a".into(), "GPU-b".into()])
+            .unwrap();
+        assert!(fresh.allocate(&executor(1)).is_err());
     }
 
     #[test]

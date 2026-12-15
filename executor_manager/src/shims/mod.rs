@@ -242,6 +242,16 @@ pub fn new_ptr(executor: &Executor, app: &ApplicationContext) -> Result<ShimPtr,
     }
 }
 
+/// After host cgroup cleanup only CRI can have surviving consumers. A
+/// retained executor directory can outlive a change in configured shims.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) async fn reclaim_device(id: &str, shims: &[ShimType]) -> Result<(), FlameError> {
+    if shims.contains(&ShimType::Cri) || Path::new(cri_shim::WORK_ROOT).join(id).try_exists()? {
+        cri_shim::destroy_instance(id).await?;
+    }
+    Ok(())
+}
+
 /// Stop a persisted runtime using only its durable identity.
 pub async fn destroy_instance(executor_id: &str, shim: ShimType) -> Result<(), FlameError> {
     match shim {
