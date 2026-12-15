@@ -22,6 +22,7 @@ import flamepy
 import pytest
 from system_common import (
     FLM_SYSTEM_TEST_APP,
+    _assert_session_drained,
     _cluster_snapshot,
     _env_float,
     _env_int,
@@ -106,8 +107,7 @@ def test_single_session_longevity():
         elapsed_seconds = time.monotonic() - started_at
         perf_elapsed_seconds = time.perf_counter() - perf_started_at
         final_session = flamepy.get_session(session.id)
-        assert final_session.succeed >= completed_tasks
-        assert final_session.failed == 0
+        _assert_session_drained(final_session, completed_tasks)
         _write_system_report(
             "longevity",
             {

@@ -180,6 +180,16 @@ def _resource_report(resource) -> dict:
     }
 
 
+def _assert_session_drained(session, expected: int):
+    """Check a fresh session snapshot after every submitted task returned."""
+    assert session.state == flamepy.SessionState.OPEN, session.id
+    counts = (session.succeed, session.failed, session.pending, session.running)
+    assert counts == (expected, 0, 0, 0), f"{session.id} succeeded/failed/pending/running: {counts}, expected {expected} successes"
+    # The SDK session counters omit cancellations. Include every task in the total.
+    page = session.list_tasks(flamepy.TaskFilter(paging=flamepy.Paging(limit=1, number=1)))
+    assert page.paging.total == expected, f"{session.id} has {page.paging.total} tasks, expected {expected}"
+
+
 def _cluster_snapshot() -> dict:
     nodes = flamepy.list_nodes()
     executors = flamepy.list_executors()
