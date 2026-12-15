@@ -23,9 +23,10 @@ async fn test_register_executor_transitions_to_idle() {
         executor: exe_ptr.clone(),
     };
 
-    let result = state.register_executor().await;
+    let request = lock_ptr!(exe_ptr).unwrap().clone();
+    let result = state.register_executor(&request).await;
 
-    assert!(result.is_ok());
+    assert_eq!(result.unwrap().unwrap().state, ExecutorState::Idle);
     assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Idle);
 }
 

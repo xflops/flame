@@ -124,20 +124,6 @@ async fn test_bind_session_is_idempotent() {
 }
 
 #[tokio::test]
-async fn test_register_executor_fails() {
-    let exe_ptr = create_test_executor("exe-1", ExecutorState::Binding);
-    let state = BindingState {
-        storage: create_mock_storage().await,
-        executor: exe_ptr.clone(),
-    };
-
-    let result = state.register_executor().await;
-
-    assert!(result.is_err());
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
-}
-
-#[tokio::test]
 async fn test_release_executor_fails() {
     let exe_ptr = create_test_executor("exe-1", ExecutorState::Binding);
     let state = BindingState {

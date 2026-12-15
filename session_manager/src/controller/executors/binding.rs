@@ -15,7 +15,7 @@ use chrono::Utc;
 use stdng::{lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
 
 use crate::controller::executors::States;
-use crate::model::ExecutorPtr;
+use crate::model::{Executor, ExecutorPtr};
 use crate::storage::StoragePtr;
 use common::apis::{
     Event, EventScope, ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult,
@@ -146,10 +146,10 @@ impl BindingState {
 
 #[async_trait::async_trait]
 impl States for BindingState {
-    async fn register_executor(&self) -> Result<(), FlameError> {
+    async fn register_executor(&self, request: &Executor) -> Result<Option<Executor>, FlameError> {
         trace_fn!("BindingState::register_executor");
 
-        Err(FlameError::InvalidState("Executor is binding".to_string()))
+        super::retry_registration(&self.executor, request)
     }
 
     async fn release_executor(&self) -> Result<(), FlameError> {

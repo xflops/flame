@@ -286,6 +286,46 @@ async fn new_tasks_and_idle_executors_wake_scheduler() {
 }
 
 #[tokio::test]
+async fn retry_registration_preserves_scheduler_decisions() {
+    let controller = new_ptr(create_test_storage().await);
+    let id = create_binding_executor(&controller, "lost-registration-reply").await;
+    let registration = controller.get_executor(id.clone()).unwrap();
+    let mut foreign = registration.clone();
+    foreign.node = "other-node".into();
+    assert!(controller.register_executor(&foreign).await.is_err());
+
+    controller.register_executor(&registration).await.unwrap();
+    let bound = controller.get_executor(id.clone()).unwrap();
+    assert_eq!(bound.version, registration.version);
+    assert_eq!(bound.state, ExecutorState::Binding);
+    assert_eq!(bound.ssn_id, registration.ssn_id);
+    controller
+        .bind_session_completed(id.clone(), None)
+        .await
+        .unwrap();
+    assert!(controller.register_executor(&registration).await.is_err());
+
+    controller.unbind_executor(id.clone()).await.unwrap();
+    controller
+        .unbind_executor_completed(id.clone())
+        .await
+        .unwrap();
+    let idle = controller.get_executor(id.clone()).unwrap();
+    controller.register_executor(&registration).await.unwrap();
+    assert_eq!(
+        controller.get_executor(id.clone()).unwrap().version,
+        idle.version
+    );
+    controller.release_executor(id.clone()).await.unwrap();
+    let releasing = controller.get_executor(id.clone()).unwrap();
+    controller.register_executor(&registration).await.unwrap();
+    let after_retry = controller.get_executor(id.clone()).unwrap();
+    assert_eq!(after_retry.version, releasing.version);
+    assert_eq!(after_retry.state, ExecutorState::Releasing);
+    assert!(controller.wait_for_session(id).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn unregister_missing_executor_succeeds() {
     let controller = new_ptr(create_test_storage().await);
     controller

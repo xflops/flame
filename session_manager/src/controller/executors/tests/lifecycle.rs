@@ -22,7 +22,8 @@ async fn test_full_bind_unbind_lifecycle() {
         storage: storage.clone(),
         executor: exe_ptr.clone(),
     };
-    void_state.register_executor().await.unwrap();
+    let request = lock_ptr!(exe_ptr).unwrap().clone();
+    void_state.register_executor(&request).await.unwrap();
     assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Idle);
 
     let idle_state = IdleState {
@@ -64,7 +65,8 @@ async fn test_full_release_lifecycle() {
         storage: storage.clone(),
         executor: exe_ptr.clone(),
     };
-    void_state.register_executor().await.unwrap();
+    let request = lock_ptr!(exe_ptr).unwrap().clone();
+    void_state.register_executor(&request).await.unwrap();
     assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Idle);
 
     let idle_state = IdleState {
@@ -80,4 +82,56 @@ async fn test_full_release_lifecycle() {
     };
     releasing_state.unregister_executor().await.unwrap();
     assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Released);
+}
+
+#[tokio::test]
+async fn registration_retry_requires_the_same_executor_spec() {
+    let storage = create_mock_storage().await;
+    let request = Executor {
+        id: "exe-1".into(),
+        node: "test-node".into(),
+        state: ExecutorState::Idle,
+        ..Default::default()
+    };
+    for current in [
+        ExecutorState::Idle,
+        ExecutorState::Binding,
+        ExecutorState::Releasing,
+    ] {
+        let executor = create_test_executor("exe-1", current);
+        let state = from(storage.clone(), executor.clone()).unwrap();
+        assert!(state.register_executor(&request).await.unwrap().is_none());
+
+        for conflict in [
+            Executor {
+                id: "other".into(),
+                ..request.clone()
+            },
+            Executor {
+                node: "other".into(),
+                ..request.clone()
+            },
+            Executor {
+                application: "other".into(),
+                ..request.clone()
+            },
+            Executor {
+                shim: Shim::Cri,
+                ..request.clone()
+            },
+            Executor {
+                resreq: ResourceRequirement {
+                    gpu: 1,
+                    ..Default::default()
+                },
+                ..request.clone()
+            },
+        ] {
+            assert!(matches!(
+                state.register_executor(&conflict).await,
+                Err(FlameError::InvalidState(_))
+            ));
+        }
+        assert_eq!(get_state(&executor).unwrap(), current);
+    }
 }

@@ -14,7 +14,7 @@ limitations under the License.
 use stdng::{lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
 
 use crate::controller::executors::States;
-use crate::model::ExecutorPtr;
+use crate::model::{Executor, ExecutorPtr};
 use crate::storage::StoragePtr;
 
 use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult};
@@ -27,10 +27,10 @@ pub struct IdleState {
 
 #[async_trait::async_trait]
 impl States for IdleState {
-    async fn register_executor(&self) -> Result<(), FlameError> {
+    async fn register_executor(&self, request: &Executor) -> Result<Option<Executor>, FlameError> {
         trace_fn!("IdleState::register_executor");
 
-        Err(FlameError::InvalidState("Executor is idle".to_string()))
+        super::retry_registration(&self.executor, request)
     }
 
     async fn bind_session(&self, ssn_ptr: SessionPtr) -> Result<(), FlameError> {

@@ -30,20 +30,6 @@ async fn test_unregister_executor_transitions_to_released() {
 }
 
 #[tokio::test]
-async fn test_register_executor_fails() {
-    let exe_ptr = create_test_executor("exe-1", ExecutorState::Releasing);
-    let state = ReleasingState {
-        storage: create_mock_storage().await,
-        executor: exe_ptr.clone(),
-    };
-
-    let result = state.register_executor().await;
-
-    assert!(result.is_err());
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
-}
-
-#[tokio::test]
 async fn test_release_executor_fails() {
     let exe_ptr = create_test_executor("exe-1", ExecutorState::Releasing);
     let state = ReleasingState {

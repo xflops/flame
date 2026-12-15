@@ -15,7 +15,7 @@ use crate::controller::executors::States;
 use crate::storage::StoragePtr;
 use stdng::{lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
 
-use crate::model::ExecutorPtr;
+use crate::model::{Executor, ExecutorPtr};
 use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult};
 use common::FlameError;
 
@@ -26,12 +26,12 @@ pub struct VoidState {
 
 #[async_trait::async_trait]
 impl States for VoidState {
-    async fn register_executor(&self) -> Result<(), FlameError> {
+    async fn register_executor(&self, _: &Executor) -> Result<Option<Executor>, FlameError> {
         trace_fn!("VoidState::register_executor");
         let mut e = lock_ptr!(self.executor)?;
         e.set_state(ExecutorState::Idle);
 
-        Ok(())
+        Ok(Some(e.clone()))
     }
 
     async fn release_executor(&self) -> Result<(), FlameError> {

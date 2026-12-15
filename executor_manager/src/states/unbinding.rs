@@ -44,7 +44,20 @@ impl State for UnbindingState {
         }
 
         self.client.unbind_executor(&self.executor.clone()).await?;
-        self.leave_session().await?;
+        self.finish_unbinding().await
+    }
+}
+
+impl UnbindingState {
+    async fn finish_unbinding(&mut self) -> Result<Executor, FlameError> {
+        if let Err(error) = self.leave_session().await {
+            // A dead service cannot acknowledge leave. Keep ownership until
+            // Releasing tears it down and unregisters the unbinding executor.
+            tracing::warn!(executor_id = %self.executor.id, %error,
+                "Session leave failed, releasing the executor");
+            self.executor.state = ExecutorState::Releasing;
+            return Ok(self.executor.clone());
+        }
 
         self.client
             .unbind_executor_completed(&self.executor.clone())
@@ -54,9 +67,7 @@ impl State for UnbindingState {
 
         Ok(self.executor.clone())
     }
-}
 
-impl UnbindingState {
     async fn leave_session(&self) -> Result<(), FlameError> {
         if let Some(shim_ptr) = self.executor.shim_instance.clone() {
             await_ptr!(shim_ptr).on_session_leave().await?;
@@ -202,7 +213,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_session_leave_preserves_instance_for_retry() {
+    async fn failed_session_leave_hands_instance_to_release() {
         let shim: ShimPtr = async_ptr(TestShim { fail_leave: true });
         let executor = Executor {
             id: "executor-1".to_string(),
@@ -223,17 +234,14 @@ mod tests {
             signal: None,
             state: ExecutorState::Unbinding,
         };
-        let state = UnbindingState {
+        let mut state = UnbindingState {
             client: BackendClient::default(),
             executor,
         };
 
-        assert!(state.leave_session().await.is_err());
-
-        assert!(Arc::ptr_eq(
-            state.executor.shim_instance.as_ref().unwrap(),
-            &shim
-        ));
+        let next = state.finish_unbinding().await.unwrap();
+        assert_eq!(next.state, ExecutorState::Releasing);
+        assert!(Arc::ptr_eq(next.shim_instance.as_ref().unwrap(), &shim));
     }
     #[tokio::test]
     async fn session_unbind_retains_executor_publication_owner() {

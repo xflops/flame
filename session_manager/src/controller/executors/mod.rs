@@ -19,7 +19,7 @@ use crate::controller::executors::{
 };
 use crate::storage::StoragePtr;
 
-use crate::model::ExecutorPtr;
+use crate::model::{Executor, ExecutorPtr};
 use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult};
 use common::FlameError;
 use stdng::{lock_ptr, new_ptr, MutexPtr};
@@ -64,9 +64,31 @@ pub fn from(storage: StoragePtr, exe_ptr: ExecutorPtr) -> Result<Arc<dyn States>
     }
 }
 
+// A registration reply can be lost after the scheduler has already assigned
+// work or requested release. Only acknowledge a retry of the same spec.
+fn retry_registration(
+    executor: &ExecutorPtr,
+    request: &Executor,
+) -> Result<Option<Executor>, FlameError> {
+    let current = lock_ptr!(executor)?;
+    if current.id != request.id
+        || current.node != request.node
+        || current.application != request.application
+        || current.shim != request.shim
+        || current.resreq != request.resreq
+    {
+        return Err(FlameError::InvalidState(format!(
+            "Registration conflicts with executor <{}>",
+            current.id
+        )));
+    }
+    Ok(None)
+}
+
 #[async_trait::async_trait]
 pub trait States: Send + Sync + 'static {
-    async fn register_executor(&self) -> Result<(), FlameError>;
+    /// Return the executor to persist, or None for an acknowledged retry.
+    async fn register_executor(&self, request: &Executor) -> Result<Option<Executor>, FlameError>;
     async fn release_executor(&self) -> Result<(), FlameError>;
     async fn unregister_executor(&self) -> Result<(), FlameError>;
 

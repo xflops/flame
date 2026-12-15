@@ -14,21 +14,6 @@ limitations under the License.
 use super::*;
 
 #[tokio::test]
-async fn test_register_executor_fails() {
-    let exe_ptr = create_test_executor("exe-1", ExecutorState::Idle);
-    let state = IdleState {
-        storage: create_mock_storage().await,
-        executor: exe_ptr.clone(),
-    };
-
-    let result = state.register_executor().await;
-
-    assert!(result.is_err());
-    assert!(matches!(result, Err(FlameError::InvalidState(_))));
-    assert_eq!(get_state(&exe_ptr).unwrap(), ExecutorState::Idle);
-}
-
-#[tokio::test]
 async fn test_bind_session_transitions_to_binding() {
     let exe_ptr = create_test_executor("exe-1", ExecutorState::Idle);
     let storage = create_mock_storage().await;

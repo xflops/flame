@@ -73,7 +73,8 @@ async fn test_register_executor_fails() {
         executor: exe_ptr.clone(),
     };
 
-    let result = state.register_executor().await;
+    let request = lock_ptr!(exe_ptr).unwrap().clone();
+    let result = state.register_executor(&request).await;
 
     assert!(result.is_err());
     assert!(matches!(result, Err(FlameError::InvalidState(_))));

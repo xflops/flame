@@ -836,9 +836,10 @@ impl Controller {
         trace_fn!("Controller::register_executor");
         let executor_lock = self.storage.lock_executor(&e.id).await?;
         let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
-        let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
-        state.register_executor().await?;
-        let executor = lock_ptr!(exe_ptr)?.clone();
+        let state = executors::from(self.storage.clone(), exe_ptr)?;
+        let Some(executor) = state.register_executor(e).await? else {
+            return Ok(());
+        };
         let executor = self.storage.update_executor(&executor).await?;
 
         // Notify the node about the executor registration

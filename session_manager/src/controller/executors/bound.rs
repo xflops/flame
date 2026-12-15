@@ -13,7 +13,7 @@ limitations under the License.
 
 use stdng::{lock_ptr, logs::TraceFn, trace_fn};
 
-use crate::model::ExecutorPtr;
+use crate::model::{Executor, ExecutorPtr};
 use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult, TaskState};
 use common::FlameError;
 
@@ -27,7 +27,7 @@ pub struct BoundState {
 
 #[async_trait::async_trait]
 impl States for BoundState {
-    async fn register_executor(&self) -> Result<(), FlameError> {
+    async fn register_executor(&self, _: &Executor) -> Result<Option<Executor>, FlameError> {
         trace_fn!("BoundState::register_executor");
 
         Err(FlameError::InvalidState("Executor is bound".to_string()))
