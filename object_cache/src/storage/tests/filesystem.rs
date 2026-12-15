@@ -814,3 +814,32 @@ async fn gc_unlinks_without_waiting_for_append_and_append_cannot_resurrect_metad
         .is_empty());
     assert!(!storage.object_dir(&key).exists());
 }
+
+#[tokio::test]
+async fn startup_preserves_object_when_index_inspection_fails() {
+    let dir = tempdir().unwrap();
+    let key = key();
+    let object = {
+        let storage = FsStorage::new(dir.path().into()).unwrap();
+        write(
+            &storage,
+            &key,
+            metadata(&key),
+            0,
+            Bytes::from_static(b"keep"),
+        )
+        .await;
+        storage.object_dir(&key)
+    };
+
+    // ELOOP makes metadata inspection fail even when the test runs as root.
+    let index = object.join(INDEX_FILE);
+    let saved = object.join("saved-index");
+    fs::rename(&index, &saved).unwrap();
+    std::os::unix::fs::symlink(INDEX_FILE, &index).unwrap();
+    assert!(FsStorage::new(dir.path().into()).is_err());
+
+    fs::rename(saved, index).unwrap();
+    let reopened = FsStorage::new(dir.path().into()).unwrap();
+    assert_eq!(read(&reopened, &key, 0).await.unwrap(), b"keep");
+}
