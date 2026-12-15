@@ -161,12 +161,27 @@ def _wait(description, fn, timeout=120):
     pytest.fail(f"timed out waiting for {description}: {last}")
 
 
-def _task(api, session, value):
+def _submit(api, session, value):
     created = api.CreateTask(frontend.CreateTaskRequest(task=types.TaskSpec(session_id=session, input=value)), timeout=10)
-    result = _wait("task success", lambda: task if (task := api.GetTask(frontend.GetTaskRequest(session_id=session, task_id=created.metadata.id), timeout=5)).status.state == types.Succeed else None)
+    return frontend.GetTaskRequest(session_id=session, task_id=created.metadata.id)
+
+
+def _result(api, request, value):
+    def finished():
+        task = api.GetTask(request, timeout=5)
+        return task if task.status.state not in (types.Pending, types.Running) else None
+
+    result = _wait(f"task {request.task_id} to finish", finished)
+    assert result.status.state == types.Succeed, result.status
+    assert result.metadata.id == request.task_id
+    assert result.spec.session_id == request.session_id
     pid, output = result.spec.output.split(b":", 1)
     assert output == value
     return int(pid)
+
+
+def _task(api, session, value):
+    return _result(api, _submit(api, session, value), value)
 
 
 def _stop_services(token):

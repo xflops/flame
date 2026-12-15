@@ -17,14 +17,14 @@ import os
 import signal
 import sys
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import grpc
 import pytest
 from flamepy.proto import frontend_pb2 as frontend
 from flamepy.proto import types_pb2 as types
 
-from common.recovery import SERVICE, _task, _wait
+from common.recovery import SERVICE, _result, _submit, _task, _wait
 
 
 @contextmanager
@@ -35,7 +35,9 @@ def _paused_service(pid):
     try:
         yield
     finally:
-        os.kill(pid, signal.SIGCONT)
+        # A restarted executor manager may already have reclaimed this service.
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGCONT)
 
 
 def _bound_session(api):
@@ -78,8 +80,7 @@ def test_running_task_requeued_on_worker_loss_during_suspend(isolated_manager):
     session_id, pid = _bound_session(api)
     get_session = frontend.GetSessionRequest(session_id=session_id)
     with _paused_service(pid):
-        task = api.CreateTask(frontend.CreateTaskRequest(task=types.TaskSpec(session_id=session_id, input=b"retry")), timeout=10)
-        get_task = frontend.GetTaskRequest(session_id=session_id, task_id=task.metadata.id)
+        get_task = _submit(api, session_id, b"retry")
         _wait("task running", lambda: api.GetTask(get_task, timeout=5).status.state == types.Running)
         suspending = api.SuspendSession(frontend.SuspendSessionRequest(session_id=session_id), timeout=10)
         assert suspending.status.state == types.Suspending
@@ -91,9 +92,61 @@ def test_running_task_requeued_on_worker_loss_during_suspend(isolated_manager):
     isolated_manager.proxy.restore()
     _wait("worker reconnect", lambda: api.GetNode(frontend.GetNodeRequest(name=isolated_manager.node.metadata.name), timeout=5).node.status.state == types.Ready)
     api.ResumeSession(frontend.ResumeSessionRequest(session_id=session_id), timeout=10)
-    _wait("original task to complete", lambda: api.GetTask(get_task, timeout=5).status.state == types.Succeed)
-    new_pid, output = api.GetTask(get_task, timeout=5).spec.output.split(b":", 1)
-    assert int(new_pid) != pid
-    assert output == b"retry"
+    assert _result(api, get_task, b"retry") != pid
     status = api.GetSession(get_session, timeout=5).status
     assert (status.succeed, status.pending, status.running, status.failed, status.cancelled) == (2, 0, 0, 0, 0)
+
+
+def _queue_pair(api, session_id, cycle):
+    # The session has one executor. Pause its service before submitting work so
+    # the manager observes a running task and a second task waiting behind it.
+    first, second = f"running-{cycle}".encode(), f"queued-{cycle}".encode()
+    running = _submit(api, session_id, first)
+    _wait("task running", lambda: api.GetTask(running, timeout=5).status.state == types.Running)
+    queued = _submit(api, session_id, second)
+    assert api.GetTask(queued, timeout=5).status.state == types.Pending
+    return [(running, first), (queued, second)]
+
+
+def _check_recovery(api, session_id, pair, cycle):
+    for request, expected in pair:
+        _result(api, request, expected)
+    pid = _task(api, session_id, f"after-{cycle}".encode())
+    status = api.GetSession(frontend.GetSessionRequest(session_id=session_id), timeout=5).status
+    # One warmup, then two interrupted requests and one fresh task per cycle.
+    assert status.state == types.Open
+    assert (status.succeed, status.pending, status.running, status.failed, status.cancelled) == (1 + 3 * cycle, 0, 0, 0, 0)
+    return pid
+
+
+@pytest.mark.parametrize("isolated_manager", ["fs://sessions"], indirect=True)
+@pytest.mark.parametrize("component", ["fsm", "fem"])
+def test_running_and_pending_tasks_survive_repeated_restart(isolated_manager, component):
+    api = isolated_manager.api
+    session_id, pid = _bound_session(api)
+    manager = getattr(isolated_manager, component)
+    for cycle in (1, 2):
+        with _paused_service(pid):
+            pair = _queue_pair(api, session_id, cycle)
+            manager = isolated_manager.restart(manager)
+        next_pid = _check_recovery(api, session_id, pair, cycle)
+        assert manager.poll() is None
+        if component == "fem":
+            assert next_pid != pid
+        pid = next_pid
+
+
+def test_running_and_pending_tasks_survive_worker_partition(isolated_manager):
+    api = isolated_manager.api
+    session_id, pid = _bound_session(api)
+    node = frontend.GetNodeRequest(name=isolated_manager.node.metadata.name)
+    with _paused_service(pid):
+        pair = _queue_pair(api, session_id, 1)
+        isolated_manager.proxy.disconnect()
+        _wait("worker drain", lambda: api.GetNode(node, timeout=5).node.status.state == types.NotReady)
+        _wait("both tasks pending", lambda: all(api.GetTask(request, timeout=5).status.state == types.Pending for request, _ in pair))
+
+    isolated_manager.proxy.restore()
+    assert _check_recovery(api, session_id, pair, 1) != pid
+    assert api.GetNode(node, timeout=5).node.status.state == types.Ready
+    assert isolated_manager.fem.poll() is None
