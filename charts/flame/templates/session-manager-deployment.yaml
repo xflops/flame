@@ -8,6 +8,9 @@ metadata:
     app.kubernetes.io/component: session-manager
 spec:
   replicas: {{ .Values.sessionManager.replicas }}
+  # Filesystem metadata has a single writer, including during upgrades.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "flame.selectorLabels" . | nindent 6 }}

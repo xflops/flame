@@ -31,6 +31,11 @@ spec:
           mountPath: /etc/flame/flame.yaml
           subPath: flame.yaml
           readOnly: true
+        {{- if .Values.tls.enabled }}
+        - name: client-ca
+          mountPath: {{ .Values.tls.mountPath | quote }}
+          readOnly: true
+        {{- end }}
       {{- with .Values.tests.resources }}
       resources:
         {{- toYaml . | nindent 8 }}
@@ -39,4 +44,17 @@ spec:
     - name: client-config
       configMap:
         name: {{ include "flame.configMapName" . }}
+    {{- if .Values.tls.enabled }}
+    - name: client-ca
+      projected:
+        sources:
+          {{- range $section := list "cluster" "cache" }}
+          {{- $tls := index $.Values.tls $section }}
+          - secret:
+              name: {{ $tls.secretName | quote }}
+              items:
+                - key: {{ $tls.caKey | quote }}
+                  path: {{ printf "%s/%s" $section $tls.caKey | quote }}
+          {{- end }}
+    {{- end }}
 {{- end }}
