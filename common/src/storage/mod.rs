@@ -1285,6 +1285,23 @@ impl Storage {
             Ok(task) => task,
             Err(error) => {
                 self.reconcile_session_tasks(&ssn).await?;
+                // Claiming a task removes only its Pending index entry. A failed
+                // write leaves the same version, so reconciliation skips it.
+                // A committed update replaces the pointer and must not be undone.
+                let mut session = lock_ptr!(ssn)?;
+                if task_state == TaskState::Running
+                    && session
+                        .tasks
+                        .get(&task_id)
+                        .is_some_and(|active| Arc::ptr_eq(active, &task))
+                    && lock_ptr!(task)?.state == TaskState::Pending
+                {
+                    session
+                        .tasks_index
+                        .entry(TaskState::Pending)
+                        .or_default()
+                        .insert(task_id, task);
+                }
                 return Err(error);
             }
         };

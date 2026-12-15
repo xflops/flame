@@ -116,11 +116,10 @@ impl NoneEngine {
         gid: TaskGID,
         state: TaskState,
         output: Option<Option<bytes::Bytes>>,
-        retry: bool,
     ) -> Result<Task, FlameError> {
         self.with_session(&gid.ssn_id, |entry| {
             ensure!(
-                !entry.metadata.is_closed() && (!retry || entry.metadata.is_open()),
+                !entry.metadata.is_closed(),
                 FlameError::InvalidState(format!(
                     "Session <{}> does not accept task updates",
                     gid.ssn_id
@@ -545,7 +544,7 @@ impl Engine for NoneEngine {
     }
 
     async fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
-        self.mutate_task(gid, TaskState::Pending, None, true)
+        self.mutate_task(gid, TaskState::Pending, None)
     }
 
     async fn update_task_state(
@@ -554,7 +553,7 @@ impl Engine for NoneEngine {
         task_state: TaskState,
         _message: Option<String>,
     ) -> Result<Task, FlameError> {
-        self.mutate_task(current.gid(), task_state, None, false)
+        self.mutate_task(current.gid(), task_state, None)
     }
 
     async fn update_task_result(
@@ -562,12 +561,7 @@ impl Engine for NoneEngine {
         current: Task,
         task_result: TaskResult,
     ) -> Result<Task, FlameError> {
-        self.mutate_task(
-            current.gid(),
-            task_result.state,
-            Some(task_result.output),
-            false,
-        )
+        self.mutate_task(current.gid(), task_result.state, Some(task_result.output))
     }
 
     async fn find_task_metadata(

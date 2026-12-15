@@ -114,6 +114,8 @@ pub trait Engine: Send + Sync + 'static {
     #[allow(dead_code)]
     async fn get_task(&self, gid: TaskGID) -> Result<Task, FlameError>;
 
+    /// Return lost work to Pending for any non-closed session. Only Open
+    /// sessions can launch it, so retries during suspension wait for resume.
     async fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError>;
 
     /// Apply a mutation using the active cache snapshot's identity and return
