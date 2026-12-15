@@ -565,6 +565,20 @@ impl Storage {
         Ok(deleted_executor_ids)
     }
 
+    /// A closed session may be deleted before its executors finish unbinding.
+    /// Hold the session directory during admission so old bindings cannot
+    /// resolve to a new session with the same ID.
+    fn ensure_session_id_available(&self, id: &str) -> Result<(), FlameError> {
+        let executors = lock_ptr!(self.executors)?;
+        for entry in executors.values() {
+            ensure!(
+                lock_ptr!(entry.ptr)?.ssn_id.as_deref() != Some(id),
+                FlameError::InvalidState(format!("session <{id}> still has an executor binding"))
+            )?;
+        }
+        Ok(())
+    }
+
     pub async fn create_session(&self, attr: SessionAttributes) -> Result<Session, FlameError> {
         ensure!(
             attr.volumes.values().all(|mount| mount.source.is_none()),
@@ -577,6 +591,7 @@ impl Storage {
             FlameError::AlreadyExist(format!("session <{}>", attr.id))
         )?;
         Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
+        self.ensure_session_id_available(&attr.id)?;
         let session = self.engine.create_session(attr).await?;
         event_result(
             self.event_manager.setup_events(EventScope::from(&session)),
@@ -739,7 +754,7 @@ impl Storage {
     }
 
     /// Lock one current session without holding the directory while waiting.
-    async fn lock_session(
+    pub async fn lock_session(
         &self,
         id: &SessionID,
     ) -> Result<tokio::sync::OwnedMutexGuard<SessionPtr>, FlameError> {
@@ -782,6 +797,9 @@ impl Storage {
                 existing.clone()
             } else {
                 Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
+                if spec.is_some() {
+                    self.ensure_session_id_available(&id)?;
+                }
                 let session = self.engine.open_session(id, spec.clone()).await?;
                 let result = self.setup_session(&session, spec.as_ref());
                 directory.insert(

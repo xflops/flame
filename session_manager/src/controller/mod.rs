@@ -1005,14 +1005,26 @@ impl Controller {
         }
         let current = { lock_ptr!(exe_ptr)?.clone() };
         ensure!(
+            current.application == session.application,
+            FlameError::InvalidState("executor application does not match this binding".into())
+        )?;
+        ensure!(
             current.volumes == session.volumes,
             FlameError::InvalidState("executor volume mounts do not match this binding".into())
         )?;
-        let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
-        state.bind_session(ssn_ptr).await?;
-
-        let executor = { lock_ptr!(exe_ptr)?.clone() };
-        let executor = self.storage.update_executor(&executor).await?;
+        let executor = {
+            // The session may have closed or been replaced during volume lookup.
+            // Serialize publication with close and deletion of this incarnation.
+            let guard = self.storage.lock_session(&session.id).await?;
+            ensure!(
+                Arc::ptr_eq(&guard, &ssn_ptr) && lock_ptr!(ssn_ptr)?.is_open(),
+                FlameError::InvalidState("session changed during binding".into())
+            )?;
+            let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
+            state.bind_session(ssn_ptr).await?;
+            let executor = { lock_ptr!(exe_ptr)?.clone() };
+            self.storage.update_executor(&executor).await?
+        };
         self.notifier.executors.notify(&id, id.clone())?;
 
         self.publish_executor_update(executor).await;
