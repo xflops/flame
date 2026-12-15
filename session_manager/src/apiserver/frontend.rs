@@ -388,6 +388,8 @@ impl Frontend for Flame {
                 return_code: 0,
                 message: None,
             })),
+            // Package uploaders distinguish a definite conflict from a lost reply.
+            Err(e @ FlameError::AlreadyExist(_)) => Err(e.into()),
             Err(e) => Ok(Response::new(rpc::Result {
                 return_code: -1,
                 message: Some(e.to_string()),

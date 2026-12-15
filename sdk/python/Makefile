@@ -8,7 +8,7 @@ install: ## Install the package in development mode
 	pip install -e .
 
 test: ## Run tests
-	uv run -n test/test_flame.py
+	uv run --extra dev --with numpy pytest tests
 
 clean: ## Clean up generated files
 	find . -name "*.pyc" -delete

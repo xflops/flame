@@ -138,8 +138,8 @@ python3 -m pip install dist/flamepy-0.8.0-py3-none-any.whl --user
 # Install development dependencies
 pip install -e .[dev]
 
-# Run tests
-pytest
+# Run the SDK suite with uv, including the NumPy tests
+make test
 
 # Format code
 ruff format
