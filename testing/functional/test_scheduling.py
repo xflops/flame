@@ -15,10 +15,14 @@ import os
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 
 import flamepy
+import grpc
 import pytest
 from flamepy import SessionState, TaskState
+from flamepy.core.tls import channel_credentials
+from flamepy.proto import frontend_pb2, frontend_pb2_grpc, types_pb2
 from flamepy.proto.types_pb2 import ExecutorState, NodeState
 
 from common.utils import deploy_e2e_application, random_string
@@ -52,15 +56,13 @@ def _wait_until(predicate, description, timeout=60):
     raise AssertionError(f"Timed out waiting for {description}; last observation: {last}")
 
 
-def _capacity():
+def _capacity(nodes):
     """Choose CPU-dominant requests with exactly four or six allocatable bundles.
 
     Dividing every node's CPU capacity avoids fractional per-node leftovers
     changing the expected fair split. Memory and node instance limits must not
     reduce that count. Explicitly enabled tests fail on unsupported clusters.
     """
-    nodes = [node for node in flamepy.list_nodes() if node.status.state == NodeState.Ready]
-    assert nodes, "DRF E2E needs Ready executor-manager nodes"
     cpus = [node.status.allocatable.cpu for node in nodes]
     total_memory = sum(node.status.allocatable.memory for node in nodes)
     for cpu in range(1, min(cpus) + 1):
@@ -74,11 +76,11 @@ def _capacity():
             continue
         if MEMORY_BYTES / total_memory > cpu / sum(cpus):
             continue
-        return flamepy.ResourceRequirement(cpu=cpu, memory=MEMORY_BYTES, gpu=0), capacity, nodes
+        return flamepy.ResourceRequirement(cpu=cpu, memory=MEMORY_BYTES, gpu=0), capacity
     raise AssertionError(f"DRF E2E needs CPU capacities divisible into four or six slots; Ready node CPUs: {cpus}")
 
 
-class DrfCase:
+class SchedulingCase:
     def __init__(self, application, resreq, capacity, nodes):
         self.application = application
         self.resreq = resreq
@@ -87,8 +89,8 @@ class DrfCase:
         self.sessions = []
         self.tasks = []
 
-    def session(self, **options):
-        session = flamepy.create_session(application=self.application, session_id=f"drf-{random_string(10)}", resreq=self.resreq, **options)
+    def session(self, *, resreq=None, **options):
+        session = flamepy.create_session(application=self.application, session_id=f"scheduling-{random_string(10)}", resreq=resreq or self.resreq, **options)
         self.sessions.append(session)
         return session
 
@@ -108,7 +110,7 @@ class DrfCase:
             for future in futures:
                 future.result(timeout=30)
 
-    def distribution(self, targets, working=(), running_only=()):
+    def distribution(self, targets, working=(), running_only=(), *, require_bound=False):
         stable_since = None
         history = []
 
@@ -116,15 +118,18 @@ class DrfCase:
             nonlocal stable_since
             executors = [executor for executor in flamepy.list_executors() if executor.spec.application == self.application and executor.status.state != ExecutorState.ExecutorReleased]
             assert len(executors) <= self.capacity, f"Physical executor reservations exceed {self.capacity}: {executors}"
-            per_node = Counter(executor.spec.node for executor in executors)
-            for node, count in per_node.items():
-                assert count <= NODE_EXECUTOR_LIMIT
-                assert count * self.resreq.cpu <= self.nodes[node].cpu
-                assert count * self.resreq.memory <= self.nodes[node].memory
+            assert all(executor.spec.node in self.nodes for executor in executors)
+            for node, capacity in self.nodes.items():
+                requests = [executor.spec.resreq for executor in executors if executor.spec.node == node]
+                assert len(requests) <= NODE_EXECUTOR_LIMIT
+                assert sum(request.cpu for request in requests) <= capacity.cpu
+                assert sum(request.memory for request in requests) <= capacity.memory
             counts = Counter(executor.status.session_id for executor in executors if executor.status.state in BOUND_STATES)
             live = {session.id: flamepy.get_session(session.id) for session, _ in targets}
             assert all(session.failed == 0 for session in live.values()), f"Tasks failed: {live}"
             matched = all(live[session.id].state == SessionState.OPEN and counts[session.id] == count for session, count in targets)
+            if require_bound:
+                matched = matched and not any(executor.status.state == ExecutorState.ExecutorBinding for executor in executors)
             matched = matched and all(live[session.id].pending > 0 and live[session.id].running > 0 for session in working)
             matched = matched and all(live[session.id].pending == 0 and live[session.id].running > 0 for session in running_only)
             if not matched:
@@ -139,7 +144,7 @@ class DrfCase:
 
         started = time.monotonic()
         try:
-            _wait_until(observe, f"stable DRF bindings {[(session.id, count) for session, count in targets]}")
+            _wait_until(observe, f"stable executor bindings {[(session.id, count) for session, count in targets]}")
         except AssertionError as error:
             timeline = "\n".join(str(entry) for entry in history[-25:])
             raise AssertionError(f"{error}\nlast observations (seconds, session state, executors by node/state):\n{timeline}") from None
@@ -150,10 +155,13 @@ class DrfCase:
             return all(item.pending == 0 and item.running == 0 for _, item in state), [(key, item.pending, item.running) for key, item in state]
 
         _wait_until(drained, "all submitted tasks to finish", timeout)
+        completed = []
         for session, task_id, expected in self.tasks:
             task = session.get_task(task_id)
             assert task.state == TaskState.SUCCEED, f"Task {task_id} ended as {task.state}; events: {task.events}"
             assert deserialize_response(task.output).output == expected
+            completed.append(task)
+        return completed
 
     def cleanup(self):
         errors = []
@@ -179,20 +187,96 @@ class DrfCase:
         assert not errors, "; ".join(errors)
 
 
-@pytest.fixture
-def drf_case():
+def _scheduling_case(max_instances=None):
     def idle_cluster():
         live = [executor for executor in flamepy.list_executors() if executor.status.state != ExecutorState.ExecutorReleased]
         return not live, [(executor.spec.application, ExecutorState.Name(executor.status.state)) for executor in live]
 
     _wait_until(idle_cluster, "a cluster without executors", timeout=180)
-    resreq, capacity, nodes = _capacity()
-    case = DrfCase(f"flme2e-drf-{random_string(8)}", resreq, capacity, nodes)
+    nodes = [node for node in flamepy.list_nodes() if node.status.state == NodeState.Ready]
+    assert nodes, "Scheduling E2E needs Ready executor-manager nodes"
+    if max_instances is None:
+        resreq, capacity = _capacity(nodes)
+    else:
+        resreq, capacity = flamepy.ResourceRequirement(cpu=1, memory=MEMORY_BYTES), max_instances
+    case = SchedulingCase(f"flme2e-policy-{random_string(8)}", resreq, capacity, nodes)
     try:
-        deploy_e2e_application(case.application)
+        deploy_e2e_application(case.application, max_instances=max_instances, delay_release=1 if max_instances else None)
         yield case
     finally:
         case.cleanup()
+
+
+@pytest.fixture
+def drf_case():
+    yield from _scheduling_case()
+
+
+@pytest.fixture
+def contention_case(request):
+    yield from _scheduling_case(max_instances=request.param)
+
+
+@policy("priority")
+@pytest.mark.parametrize("contention_case", [1], indirect=True)
+def test_high_priority_session_gets_next_available_executor(contention_case):
+    case = contention_case
+    blocker = case.session(min_instances=1)
+    case.distribution([(blocker, 1)], require_bound=True)
+
+    # The Python SDK does not expose priority. Set it through the public
+    # frontend and use the SDK for the same sessions once created.
+    context = flamepy.FlameContext()
+    endpoint = urlparse(context.endpoint)
+    target = endpoint.netloc if endpoint.port else f"{endpoint.netloc}:8080"
+    channel = grpc.secure_channel(target, channel_credentials(context.tls)) if endpoint.scheme == "https" else grpc.insecure_channel(target)
+    with channel:
+        api = frontend_pb2_grpc.FrontendStub(channel)
+        for priority in (1, 100):
+            spec = types_pb2.SessionSpec(application=case.application, priority=priority, resreq=types_pb2.ResourceRequirement(cpu=1, memory=MEMORY_BYTES))
+            created = api.CreateSession(frontend_pb2.CreateSessionRequest(session_id=f"priority-{random_string(10)}", session=spec), timeout=10)
+            case.sessions.append(flamepy.get_session(created.metadata.id))
+            assert created.spec.priority == priority
+
+    _, low, high = case.sessions
+    # Submit the lower priority first. Both requests must be queued before
+    # freeing the only slot, so submission order cannot decide the winner.
+    case.submit(low, 1)
+    case.submit(high, 1)
+    assert flamepy.get_session(low.id).pending == flamepy.get_session(high.id).pending == 1
+    blocker.close()
+
+    # With one executor the tasks run serially. Compare the manager's
+    # completion times so a slow observer cannot miss a short-lived binding.
+    low_task, high_task = case.finish()
+    assert high_task.completion_time < low_task.completion_time
+
+
+@policy("drf")
+@pytest.mark.parametrize("contention_case", [3], indirect=True)
+def test_smaller_cpu_share_beats_larger_memory_share(contention_case):
+    case = contention_case
+    # On three equal four-core workers these requests use 1/6 of the CPU
+    # and 1/4 of the memory. CPU-only ordering would choose the other session.
+    total_cpu = sum(node.cpu for node in case.nodes.values())
+    total_memory = sum(node.memory for node in case.nodes.values())
+    memory_bytes = min(node.memory for node in case.nodes.values()) * 3 // 4
+    assert len(case.nodes) >= 3 and all(node.cpu >= 2 and node.memory >= MEMORY_BYTES for node in case.nodes.values()), f"Mixed DRF needs three eligible nodes: {case.nodes}"
+    assert MEMORY_BYTES / total_memory < 2 / total_cpu < memory_bytes / total_memory, f"Mixed DRF needs distinct CPU and memory shares: {case.nodes}"
+    blocker = case.session(min_instances=1)
+    cpu = case.session(resreq=flamepy.ResourceRequirement(cpu=2, memory=MEMORY_BYTES), min_instances=1, max_instances=2)
+    memory = case.session(resreq=flamepy.ResourceRequirement(cpu=1, memory=memory_bytes), min_instances=1, max_instances=2)
+    case.distribution([(blocker, 1), (cpu, 1), (memory, 1)], require_bound=True)
+    allocations = {executor.status.session_id: executor.spec.resreq for executor in flamepy.list_executors() if executor.spec.application == case.application}
+    assert (allocations[cpu.id].cpu, allocations[cpu.id].memory) == (2, MEMORY_BYTES)
+    assert (allocations[memory.id].cpu, allocations[memory.id].memory) == (1, memory_bytes)
+    case.submit_backlogs(cpu, memory)
+    case.distribution([(blocker, 1), (cpu, 1), (memory, 1)], working=[cpu, memory])
+
+    # The blocker's different resource request requires a fresh allocation,
+    # leaving a single application slot for two backlogged sessions.
+    blocker.close()
+    case.distribution([(cpu, 2), (memory, 1)], working=[cpu, memory], require_bound=True)
 
 
 @policy("drf")

@@ -99,11 +99,11 @@ fn test_ssn_order_fn_different_priorities() {
 
     assert_eq!(
         plugin.ssn_order_fn(&ssn_high, &ssn_low),
-        Some(Ordering::Less)
+        Some(Ordering::Greater)
     );
     assert_eq!(
         plugin.ssn_order_fn(&ssn_low, &ssn_high),
-        Some(Ordering::Greater)
+        Some(Ordering::Less)
     );
 }
 

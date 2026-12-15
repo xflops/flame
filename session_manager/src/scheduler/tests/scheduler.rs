@@ -163,6 +163,35 @@ fn test_scheduler_cycle_reuses_plugin_manager_across_actions() -> Result<(), Fla
 }
 
 #[test]
+fn test_dispatch_assigns_only_executor_to_highest_priority_session() -> Result<(), FlameError> {
+    let (env, low, mut options) = instance_limit_env(1, None)?;
+    options.policies = vec!["priority".into(), "das".into()];
+    let controller = &env.controller;
+    let high = tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+        id: "high".into(),
+        application: "flmtest".into(),
+        resreq: Some(ResourceRequirement {
+            cpu: 1,
+            memory: 1024,
+            gpu: 0,
+        }),
+        priority: 100,
+        ..Default::default()
+    }))?;
+    tokio_test::block_on(controller.create_task(low, None, None))?;
+    tokio_test::block_on(controller.create_task(high.id.clone(), None, None))?;
+
+    // The first cycle creates and registers the only executor. Both sessions
+    // are still pending when the second cycle dispatches it.
+    cycle(controller, &options)?;
+    cycle(controller, &options)?;
+    let executors = tokio_test::block_on(controller.list_executors(None))?;
+    assert_eq!(executors.len(), 1);
+    assert_eq!(executors[0].ssn_id.as_ref(), Some(&high.id));
+    Ok(())
+}
+
+#[test]
 fn test_dispatch_reuses_all_idle_executors_for_one_session() -> Result<(), FlameError> {
     assert_dispatch_reuses_idle_executors(&[2])
 }

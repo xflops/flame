@@ -67,6 +67,23 @@ is functional. A test of failed requests belongs in negative. Workloads that
 measure saturation, throughput or sustained operation belong in
 [system](system/).
 
+## Scheduling policies
+
+Run [the scheduling cases](functional/test_scheduling.py) on an idle Compose
+cluster. Set `FLAME_E2E_POLICY` to match the running scheduler. This selects the
+tests and leaves the cluster configuration unchanged.
+
+```bash
+make e2e-py-docker E2E_SUITE=functional/test_scheduling.py FLAME_E2E_POLICY=priority
+make e2e-py-docker E2E_SUITE=functional/test_scheduling.py FLAME_E2E_POLICY=drf
+```
+
+The priority case queues two tasks behind the only executor. Priority 100
+must run ahead of priority 1, and both must complete. The mixed DRF case
+uses three equal four-core workers in CI. A session using one sixth of the
+cluster CPU must receive the next slot ahead of a session using one quarter
+of the cluster memory, even though the second session uses less CPU.
+
 ## System tests
 
 System jobs run the Python stress and longevity cases under both priority and
