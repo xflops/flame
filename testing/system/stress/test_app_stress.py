@@ -17,11 +17,10 @@ App test: fuzzed input, output and common-data payloads through the App path.
 
 import random
 import time
-import flamepy
-import flamepy.app as app
-import pytest
-from tests.utils import random_string
 
+import flamepy
+import pytest
+from flamepy import app
 from system_common import (
     _cluster_snapshot,
     _env_int,
@@ -30,6 +29,7 @@ from system_common import (
     _requires_system_profile,
     _write_system_report,
 )
+from tests.utils import random_string
 
 
 def _require_app_prerequisites():
@@ -40,11 +40,7 @@ def _require_app_prerequisites():
         pytest.skip("App system test requires cache.endpoint or package.storage in flame.yaml")
 
     template_name = context.app
-    try:
-        template_app = flamepy.get_application(template_name)
-    except Exception as exc:
-        pytest.skip(f"App system test requires registered app template app {template_name!r}: {exc}")
-
+    template_app = flamepy.get_application(template_name)
     if template_app is None:
         pytest.skip(f"App system test requires registered app template app {template_name!r}")
 
@@ -101,6 +97,7 @@ def test_app_fuzzed_task_workload():
         app.destroy()
 
     elapsed_seconds = time.perf_counter() - started_at
+    assert len(results) == len(task_specs)
     for task_spec, result in zip(task_specs, results):
         assert result == {
             "common_data": task_spec.common_data,

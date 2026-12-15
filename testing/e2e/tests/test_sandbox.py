@@ -29,6 +29,7 @@ Environment variables for the sandbox classes:
   CI sets it, so the runtime tests run or fail and never skip silently.
 - FLAME_E2E_REMOTE_RUNSC=1: runsc runs inside the executor manager (Kubernetes),
   not on the machine running pytest, so the local runsc check is not made.
+- FLAME_E2E_AGENT_IMAGE: an image with python3 for the Python command test.
 
 suspend_session only signals: the session is returned in SUSPENDING and the
 scheduler moves it to SUSPENDED in a later cycle, so the tests poll for states.
@@ -370,14 +371,14 @@ def flmbox_env():
 
 @pytest.fixture
 def make_sandbox(flmbox_env):
-    """Factory of sandboxes with the default image; all are closed after the test.
+    """Factory of sandboxes, all closed after the test.
 
     The sandbox is warmed up with a first command, which may pull the image.
     """
     created = []
 
-    def make():
-        sandbox = Sandbox.create()
+    def make(*, image=None):
+        sandbox = Sandbox.create(image=image)
         created.append(sandbox)
         result = _run(sandbox, "echo ready", wait=FIRST_COMMAND_TIMEOUT)
         assert result.exit_code == 0, result.stderr_text()
@@ -425,11 +426,13 @@ class TestSandboxCommands:
         assert result.exit_code == 0
         assert result.stdout_text().strip() == "42"
 
-    def test_run_code_python(self, sandbox):
-        if _run(sandbox, "command -v python3").exit_code != 0:
+    def test_run_code_python(self, make_sandbox):
+        image = os.environ.get("FLAME_E2E_AGENT_IMAGE", "").strip() or None
+        sandbox = make_sandbox(image=image)
+        if image is None and _run(sandbox, "command -v python3").exit_code != 0:
             pytest.skip("the sandbox image has no python3")
         result = _run_code(sandbox, "print(6 * 7)", language="python")
-        assert result.exit_code == 0
+        assert result.exit_code == 0, result.stderr_text()
         assert result.stdout_text().strip() == "42"
 
     def test_stdin_input(self, sandbox):
