@@ -22,6 +22,16 @@ Eviction releases memory without deleting persistent parts. Active GET requests
 share one data-file descriptor per request; writes and metadata operations need
 additional file-descriptor headroom.
 
+## Upgrades and connection tests
+
+The session manager uses `Recreate` so upgrades stop the previous writer before
+the replacement opens the metadata directory. Expect a brief interruption
+to the API when the session manager pod template changes.
+
+With TLS enabled, `helm test` mounts only the configured cluster and cache CA
+keys at the paths used by the generated client configuration. The test pod
+does not need the server private keys.
+
 ## Session history retention
 
 The session manager removes eligible Closed sessions older than
