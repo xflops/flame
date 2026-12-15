@@ -94,6 +94,22 @@ async fn prints_and_flushes_completions_before_other_submissions_or_tasks_finish
     let output = recorded.text();
     assert!(output.find("completed-fast").unwrap() < output.find("completed-slow").unwrap());
     assert!(output.find("completed-slow").unwrap() < output.find("completed-last").unwrap());
+    let ids: Vec<_> = output
+        .lines()
+        .skip(1)
+        .map(|row| {
+            let mut columns = row.split_whitespace();
+            (columns.next().unwrap(), columns.next().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("session", "fast"),
+            ("session", "slow"),
+            ("session", "last")
+        ]
+    );
     assert_eq!(output.matches("Output").count(), 1);
     assert_eq!(recorded.0.lock().unwrap().flushes, 4);
 }
