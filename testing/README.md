@@ -129,15 +129,22 @@ Recovery cases belong in [negative/](negative/) when they inject a specific
 fault and verify the resulting state. Tests that measure recovery under
 sustained load belong in [system/](system/).
 
-The **Manager Recovery E2E** job runs six cases with the packaged managers.
+The **Manager Recovery E2E** job runs nine cases with the packaged managers.
 Each case starts its own session manager and Host executor manager on loopback,
 with temporary storage and a proxy that can interrupt the worker connection.
 
 - Disconnect the worker past the drain timeout and check that the same process rejoins.
 - Restart each manager separately and run another task in the original open session.
 - Stall the first worker connection after a session manager restart and verify that the session still runs another task.
+- Restart each manager twice with a running task and a queued task in the same session.
+- Disconnect a worker until both tasks are pending, then restore its connection.
 - Delete a closed session during unbinding and check when its ID can be reused.
 - Lose a worker during suspension and verify that the original task completes on resume.
+
+For interruptions with work in flight, the tests look up both original task IDs,
+check their outputs and submit a fresh task. Session counters must account for
+every submission with no work left pending or running. A retry may invoke the
+service again.
 
 Run on an isolated Linux or macOS host with local TCP and Unix sockets. Use a
 dedicated host because startup can reclaim stale executor resources. From the
