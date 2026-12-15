@@ -16,13 +16,14 @@ import os
 import flamepy
 import pytest
 
-from tests import core_support, session_support
-from tests.sandbox_support import flmbox_env as flmbox_env
-from tests.sandbox_support import make_sandbox as make_sandbox
-from tests.sandbox_support import sandbox as sandbox
-from tests.sandbox_support import session as session
-from tests.sandbox_support import suspend_app as suspend_app
-from tests.utils import deploy_e2e_application, wait_for_application_deleted
+from support import core as core_support
+from support import session as session_support
+from support.sandbox import flmbox_env as flmbox_env
+from support.sandbox import make_sandbox as make_sandbox
+from support.sandbox import sandbox as sandbox
+from support.sandbox import session as session
+from support.sandbox import suspend_app as suspend_app
+from support.utils import deploy_e2e_application, wait_for_application_deleted
 
 
 def _deployed_application(name):
@@ -102,7 +103,7 @@ def check_flmrun_app():
 def isolated_manager(tmp_path, request):
     if os.environ.get("FLAME_E2E_NODE_RECOVERY") != "1":
         pytest.skip("opt-in isolated process test")
-    from tests.recovery import start_managers
+    from support.recovery import start_managers
 
     with start_managers(tmp_path, storage=getattr(request, "param", "none")) as managers:
         yield managers

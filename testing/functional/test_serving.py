@@ -22,7 +22,7 @@ from flamepy.core.cache import ObjectKey
 from flamepy.serving import open_session
 
 from e2e.api import TestContext, TestRequest
-from tests.utils import deploy_e2e_application, random_string
+from support.utils import deploy_e2e_application, random_string
 
 FLM_TEST_APP = "flme2e"
 

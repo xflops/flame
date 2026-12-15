@@ -32,8 +32,8 @@ from e2e.helpers import (
     greet_func,
     sum_func,
 )
-from tests.app_support import initialized_app
-from tests.utils import deploy_e2e_application, wait_for_application_deleted
+from support.app import initialized_app
+from support.utils import deploy_e2e_application, wait_for_application_deleted
 
 
 def test_app_lifecycle_fixture(check_package_config, check_flmrun_app):

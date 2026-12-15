@@ -8,3 +8,9 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+/functional/
+/negative/
+/system/
+/support/
+/bin/
+/conftest.py

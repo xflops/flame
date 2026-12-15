@@ -19,7 +19,7 @@ from flamepy.proto.types_pb2 import NodeState
 
 from e2e.api import TestRequest
 from e2e.helpers import serialize_request
-from tests.utils import random_string
+from support.utils import random_string
 
 FLM_TEST_SVC_APP = "flme2e-session-svc"
 

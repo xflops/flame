@@ -301,7 +301,7 @@ jobs:
           zstd -dc flame-package.tar.zst | tar -xf -
           uv run --project sdk/python --python 3.12 --with pytest --with pytest-timeout \
             python -m pytest -vv --durations=0 --basetemp="$RUNNER_TEMP/recovery" \
-            testing/e2e/tests/negative/test_node_recovery.py testing/e2e/tests/negative/test_lifecycle_recovery.py
+            testing/negative/test_node_recovery.py testing/negative/test_lifecycle_recovery.py
       - name: Upload manager logs on failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
@@ -840,21 +840,21 @@ jobs:
       - name: Run Python E2E tests
         timeout-minutes: 20
         run: |
-          export PYTHONPATH="$(pwd)/testing/e2e/src:$PYTHONPATH"
+          export PYTHONPATH="$(pwd)/testing/src:$PYTHONPATH"
           export FLAME_LOG=DEBUG
           # runsc is installed above: the sandbox tests must run, not skip.
           export FLAME_E2E_REQUIRE_SANDBOX=1
           export FLAME_E2E_AGENT_IMAGE=docker.io/library/python:3.12-slim
           # The services run as root on this VM (cgroup v2): check the executor cgroups.
           export FLAME_E2E_CGROUP=1
-          cd testing/e2e
+          cd testing
           pytest -vv --durations=0 \
-            tests/{functional,negative}/test_app.py \
-            tests/functional/test_flmexec.py \
-            tests/{functional,negative}/test_sandbox.py \
-            tests/{functional,negative}/test_agent.py \
-            tests/functional/test_cgroup.py \
-            tests/{functional,negative}/test_serving.py
+            {functional,negative}/test_app.py \
+            functional/test_flmexec.py \
+            {functional,negative}/test_sandbox.py \
+            {functional,negative}/test_agent.py \
+            functional/test_cgroup.py \
+            {functional,negative}/test_serving.py
       - name: Show service logs on failure
         if: failure() || cancelled()
         run: |
@@ -947,13 +947,13 @@ jobs:
       - name: Run shared Python E2E cases through CRI
         timeout-minutes: 90
         run: |
-          export PYTHONPATH="$(pwd)/testing/e2e/src:$PYTHONPATH"
+          export PYTHONPATH="$(pwd)/testing/src:$PYTHONPATH"
           export FLAME_LOG=DEBUG
-          cd testing/e2e
+          cd testing
           pytest -vv --durations=0 \
-            tests/{functional,negative}/test_app.py \
-            tests/functional/test_flmexec.py \
-            tests/{functional,negative}/test_serving.py
+            {functional,negative}/test_app.py \
+            functional/test_flmexec.py \
+            {functional,negative}/test_serving.py
       - name: Verify Flame-owned CRI workloads
         run: ci/cri/e2e.sh verify-workloads
       - name: Print CRI and Flame diagnostics

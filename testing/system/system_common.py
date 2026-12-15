@@ -17,23 +17,15 @@ import json
 import math
 import os
 import random
-import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 import flamepy
-import flamepy.app as app
 import pytest
 from flamepy.proto import types_pb2
-
-from e2e.api import TestContext
-from e2e.api import TestRequest as E2ETestRequest
-from e2e.helpers import invoke_task, serialize_common_data
-from tests.utils import deploy_e2e_application, random_string
 
 FLM_SYSTEM_TEST_APP = "flme2e-system-svc"
 SYSTEM_TESTS_ENV = "FLAME_E2E_SYSTEM_TESTS"

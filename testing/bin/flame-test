@@ -29,11 +29,11 @@ args=("$@")  # flmenv.sh rewrites the positional parameters when sourced
 case "$suite" in
     e2e|functional|negative)
         if [ "$suite" != e2e ]; then
-            args=("tests/$suite" "${args[@]}")
+            args=("$suite" "${args[@]}")
         fi
-        cd "$ROOT/e2e"
+        cd "$ROOT"
         set +u; source /usr/local/flame/sbin/flmenv.sh; set -u
-        PYTHONPATH="$ROOT/e2e/src:${PYTHONPATH:-}" exec python3 -m pytest -vv --durations=0 "${args[@]:-.}"
+        PYTHONPATH="$ROOT/src:${PYTHONPATH:-}" exec python3 -m pytest -vv --durations=0 "${args[@]}"
         ;;
     perf)
         cd "$ROOT/system/perf"

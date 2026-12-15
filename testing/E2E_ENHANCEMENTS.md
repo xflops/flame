@@ -8,26 +8,15 @@ This document describes the enhancements made to the e2e test suite to support b
 
 ### 1. File Restructuring
 
-**Before:**
-```
-testing/e2e/src/e2e/
-  - service.py         (FlameInstance-based)
-  - api.py
-testing/e2e/tests/
-  - test_session.py
-  - test_application.py
-```
+The suites share the same service package.
 
-**After:**
 ```
-testing/e2e/src/e2e/
-  - instance_svc.py    (serving.Instance-based, renamed from service.py)
-  - basic_svc.py       (NEW: FlameService-based)
-  - api.py             (ENHANCED with context info classes)
-testing/e2e/tests/functional/
-  - test_serving.py     (tests for instance_svc.py)
-  - test_core.py        (tests for basic_svc.py)
-  - test_app.py
+testing/
+  src/e2e/      Service implementations and API types
+  functional/   Successful operations
+  negative/     Errors, recovery and edge cases
+  system/       Stress, performance and longevity
+  support/      Common helpers
 ```
 
 ### 2. Enhanced API (api.py)
@@ -231,16 +220,16 @@ session.close()
 
 ```bash
 # Run all e2e tests
-pytest testing/e2e/tests/ -v
+pytest testing/functional testing/negative -v
 
 # Run instance-based tests only
-pytest testing/e2e/tests/functional/test_serving.py -v
+pytest testing/functional/test_serving.py -v
 
 # Run service-based tests only
-pytest testing/e2e/tests/functional/test_core.py -v
+pytest testing/functional/test_core.py -v
 
 # Run specific test
-pytest testing/e2e/tests/functional/test_core.py::test_all_context_info -v
+pytest testing/functional/test_core.py::test_all_context_info -v
 ```
 
 ## Benefits

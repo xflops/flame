@@ -22,7 +22,7 @@ from flamepy import FlameError, SessionState, TaskState
 
 from e2e.api import TestRequest
 from e2e.helpers import invoke_task
-from tests.sandbox_support import (
+from support.sandbox import (
     AFTER_RESUME_TIMEOUT,
     COMMAND_TIMEOUT,
     POLL_INTERVAL,
@@ -38,7 +38,7 @@ from tests.sandbox_support import (
     _wait_for_state,
     _wait_for_task,
 )
-from tests.utils import random_string
+from support.utils import random_string
 
 
 class TestSuspendResume:

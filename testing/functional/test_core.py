@@ -23,8 +23,8 @@ from e2e.helpers import (
     serialize_common_data,
     serialize_request,
 )
-from tests.core_support import FLM_SHIM_TEST_APP, FLM_TEST_SVC_APP, _test_common_data
-from tests.utils import random_string
+from support.core import FLM_SHIM_TEST_APP, FLM_TEST_SVC_APP, _test_common_data
+from support.utils import random_string
 
 pytestmark = pytest.mark.usefixtures("core_app")
 

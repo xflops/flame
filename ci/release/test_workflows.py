@@ -80,7 +80,7 @@ class MainPublicationTest(unittest.TestCase):
         for variable, binary in (("FSM", "session"), ("FEM", "executor")):
             self.assertEqual(run["env"][f"FLAME_E2E_{variable}"], f"flame-package/package/bin/flame-{binary}-manager")
         for suite in ("test_node_recovery.py", "test_lifecycle_recovery.py"):
-            self.assertIn(suite, run["run"])
+            self.assertIn(f"testing/negative/{suite}", run["run"])
 
     def test_nfs_csi_uses_real_fixture_with_failure_diagnostics_and_cleanup(self):
         job = self.jobs["nfs-csi-e2e"]

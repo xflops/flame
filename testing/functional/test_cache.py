@@ -19,7 +19,7 @@ import pytest
 from flamepy.core import FlameContext, ObjectRef, get_object, patch_object, put_object
 from flamepy.proto import cache_pb2
 
-from tests.cache_support import (
+from support.cache import (
     _parts,
     _remote_cache_client,
     _remote_get,

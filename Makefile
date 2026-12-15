@@ -34,7 +34,7 @@ UBUNTU_BASE_IMAGE ?= docker.io/library/ubuntu:24.04
 INSTALL_PREFIX ?= /tmp/flame-dev
 FLAME_ENDPOINT ?= http://127.0.0.1:8080
 FLAME_ROOT := $(CURDIR)
-E2E_SUITE ?=
+E2E_SUITE ?= functional negative
 E2E_SYSTEM_PROFILE ?= all
 FLAME_E2E_POLICY ?= priority
 E2E_SYSTEM_PYTEST_ARGS ?=
@@ -139,7 +139,7 @@ format-python: ## Format Python code with ruff
 	cd sdk/python && make format
 
 format-e2e: ## Format E2E code with ruff
-	cd testing/e2e && uv run --extra dev ruff format src tests
+	cd testing && uv run --extra dev ruff format src functional negative support conftest.py
 
 format: format-rust format-python format-e2e ## Format both Rust, Python and E2E code
 
@@ -148,10 +148,10 @@ e2e-py: ## Run Python E2E tests (use e2e-py-docker for docker compose or e2e-py-
 	@echo "Use 'make e2e-py-docker' for docker compose tests or 'make e2e-py-local' for local cluster tests"
 
 e2e-py-docker: ## Run Python E2E tests in Compose (set E2E_SUITE=functional or negative to filter)
-	$(CONTAINER_CLI) compose exec -e FLAME_E2E_POLICY=$(FLAME_E2E_POLICY) -w /opt/e2e flame-console bash -c "source /usr/local/flame/sbin/flmenv.sh && PYTHONPATH=/opt/e2e/src:\$$PYTHONPATH python3 -m pytest -vv --durations=0 tests/$(E2E_SUITE)"
+	$(CONTAINER_CLI) compose exec -e FLAME_E2E_POLICY=$(FLAME_E2E_POLICY) -w /opt/testing flame-console bash -c "source /usr/local/flame/sbin/flmenv.sh && PYTHONPATH=/opt/testing/src:\$$PYTHONPATH python3 -m pytest -vv --durations=0 $(E2E_SUITE)"
 
 e2e-py-local: ## Run Python E2E tests locally (set E2E_SUITE=functional or negative to filter)
-	cd testing/e2e && PYTHONPATH="$(CURDIR)/testing/e2e/src:$$PYTHONPATH" FLAME_ENDPOINT=$(FLAME_ENDPOINT) pytest -vv --durations=0 tests/$(E2E_SUITE)
+	cd testing && PYTHONPATH="$(CURDIR)/testing/src:$$PYTHONPATH" FLAME_ENDPOINT=$(FLAME_ENDPOINT) pytest -vv --durations=0 $(E2E_SUITE)
 
 e2e-py-system-docker: ## Run opt-in Python system tests with docker compose (E2E_SYSTEM_PROFILE=all|stress|longevity|app)
 	$(CONTAINER_CLI) compose exec -w /opt/testing/system flame-console bash -c "source /usr/local/flame/sbin/flmenv.sh && FLAME_E2E_SYSTEM_TESTS=$(E2E_SYSTEM_PROFILE) python3 -m pytest -vv --durations=0 . $(E2E_SYSTEM_PYTEST_ARGS)"

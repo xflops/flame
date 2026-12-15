@@ -328,7 +328,7 @@ Required verification before implementation is complete:
   connection failures remain bounded. Hook errors identify setup separately
   from connection errors. Test cancellation by an external caller, teardown
   notification once, and a real slow-start integration scenario.
-- Deployment E2E: `testing/e2e/tests/functional/test_serving.py` checks setup
+- Deployment E2E: `testing/functional/test_serving.py` checks setup
   before the first session enters, reuse across two sessions, and exactly one
   teardown before executor removal, with immediate and 31-second setup.
 - Lifetime: two sessions share one setup; session leave does not destroy;

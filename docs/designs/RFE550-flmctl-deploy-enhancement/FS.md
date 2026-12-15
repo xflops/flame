@@ -269,7 +269,7 @@ The E2E project has a `flame.yaml` profile with installer `python` and command
 `python3 -m e2e.basic_svc`. Each test fixture deploys that directory with an
 application-name override. The executor installs the uploaded package and
 imports the service module from it, so the executor does not need the E2E
-source directory mounted at `/opt/e2e`.
+source directory mounted at `/opt/testing`.
 
 ## 5. Verification and references
 

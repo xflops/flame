@@ -24,7 +24,6 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["e2e*"]
-exclude = ["tests*"]
 
 [dependency-groups]
 dev = [
@@ -36,7 +35,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = [".", "src", "system"]
+testpaths = ["functional", "negative"]
 timeout = 300
 timeout_method = "thread"
 timeout_func_only = true
@@ -79,4 +79,4 @@ select = ["E", "F", "I", "N", "W"]
 ignore = []
 
 [tool.ruff.lint.isort]
-known-first-party = ["e2e"]
+known-first-party = ["e2e", "support"]

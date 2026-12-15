@@ -24,8 +24,6 @@ import time
 import flamepy
 import flamepy.app as app
 import pytest
-from tests.utils import random_string
-
 from system_common import (
     _cluster_snapshot,
     _env_float,
@@ -34,6 +32,8 @@ from system_common import (
     _requires_system_profile,
     _write_system_report,
 )
+
+from support.utils import random_string
 
 
 @pytest.mark.longevity

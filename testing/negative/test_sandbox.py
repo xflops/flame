@@ -20,13 +20,13 @@ from flamepy import FlameError, FlameErrorCode, SessionState
 
 from e2e.api import TestRequest
 from e2e.helpers import invoke_task
-from tests.sandbox_support import (
+from support.sandbox import (
     Flmctl,
     _run,
     _state,
     _wait_for_state,
 )
-from tests.utils import random_string
+from support.utils import random_string
 
 
 def _assert_rejected(fn, *args):

@@ -33,8 +33,8 @@ from flamepy.proto import frontend_pb2 as frontend
 from flamepy.proto import frontend_pb2_grpc
 from flamepy.proto import types_pb2 as types
 
-ROOT = Path(__file__).resolve().parents[3]
-SERVICE = ROOT / "testing/e2e/src/e2e/recovery_svc.py"
+ROOT = Path(__file__).resolve().parents[2]
+SERVICE = ROOT / "testing/src/e2e/recovery_svc.py"
 
 
 class BackendProxy:

@@ -27,7 +27,7 @@ import pytest
 
 from e2e.api import TestRequest
 from e2e.helpers import invoke_task
-from tests.utils import deploy_e2e_application, random_string
+from support.utils import deploy_e2e_application, random_string
 
 FLM_CGROUP_APP = f"flme2e-cgroup-{random_string(6)}"
 GROUPS = Path("/sys/fs/cgroup/flame")

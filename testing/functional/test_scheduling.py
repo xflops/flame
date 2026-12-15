@@ -23,7 +23,7 @@ from flamepy.proto.types_pb2 import ExecutorState, NodeState
 
 from e2e.api import TestRequest
 from e2e.helpers import deserialize_response, serialize_request
-from tests.utils import deploy_e2e_application, random_string
+from support.utils import deploy_e2e_application, random_string
 
 
 def policy(name):
