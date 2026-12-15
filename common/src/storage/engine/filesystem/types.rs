@@ -278,10 +278,6 @@ impl SessionEntry {
         }
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        self.metadata.state == SessionState::Open as i32
-    }
-
     pub(super) fn is_closed(&self) -> bool {
         self.metadata.state == SessionState::Closed as i32
     }

@@ -1177,8 +1177,10 @@ impl Controller {
             let task_id = { lock_ptr!(task_ptr)?.id };
             let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
             let result = state.launch_task(ssn_ptr.clone(), task_ptr).await;
+            // A failed launch can restore the pending claim. Wake other
+            // executors even when this worker cannot take the task.
+            let _ = self.notifier.tasks.notify(&ssn_id, task_id);
             if result.is_ok() {
-                let _ = self.notifier.tasks.notify(&ssn_id, task_id);
                 let executor = { lock_ptr!(exe_ptr)?.clone() };
                 self.storage.update_executor(&executor).await?;
             }

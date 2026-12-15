@@ -24,6 +24,7 @@ pub(super) struct Gate {
 }
 struct ControlledEngine {
     inner: EnginePtr,
+    task_update_error: bool,
     close_error: bool,
     delete_error: bool,
     resume_gate: Option<Arc<Gate>>,
@@ -249,6 +250,11 @@ impl Engine for ControlledEngine {
         task_state: TaskState,
         message: Option<String>,
     ) -> Result<Task, FlameError> {
+        if self.task_update_error {
+            return Err(FlameError::Storage(
+                "task update failed before commit".into(),
+            ));
+        }
         self.inner
             .update_task_state(current, task_state, message)
             .await
@@ -321,6 +327,7 @@ impl Engine for ControlledEngine {
 pub(super) fn fail_after_volume_delete(inner: EnginePtr) -> EnginePtr {
     Arc::new(ControlledEngine {
         inner,
+        task_update_error: false,
         close_error: false,
         delete_error: true,
         resume_gate: None,
@@ -358,6 +365,7 @@ async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_cap
     let live = storage.get_session_ptr("old".into()).await.unwrap();
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
+        task_update_error: false,
         close_error: true,
         delete_error: false,
         resume_gate: None,
@@ -398,6 +406,7 @@ async fn resume_is_not_visible_to_launch_observers_before_commit() {
     let gate = Arc::new(Gate::default());
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
+        task_update_error: false,
         close_error: false,
         delete_error: false,
         resume_gate: Some(gate.clone()),
@@ -568,6 +577,7 @@ async fn blocked_delete_serializes_removers_and_same_id_recreation() {
     let gate = Arc::new(Gate::default());
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
+        task_update_error: false,
         close_error: false,
         delete_error: false,
         resume_gate: None,
@@ -663,6 +673,7 @@ async fn cancelled_removal_releases_admission_and_retains_cache_for_retry() {
     let gate = Arc::new(Gate::default());
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
+        task_update_error: false,
         close_error: false,
         delete_error: false,
         resume_gate: None,
@@ -715,6 +726,7 @@ async fn failed_removal_releases_locks_and_old_pointer_cannot_delete_recreation(
     let original = storage.engine.clone();
     storage.engine = Arc::new(ControlledEngine {
         inner: original.clone(),
+        task_update_error: false,
         close_error: false,
         delete_error: true,
         resume_gate: None,
@@ -790,6 +802,7 @@ async fn executor_cache_keeps_newer_engine_update_when_older_finishes_late() {
         let gate = Arc::new(Gate::default());
         storage.engine = Arc::new(ControlledEngine {
             inner: storage.engine.clone(),
+            task_update_error: false,
             close_error: false,
             delete_error: false,
             resume_gate: None,
@@ -842,6 +855,7 @@ async fn executor_delete_serializes_with_new_mount_use_without_resurrection() {
         let gate = Arc::new(Gate::default());
         storage.engine = Arc::new(ControlledEngine {
             inner: original.clone(),
+            task_update_error: false,
             close_error: false,
             delete_error: false,
             resume_gate: None,
@@ -983,6 +997,7 @@ pub(super) async fn volume_storage(path: &std::path::Path) -> Storage {
 pub(super) fn inject_volume_faults(storage: &mut Storage, faults: Arc<VolumeFaults>) {
     storage.engine = Arc::new(ControlledEngine {
         inner: storage.engine.clone(),
+        task_update_error: false,
         close_error: false,
         delete_error: false,
         resume_gate: None,
@@ -1662,4 +1677,54 @@ async fn changed_cached_mount_does_not_reuse_persisted_volume_ownership() {
             .volumes,
         executor_mounts()
     );
+}
+
+#[tokio::test]
+async fn failed_launch_restores_only_its_own_pending_claim() {
+    let mut storage = storage().await;
+    let id = "launch".to_string();
+    storage.create_session(attributes(&id)).await.unwrap();
+    let first = storage.create_task(id.clone(), None, None).await.unwrap();
+    let second = storage.create_task(id.clone(), None, None).await.unwrap();
+    let session = storage.get_session_ptr(id).await.unwrap();
+    let (claimed, other) = {
+        let mut session = lock_ptr!(session).unwrap();
+        (
+            session.pop_pending_task().unwrap(),
+            session.pop_pending_task().unwrap(),
+        )
+    };
+    assert_eq!(lock_ptr!(other).unwrap().id, second.id);
+    let healthy = storage.engine.clone();
+    storage.engine = Arc::new(ControlledEngine {
+        inner: healthy.clone(),
+        task_update_error: true,
+        close_error: false,
+        delete_error: false,
+        resume_gate: None,
+        detail_gate: None,
+        delete_gate: None,
+        executor_delete_gate: None,
+        executor_update_gate: None,
+        volume_faults: None,
+    });
+    assert!(storage
+        .update_task_state(session.clone(), claimed, TaskState::Running, None)
+        .await
+        .is_err());
+    storage.engine = healthy;
+    let retry = {
+        let mut session = lock_ptr!(session).unwrap();
+        let retry = session
+            .pop_pending_task()
+            .expect("failed claim must be runnable again");
+        assert!(session.pop_pending_task().is_none());
+        assert_eq!(session.task_counts.pending, 2);
+        retry
+    };
+    assert_eq!(lock_ptr!(retry).unwrap().id, first.id);
+    storage
+        .update_task_state(session, retry, TaskState::Running, None)
+        .await
+        .unwrap();
 }

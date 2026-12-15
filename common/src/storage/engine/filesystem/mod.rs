@@ -1633,8 +1633,8 @@ impl Engine for FilesystemEngine {
     async fn retry_task(&self, gid: TaskGID) -> Result<Task, FlameError> {
         lock_ssn!(self, &gid.ssn_id, entry);
         ensure!(
-            entry.is_open(),
-            FlameError::InvalidState(format!("Session {} is not open", entry.metadata.id))
+            !entry.is_closed(),
+            FlameError::InvalidState(format!("Session {} is closed", entry.metadata.id))
         )?;
 
         let meta = entry.with_task(gid.task_id, || {
