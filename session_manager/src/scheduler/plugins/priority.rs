@@ -58,18 +58,12 @@ impl Plugin for PriorityPlugin {
         Ok(())
     }
 
-    /// Returns ordering based on priority (descending). Returns `None` when
-    /// priorities are equal, deferring tiebreaking to the next plugin in the chain.
+    /// The session queue is a max-heap. Rank higher priorities as greater
+    /// and defer ties to the next plugin in the chain.
     fn ssn_order_fn(&self, s1: &SessionInfo, s2: &SessionInfo) -> Option<Ordering> {
         let p1 = self.ssn_priority.get(&s1.id).copied().unwrap_or(0);
         let p2 = self.ssn_priority.get(&s2.id).copied().unwrap_or(0);
 
-        if p1 != p2 {
-            // Higher priority comes first → descending order.
-            Some(p2.cmp(&p1))
-        } else {
-            // Equal priority: no opinion; defer to the next plugin in the chain.
-            None
-        }
+        (p1 != p2).then(|| p1.cmp(&p2))
     }
 }
