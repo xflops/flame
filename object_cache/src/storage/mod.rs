@@ -277,11 +277,19 @@ fn recover(root: &Path) -> Result<HashMap<String, ObjectDao>, FlameError> {
                 let key = ObjectKey::try_from(relative.to_str().ok_or_else(|| {
                     FlameError::InvalidState("object path is not UTF-8".to_string())
                 })?)?;
-                if fs::metadata(object.path().join(INDEX_FILE))
-                    .map(|metadata| metadata.len() == 0)
-                    .unwrap_or(true)
-                {
-                    fs::remove_dir_all(object.path())?;
+                let index = object_path.join(INDEX_FILE);
+                let incomplete = match fs::metadata(&index) {
+                    Ok(metadata) => metadata.len() == 0,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(error) => {
+                        return Err(FlameError::Storage(format!(
+                            "Failed to inspect object index {}: {error}",
+                            index.display()
+                        )));
+                    }
+                };
+                if incomplete {
+                    fs::remove_dir_all(&object_path)?;
                     continue;
                 }
                 if let Some(files) = ObjectFiles::recover(&object.path())? {

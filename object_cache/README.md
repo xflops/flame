@@ -122,8 +122,11 @@ Storage initialization changes interrupted Writing parts to Stale, retains the
 dense logical Committed prefix, and trims torn index records without loading
 payloads. A partially persisted commit tail beyond a missing logical index is
 marked Stale without renumbering; acknowledged prefixes remain unchanged.
-Objects with no committed data are removed; stale payload blocks are ignored. Callers use `list(filter)` for discovery; listing does
-not perform recovery. Valid dot-prefixed object IDs are preserved.
+Startup removes incomplete objects with a missing or empty index. If an I/O
+error prevents index inspection, startup fails and preserves the object for
+recovery. Stale payload blocks are ignored. Callers use `list(filter)` for
+discovery. Listing does not perform recovery. Valid dot-prefixed object IDs
+are preserved.
 
 There is no payload or file-handle cache. Storage's small metadata catalog tracks
 committed files and is updated on commit/deletion. Handles belong to active
