@@ -152,6 +152,10 @@ session = flamepy.create_session(
 
 Deletes a session and its persisted task records.
 
+An executor may still be unbinding when deletion completes. Until the last
+executor clears that binding, both CreateSession and OpenSession with a spec
+reject reuse of the deleted ID. Retry after unbinding or choose a new ID.
+
 **Request:** `DeleteSessionRequest`
 
 | Field | Type | Description |

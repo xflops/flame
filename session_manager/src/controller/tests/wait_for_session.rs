@@ -265,3 +265,59 @@ async fn returns_none_when_assigned_session_is_missing() {
         FlameError::NotFound(_)
     ));
 }
+
+#[tokio::test]
+async fn deleted_session_id_is_reserved_until_its_executor_unbinds() {
+    let controller = new_ptr(create_test_storage().await);
+    let id = "reused".to_string();
+    let executor = create_binding_executor(&controller, &id).await;
+    controller
+        .bind_executor_completed(executor.clone(), None, None)
+        .await
+        .unwrap();
+    // Reconnecting to the current session is still allowed.
+    controller
+        .open_session(id.clone(), Some(create_test_session_attr(&id)))
+        .await
+        .unwrap();
+    controller.close_session(id.clone()).await.unwrap();
+    controller.delete_session(id.clone()).await.unwrap();
+
+    controller
+        .register_application("second".into(), create_test_application())
+        .await
+        .unwrap();
+    let mut replacement = create_test_session_attr(&id);
+    replacement.application = "second".into();
+    assert!(matches!(
+        controller.create_session(replacement.clone()).await,
+        Err(FlameError::InvalidState(_))
+    ));
+    assert!(matches!(
+        controller
+            .open_session(id.clone(), Some(replacement.clone()))
+            .await,
+        Err(FlameError::InvalidState(_))
+    ));
+    assert!(controller
+        .launch_task(executor.clone())
+        .await
+        .unwrap()
+        .is_none());
+    controller.unbind_executor(executor.clone()).await.unwrap();
+    controller
+        .unbind_executor_completed(executor.clone())
+        .await
+        .unwrap();
+
+    let session = controller
+        .open_session(id.clone(), Some(replacement))
+        .await
+        .unwrap();
+    assert_eq!(session.application, "second");
+    // A stale scheduler choice must not bind the old application's idle executor.
+    assert!(matches!(
+        controller.bind_session(executor, id).await,
+        Err(FlameError::InvalidState(_))
+    ));
+}
