@@ -13,11 +13,12 @@ limitations under the License.
 
 import os
 import shutil
+from concurrent.futures import Future
 
 import flamepy
 import pytest
 from flamepy import FlameError, FlameErrorCode
-from flamepy.agent import open_session
+from flamepy.agent import Sandbox, open_session
 
 
 def _env_flag(name):
@@ -48,18 +49,19 @@ def flmbox_env():
         unavailable("runsc is not on PATH")
 
 
-@pytest.fixture(scope="module")
-def has_python():
-    """Skip the Python cases when the default sandbox image has no python3."""
-    with open_session() as ssn:
-        if ssn.run_code("command -v python3").exit_code != 0:
+@pytest.fixture
+def python_session():
+    """A configured Python image must work. The default image may omit Python."""
+    image = os.environ.get("FLAME_E2E_AGENT_IMAGE", "").strip() or None
+    with open_session(image=image) as ssn:
+        if image is None and ssn.run_code("command -v python3").exit_code != 0:
             pytest.skip("the sandbox image has no python3")
+        yield ssn
 
 
-def test_session_python_run_code(has_python):
-    with open_session() as ssn:
-        result = ssn.run_code("print(1 + 2)", language="python")
-    assert result.ok
+def test_session_python_run_code(python_session):
+    result = python_session.run_code("print(1 + 2)", language="python")
+    assert result.ok, result.stderr_text()
     assert result.stdout_text().strip() == "3"
 
 
@@ -75,8 +77,9 @@ def test_session_image_runs_python():
     if not image:
         pytest.skip("FLAME_E2E_AGENT_IMAGE is not set")
     with open_session(image=image) as ssn:
-        assert ssn.attr.image == image
-        result = ssn.run_code("print(1 + 2)", language="python")
+        reopened = open_session(ssn_id=ssn.id)
+        assert reopened.attr.image == image
+        result = reopened.run_code("print(1 + 2)", language="python")
     assert result.ok, result.stderr_text()
     assert result.stdout_text().strip() == "3"
 
@@ -100,9 +103,9 @@ def test_session_open_restores_attr():
         ssn.close()
 
 
-def test_session_python_stdin(has_python):
-    with open_session() as ssn:
-        result = ssn.run_code("import sys; print(sys.stdin.read().upper())", language="python", input=b"flame")
+def test_session_python_stdin(python_session):
+    result = python_session.run_code("import sys; print(sys.stdin.read().upper())", language="python", input=b"flame")
+    assert result.ok, result.stderr_text()
     assert result.stdout_text().strip() == "FLAME"
 
 
@@ -110,6 +113,31 @@ def test_session_submit_code():
     with open_session() as ssn:
         futures = [ssn.submit_code(f"echo $(({i} * {i}))") for i in range(4)]
         assert [future.result().stdout_text().strip() for future in futures] == ["0", "1", "4", "9"]
+
+
+def test_session_callback_can_wait_for_another_command():
+    """A completion callback can wait for a second command on the same session."""
+    result = Future()
+    with open_session(max_instances=1) as ssn:
+        # Suspend first so the callback is registered before completion.
+        sandbox = Sandbox.connect(ssn.id)
+        sandbox.suspend()
+
+        def follow_up(done):
+            try:
+                first = done.result()
+                assert first.ok, first.stderr_text()
+                second = ssn.submit_code("cat", input=first.stdout).result(timeout=30)
+                result.set_result(second)
+            except Exception as exc:
+                result.set_exception(exc)
+
+        first_command = ssn.submit_code("echo ready")
+        first_command.add_done_callback(follow_up)
+        sandbox.resume()
+        second = result.result(timeout=90)
+        assert second.ok, second.stderr_text()
+        assert second.stdout == b"ready\n"
 
 
 def test_session_close_prevents_reopen():

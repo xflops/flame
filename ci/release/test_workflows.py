@@ -14,7 +14,7 @@ VERIFY = {"verify-image-publishing", "verify-scripts", "verify-rust", "verify-py
 BUILDS = {f"build-{kind}-{arch}" for kind in ("images", "binaries") for arch in ARCHITECTURES}
 POLICY_JOBS = {f"{kind}-{policy}" for kind in ("rust-e2e", "python-e2e", "python-system") for policy in POLICIES}
 BENCHMARKS = {"host-shim-benchmark", "cri-shim-benchmark"}
-REQUIRED = VERIFY | BUILDS | POLICY_JOBS | BENCHMARKS | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e", "nfs-csi-e2e"}
+REQUIRED = VERIFY | BUILDS | POLICY_JOBS | BENCHMARKS | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e", "recovery-e2e", "nfs-csi-e2e"}
 PUBLISHERS = {"publish-images", "publish-package"}
 
 
@@ -71,6 +71,16 @@ class MainPublicationTest(unittest.TestCase):
             else:
                 self.assertNotIn("if", self.jobs[name], f"{name} must succeed, not be conditionally skipped")
             self.assertNotIn("continue-on-error", self.jobs[name])
+
+    def test_recovery_uses_packaged_managers_and_enables_isolated_cases(self):
+        job = self.jobs["recovery-e2e"]
+        self.assertEqual(dependencies(job), ["build-binaries-amd64"])
+        run = next(step for step in job["steps"] if "python -m pytest" in step.get("run", ""))
+        self.assertEqual(run["env"]["FLAME_E2E_NODE_RECOVERY"], "1")
+        for variable, binary in (("FSM", "session"), ("FEM", "executor")):
+            self.assertEqual(run["env"][f"FLAME_E2E_{variable}"], f"flame-package/package/bin/flame-{binary}-manager")
+        for suite in ("test_node_recovery.py", "test_lifecycle_recovery.py"):
+            self.assertIn(suite, run["run"])
 
     def test_nfs_csi_uses_real_fixture_with_failure_diagnostics_and_cleanup(self):
         job = self.jobs["nfs-csi-e2e"]
@@ -152,7 +162,7 @@ class MainPublicationTest(unittest.TestCase):
                 job = self.jobs[f"{kind}-{policy}"]
                 self.assertEqual(job["env"]["CI_POLICY"], policy)
                 self.assertIn("env.CI_POLICY", str(job["steps"]))
-        expected = {f"{kind}-{policy}" for kind in ("rust-e2e", "python-e2e") for policy in POLICIES} | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e"}
+        expected = {f"{kind}-{policy}" for kind in ("rust-e2e", "python-e2e") for policy in POLICIES} | {"kubernetes-e2e", "host-shim-e2e", "cri-shim-e2e", "recovery-e2e"}
         for policy in POLICIES:
             self.assertEqual(set(dependencies(self.jobs[f"python-system-{policy}"])), expected)
         for name in BENCHMARKS:

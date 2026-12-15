@@ -281,6 +281,35 @@ jobs:
       CI_ARCH: arm64
     steps: *build-binaries-steps
 
+  recovery-e2e:
+    name: Manager Recovery E2E
+    needs: build-binaries-amd64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: flame-package
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Exercise process restarts, disconnects and session cleanup
+        env:
+          FLAME_E2E_NODE_RECOVERY: '1'
+          FLAME_E2E_FSM: flame-package/package/bin/flame-session-manager
+          FLAME_E2E_FEM: flame-package/package/bin/flame-executor-manager
+        run: |
+          zstd -dc flame-package.tar.zst | tar -xf -
+          uv run --project sdk/python --python 3.12 --with pytest --with pytest-timeout \
+            python -m pytest -vv --durations=0 --basetemp="$RUNNER_TEMP/recovery" \
+            testing/e2e/tests/test_node_recovery.py testing/e2e/tests/test_lifecycle_recovery.py
+      - name: Upload manager logs on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: recovery-logs
+          path: ${{ runner.temp }}/recovery/**/*.log
+          retention-days: 7
+
   nfs-csi-e2e:
     name: NFS CSI E2E
     needs:
@@ -516,6 +545,7 @@ jobs:
       - kubernetes-e2e
       - host-shim-e2e
       - cri-shim-e2e
+      - recovery-e2e
     runs-on: ubuntu-26.04
     env:
       CI_POLICY: priority
@@ -575,6 +605,7 @@ jobs:
       - kubernetes-e2e
       - host-shim-e2e
       - cri-shim-e2e
+      - recovery-e2e
     runs-on: ubuntu-26.04
     env:
       CI_POLICY: drf
@@ -691,11 +722,14 @@ jobs:
       - name: Install cert-manager and Envoy Gateway
         run: ci/k8s/e2e.sh install-infrastructure
       - name: Install Flame
-        run: ci/k8s/e2e.sh install-flame
+        run: ci/k8s/e2e.sh install-flame --set sessionManager.persistence.enabled=true --set sessionManager.persistence.size=1Gi
       - name: Configure external access
         run: ci/k8s/e2e.sh configure-access
       - name: Run smoke tests from VM
         run: ci/k8s/e2e.sh run-smoke-tests
+      - name: Retain an open session through Helm upgrade and rollback
+        timeout-minutes: 15
+        run: ci/k8s/e2e.sh run-upgrade-test
       - name: Run E2E tests from VM
         timeout-minutes: 20
         run: ci/k8s/e2e.sh run-e2e-tests
@@ -810,6 +844,7 @@ jobs:
           export FLAME_LOG=DEBUG
           # runsc is installed above: the sandbox tests must run, not skip.
           export FLAME_E2E_REQUIRE_SANDBOX=1
+          export FLAME_E2E_AGENT_IMAGE=docker.io/library/python:3.12-slim
           # The services run as root on this VM (cgroup v2): check the executor cgroups.
           export FLAME_E2E_CGROUP=1
           cd testing/e2e

@@ -25,3 +25,17 @@ It is built and published with the other images (`docker/Dockerfile.testing`, a
 `flame-test` target in `ci/release/image-bake.hcl`). Bake builds it from the
 `flame-console` target of the same invocation, so it never depends on a console image
 that is already published.
+
+## Nightly endurance checks
+
+[Flame endurance](../.github/workflows/system.yaml) runs at 02:23 UTC on the
+default branch. Each scheduling policy (priority and DRF) gets a fresh
+three-worker Compose cluster. After the smoke stress ladder and its recovery
+burst, the same cluster runs four sessions of 100 tasks per burst for one hour,
+with 20 seconds between bursts. The workflow checks task totals, health samples,
+and that all sessions close and executors are released after the run.
+
+Use **Run workflow** to select a five-minute trial or the full hour. The
+duration covers only the repeated bursts. Each policy uploads its flmbench
+JSON reports for 14 days, including per-burst latency, throughput and worker
+health. On failure, check the Compose logs in the diagnostics step.

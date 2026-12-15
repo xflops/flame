@@ -34,25 +34,42 @@ Configure the client endpoints through the normal Flame configuration or
 reachable from the executor. The Python installer on the worker must use the
 updated SDK. The tests use ordinary CPU capacity and need no GPU.
 
-## Node recovery after a drain timeout
+## Manager recovery and session lifecycle
 
-The opt-in `test_node_recovery.py` starts its own FSM and Host FEM processes
-with temporary configuration, serves a local test application, and forwards
-FEM's backend connection through a controllable local TCP proxy. The test
-severs and restores that connection, waits for the real drain timeout, and
-checks that the original FEM process rejoins and executes a replacement task.
-No existing cluster is used. The test requires local TCP and Unix sockets,
-Python dependencies for the current SDK, and the FSM and FEM debug binaries.
+The **Manager Recovery E2E** job runs five cases with the packaged managers.
+Each case starts its own session manager and Host executor manager on loopback,
+with temporary storage and a proxy that can interrupt the worker connection.
 
-Build and run from the repository root:
+- Disconnect the worker past the drain timeout and check that the same process rejoins.
+- Restart each manager separately and run another task in the original open session.
+- Delete a closed session during unbinding and check when its ID can be reused.
+- Lose a worker during suspension and verify that the original task completes on resume.
+
+Run on an isolated Linux or macOS host with local TCP and Unix sockets. Use a
+dedicated host because startup can reclaim stale executor resources. From the
+repository root, build both managers and allow several minutes for the tests.
 
 ```bash
-cargo build -p flame-session-manager -p flame-executor-manager --offline
-FLAME_E2E_NODE_RECOVERY=1 PYTHONPATH=testing/e2e/src:sdk/python/src \
-  sdk/python/.venv/bin/python -m pytest testing/e2e/tests/test_node_recovery.py -q
+cargo build -p flame-session-manager -p flame-executor-manager
+FLAME_E2E_NODE_RECOVERY=1 uv run --project sdk/python --python 3.12 --with pytest --with pytest-timeout \
+  python -m pytest -q testing/e2e/tests/test_node_recovery.py testing/e2e/tests/test_lifecycle_recovery.py
 ```
 
-The fixture uses the default 30-second drain timeout and FEM reconnect backoff;
-allow at least five minutes for the test and its process teardown. It writes
-test data to pytest's temporary directory and stops its own service processes.
-The standard E2E CI jobs do not currently run this opt-in fixture.
+Set `FLAME_E2E_FSM` and `FLAME_E2E_FEM` to use other binaries. Paths are
+relative to the working directory unless absolute. The default tests run on
+CPU. On a dedicated Linux GPU worker, add `FLAME_E2E_REQUIRE_GPU=1` to require
+a GPU allocation before and after the executor manager restart. The Linux
+case also checks removal of the old device assignment.
+
+## Python sandbox and Helm checks
+
+Host CI sets `FLAME_E2E_REQUIRE_SANDBOX=1` and
+`FLAME_E2E_AGENT_IMAGE=docker.io/library/python:3.12-slim`. A configured
+image must run Python for the agent and sandbox tests to pass. Without an
+override, tests that require Python can skip if the default image lacks it.
+
+Kubernetes CI installs the chart with `sessionManager.persistence.enabled=true`.
+After the smoke tests, `ci/k8s/e2e.sh run-upgrade-test` changes the session
+manager pod template and rolls back the release. A fresh client checks task
+counts and submits work to the same session after each rollout. Both revisions
+use the same chart and image versions.

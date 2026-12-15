@@ -1,0 +1,103 @@
+name: Flame endurance
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Sustained load after the stress ladder
+        type: choice
+        options: ["5m", "1h"]
+        default: "5m"
+
+permissions:
+  contents: read
+
+jobs:
+  endurance:
+    name: Stress and longevity (${{ matrix.policy }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [priority, drf]
+    env:
+      FLAME_IMAGE_TAG: system-amd64
+      DURATION: ${{ inputs.duration || '1h' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-compose-action@v2
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the Compose images from this revision
+        uses: docker/bake-action@v7
+        env:
+          IMAGE_TAG: system
+          SOURCE_SHA: ${{ github.sha }}
+        with:
+          files: ci/release/image-bake.hcl
+          targets: |
+            flame-session-manager
+            flame-executor-manager-runtime
+            flame-object-cache
+            flame-console
+          load: true
+      - name: Start the TLS cluster and wait for all three workers
+        timeout-minutes: 3
+        run: |
+          ci/docker/generate-certs.sh -o ci/docker/certs \
+            -s flame-session-manager,flame-executor-manager,flame-object-cache,localhost,127.0.0.1 \
+            -i 172.20.0.0/24
+          cp ci/docker/flame-cluster-${{ matrix.policy }}.yaml ci/docker/flame-cluster.yaml
+          docker compose up -d --no-build --pull never
+          until docker compose exec -T flame-console flmctl list -n -o json |
+            jq -e '.items | length == 3 and all(.state == "Ready")' >/dev/null; do
+            sleep 2
+          done
+      - name: Run the stress ladder and recovery burst
+        timeout-minutes: 20
+        run: |
+          docker compose exec -T -w /opt/testing/system -e PROFILE=smoke \
+            -e OUTPUT_DIR=results/stress flame-console bash stress/run.sh
+      - name: Run repeated bursts on the same cluster
+        timeout-minutes: 75
+        run: |
+          docker compose exec -T -w /opt/testing/system -e DURATION="$DURATION" \
+            -e SESSIONS=4 -e TASKS=100 -e PAUSE=20 -e OUTPUT_DIR=results/longevity \
+            flame-console bash longevity/run.sh
+      - name: Check task totals, worker health and eventual cleanup
+        timeout-minutes: 5
+        run: |
+          docker compose exec -T flame-console bash /opt/testing/system/perf/wait_for_idle.sh
+          cd testing/system/results
+          jq -se '
+            all(.[];
+              (.config.sessions * .config.tasks_per_session) as $expected |
+              (.rounds | length) > 0 and all(.rounds[];
+                .succeeded == $expected and .failed == 0 and
+                .health.samples > 0 and .health.sample_errors == 0 and
+                .health.min_ready_nodes == 3))
+          ' stress/recovery.json stress/step-*.json longevity/burst-*.json
+          jq -sr '
+            [.[].rounds[]] |
+            "Completed \(map(.succeeded) | add) tasks in \(length) bursts. Peak executors: \(map(.health.max_executors) | max)."
+          ' stress/*.json longevity/*.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect diagnostics
+        if: failure() || cancelled()
+        run: |
+          docker compose ps --all
+          docker stats --no-stream
+          docker compose logs --no-color --tail=300
+      - name: Upload per-burst latency, throughput and health reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: endurance-${{ matrix.policy }}
+          path: testing/system/results/
+          retention-days: 14
+      - name: Stop the cluster
+        if: always()
+        run: docker compose down --volumes

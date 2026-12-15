@@ -494,6 +494,59 @@ run_e2e_tests() {
     popd >/dev/null
 }
 
+# Use a fresh client after each rollout so success requires persisted state.
+check_upgrade_session() {
+    timeout 180s python3 - "$1" "$2" <<'PYTHON'
+import json
+import sys
+
+import flamepy
+
+session_id, phase = sys.argv[1:]
+if phase == "before":
+    session = flamepy.create_session("flmexec", session_id=session_id, min_instances=1, max_instances=1)
+else:
+    session = flamepy.get_session(session_id)
+    expected = 1 if phase == "upgrade" else 2
+    assert session.succeed == expected and session.failed == 0, (session.succeed, session.failed)
+
+request = {"language": "shell", "code": f"echo {phase}", "input": None, "runtime": None}
+response = json.loads(session.submit(json.dumps(request).encode()).result(timeout=120))
+assert bytes(response["data"]).decode().strip() == phase, response
+if phase == "rollback":
+    session.close()
+PYTHON
+}
+
+run_upgrade_test() {
+    local selector="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=session-manager"
+    local session_id previous current phase
+    session_id="upgrade-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    kubectl -n "$NAMESPACE" get deployment -l "$selector" -o jsonpath='{.items[0].spec.strategy.type}' | grep -qx Recreate
+    previous="$(kubectl -n "$NAMESPACE" get pods -l "$selector" -o jsonpath='{.items[0].metadata.uid}')"
+    check_upgrade_session "$session_id" before
+    for phase in upgrade rollback; do
+        log "Checking session ${session_id} across Helm ${phase}"
+        if [[ "$phase" == upgrade ]]; then
+            # Change only the manager pod template, keeping the image and PVC.
+            helm upgrade "$RELEASE" "$CHART_DIR" -n "$NAMESPACE" --reuse-values \
+                --set-string 'sessionManager.extraEnv[0].name=FLAME_E2E_REVISION' \
+                --set-string 'sessionManager.extraEnv[0].value=upgrade' \
+                --wait --timeout "$TIMEOUT"
+        else
+            helm rollback "$RELEASE" 0 -n "$NAMESPACE" --wait --timeout "$TIMEOUT"
+        fi
+        wait_rollout deployment session-manager
+        current="$(kubectl -n "$NAMESPACE" get pods -l "$selector" -o jsonpath='{.items[0].metadata.uid}')"
+        if [[ -z "$current" || "$current" == "$previous" ]]; then
+            log "Session manager was not replaced on ${phase}"
+            return 1
+        fi
+        previous="$current"
+        check_upgrade_session "$session_id" "$phase"
+    done
+}
+
 run_vm_tests() {
     local suite="$1"
 
@@ -501,6 +554,7 @@ run_vm_tests() {
     configure_host_client
     case "$suite" in
         smoke) run_smoke_tests ;;
+        upgrade) run_upgrade_test ;;
         e2e) run_e2e_tests ;;
         all)
             run_smoke_tests
@@ -518,9 +572,10 @@ Commands:
   install-flame           Lint, render, and install Flame; accepts Helm arguments.
   configure-access        Configure session and cache access from the VM.
   run-smoke-tests         Run lightweight Flame client tests from the VM.
+  run-upgrade-test        Exercise Helm upgrade and rollback with persistent session storage.
   run-e2e-tests           Run the App, flmexec, and sandbox E2E cases from the VM.
   diagnostics             Print Kubernetes and component diagnostics.
-  all                     Run every phase; accepts Helm arguments (default).
+  all                     Run fresh install, access, smoke and E2E phases (default).
 EOF
 }
 
@@ -540,7 +595,7 @@ case "$COMMAND" in
         usage
         exit 0
         ;;
-    install-infrastructure | install-flame | configure-access | run-smoke-tests | run-e2e-tests | diagnostics | all)
+    install-infrastructure | install-flame | configure-access | run-smoke-tests | run-upgrade-test | run-e2e-tests | diagnostics | all)
         if [[ "$#" -gt 0 ]]; then
             shift
         fi
@@ -574,6 +629,12 @@ case "$COMMAND" in
         require_no_arguments "$COMMAND" "$@"
         command -v envsubst >/dev/null || { log "envsubst is required"; exit 1; }
         run_vm_tests smoke
+        ;;
+    run-upgrade-test)
+        require_no_arguments "$COMMAND" "$@"
+        # Preserve kubectl and Helm access when configure_host_client changes HOME.
+        export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+        run_vm_tests upgrade
         ;;
     run-e2e-tests)
         require_no_arguments "$COMMAND" "$@"
