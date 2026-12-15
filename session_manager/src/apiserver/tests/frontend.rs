@@ -810,6 +810,22 @@ async fn task_pages_return_metadata_while_get_keeps_large_inputs() {
     assert_eq!(full.spec.unwrap().input.unwrap().len(), 900_000);
 }
 
+#[tokio::test]
+async fn duplicate_application_registration_returns_already_exists() {
+    let (_, controller, _) = task_test_controller("none".into()).await;
+    let flame = test_flame(controller);
+    let error = Frontend::register_application(
+        &flame,
+        Request::new(rpc::RegisterApplicationRequest {
+            name: "test-app".into(),
+            application: Some(rpc::ApplicationSpec::default()),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::AlreadyExists);
+}
+
 /// Exact filters apply before paging, totals remain exact, and bad enums fail.
 #[tokio::test]
 async fn application_pages_filter_before_slicing_and_hide_credentials() {

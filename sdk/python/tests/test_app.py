@@ -184,7 +184,7 @@ def test_runtime_rejects_existing_disabled_application(monkeypatch):
     register_application.assert_not_called()
 
 
-def test_registration_race_cleans_only_attempt_package(monkeypatch, tmp_path):
+def test_registration_race_cleans_only_attempt_package(monkeypatch, tmp_path, frontend_server):
     context = SimpleNamespace(
         package=SimpleNamespace(storage=f"file://{tmp_path}"),
         cache=None,
@@ -212,15 +212,19 @@ def test_registration_race_cleans_only_attempt_package(monkeypatch, tmp_path):
         "flamepy.app.client.core_client.get_application",
         MagicMock(side_effect=[None, template, SimpleNamespace(url="file://winner.tar.gz")]),
     )
-    monkeypatch.setattr(
-        "flamepy.app.client.core_client.register_application",
-        MagicMock(side_effect=FlameError(FlameErrorCode.ALREADY_EXISTS, "application already exists")),
-    )
+    endpoint, service, _ = frontend_server
+    service.duplicate_application = True
     monkeypatch.setattr("flamepy.app.client.create_storage_backend", lambda *args, **kwargs: storage)
     monkeypatch.setattr(Runtime, "_create_package", lambda self: str(losing_package))
 
-    with pytest.raises(FlameError, match="application already exists"):
-        Runtime("racing-app")
+    connection = app_client.core_client.connect(endpoint)
+    try:
+        monkeypatch.setattr(app_client.core_client, "register_application", connection.register_application)
+        with pytest.raises(FlameError) as error:
+            Runtime("racing-app")
+        assert error.value.code == FlameErrorCode.ALREADY_EXISTS
+    finally:
+        connection.close()
 
     storage.delete.assert_called_once_with("loser.tar.gz")
 

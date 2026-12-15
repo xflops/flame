@@ -220,12 +220,7 @@ async fn watch_registration_error_reaches_informer() {
     let (requests, request_rx) = mpsc::channel(1);
     drop(request_rx);
     let stream = tokio::spawn(std::future::pending::<()>());
-    connection
-        .watch_manager(&session.id)
-        .state
-        .lock()
-        .await
-        .stream = Some(WatchStream {
+    connection.watch_manager(&session.id).state.lock().stream = Some(WatchStream {
         requests,
         task: stream.abort_handle(),
     });
@@ -241,19 +236,48 @@ async fn watch_registration_error_reaches_informer() {
 }
 
 #[tokio::test]
+async fn shared_watch_reader_stops_with_last_observer() {
+    // Register before the reader is polled on this single-thread runtime.
+    // Retain only the same shared state as the reader and a pending result.
+    let (state, reader) = {
+        let (state, mut updates) = {
+            let manager = Arc::new(WatchManager::default());
+            let client =
+                FlameClient::new(Endpoint::from_static("http://127.0.0.1:0").connect_lazy());
+            let updates = manager
+                .register(client, "ssn-1".into(), "first".into())
+                .await
+                .unwrap();
+            (manager.state.clone(), updates)
+        };
+        let reader = state.lock().stream.as_ref().unwrap().task.clone();
+        state.lock().deliver(test_task("first", TaskState::Succeed));
+        assert_eq!(
+            updates.next_update().await.unwrap().unwrap().state,
+            TaskState::Succeed
+        );
+        (state, reader)
+    };
+    // Holding the reader's state cannot keep the stream alive.
+    assert!(state.lock().stream.is_none());
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !reader.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the orphaned watch reader should stop");
+}
+
+#[tokio::test]
 async fn shared_watch_routes_terminal_tasks_independently() {
-    let manager = WatchManager::default();
+    let mut state = WatchState::default();
     let (first_tx, mut first_rx) = watch::channel(None);
     let (second_tx, mut second_rx) = watch::channel(None);
-    {
-        let mut state = manager.state.lock().await;
-        state.task_watcher.insert("first".to_string(), first_tx);
-        state.task_watcher.insert("second".to_string(), second_tx);
-    }
+    state.task_watcher.insert("first".to_string(), first_tx);
+    state.task_watcher.insert("second".to_string(), second_tx);
 
-    manager
-        .deliver(test_task("first", TaskState::Running))
-        .await;
+    state.deliver(test_task("first", TaskState::Running));
     assert_eq!(
         next_watch_update(&mut first_rx)
             .await
@@ -262,14 +286,12 @@ async fn shared_watch_routes_terminal_tasks_independently() {
             .state,
         TaskState::Running
     );
-    manager
-        .deliver(test_task("second", TaskState::Succeed))
-        .await;
+    state.deliver(test_task("second", TaskState::Succeed));
     assert_eq!(
         next_watch_update(&mut second_rx).await.unwrap().unwrap().id,
         "second"
     );
-    manager.deliver(test_task("first", TaskState::Failed)).await;
+    state.deliver(test_task("first", TaskState::Failed));
     assert_eq!(
         next_watch_update(&mut first_rx)
             .await
@@ -278,14 +300,14 @@ async fn shared_watch_routes_terminal_tasks_independently() {
             .state,
         TaskState::Failed
     );
-    assert!(manager.state.lock().await.task_watcher.is_empty());
+    assert!(state.task_watcher.is_empty());
 }
 
 #[tokio::test]
 async fn shared_watch_registers_each_waiter_for_fresh_frontend_snapshot() {
     let manager = Arc::new(WatchManager::default());
     let (requests, mut request_rx) = mpsc::channel(2);
-    manager.state.lock().await.stream = Some(WatchStream {
+    manager.state.lock().stream = Some(WatchStream {
         requests,
         task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
     });
@@ -295,8 +317,9 @@ async fn shared_watch_registers_each_waiter_for_fresh_frontend_snapshot() {
         .await
         .unwrap();
     manager
-        .deliver(test_task("task-1", TaskState::Running))
-        .await;
+        .state
+        .lock()
+        .deliver(test_task("task-1", TaskState::Running));
     let mut second = manager
         .register(client, "ssn-1".to_string(), "task-1".to_string())
         .await
@@ -304,56 +327,48 @@ async fn shared_watch_registers_each_waiter_for_fresh_frontend_snapshot() {
     assert_eq!(request_rx.try_recv().unwrap().task_id, "task-1");
     assert_eq!(request_rx.try_recv().unwrap().task_id, "task-1");
     assert!(request_rx.try_recv().is_err());
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(20),
-        next_watch_update(&mut second)
-    )
-    .await
-    .is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), second.next_update())
+            .await
+            .is_err()
+    );
 
     // A later frontend snapshot, rather than the locally cached Running
     // state, is delivered to the second waiter.
     manager
-        .deliver(test_task("task-1", TaskState::Pending))
-        .await;
+        .state
+        .lock()
+        .deliver(test_task("task-1", TaskState::Pending));
     assert_eq!(
-        next_watch_update(&mut second).await.unwrap().unwrap().state,
+        second.next_update().await.unwrap().unwrap().state,
         TaskState::Pending
     );
 
     manager
-        .deliver(test_task("task-1", TaskState::Succeed))
-        .await;
+        .state
+        .lock()
+        .deliver(test_task("task-1", TaskState::Succeed));
     assert_eq!(
-        next_watch_update(&mut first).await.unwrap().unwrap().state,
+        first.next_update().await.unwrap().unwrap().state,
         TaskState::Succeed
     );
     assert_eq!(
-        next_watch_update(&mut second).await.unwrap().unwrap().state,
+        second.next_update().await.unwrap().unwrap().state,
         TaskState::Succeed
     );
-    assert!(manager.state.lock().await.task_watcher.is_empty());
+    assert!(manager.state.lock().task_watcher.is_empty());
 }
 
 #[tokio::test]
 async fn shared_watch_coalesces_updates_but_preserves_terminal_state() {
-    let manager = WatchManager::default();
+    let mut state = WatchState::default();
     let (reply, mut receiver) = watch::channel(None);
-    manager
-        .state
-        .lock()
-        .await
-        .task_watcher
-        .insert("first".to_string(), reply);
+    state.task_watcher.insert("first".to_string(), reply);
 
     for _ in 0..1000 {
-        manager
-            .deliver(test_task("first", TaskState::Running))
-            .await;
+        state.deliver(test_task("first", TaskState::Running));
     }
-    manager
-        .deliver(test_task("first", TaskState::Succeed))
-        .await;
+    state.deliver(test_task("first", TaskState::Succeed));
     assert_eq!(
         next_watch_update(&mut receiver)
             .await
@@ -363,28 +378,20 @@ async fn shared_watch_coalesces_updates_but_preserves_terminal_state() {
         TaskState::Succeed
     );
     assert!(next_watch_update(&mut receiver).await.is_none());
-    assert!(manager.state.lock().await.task_watcher.is_empty());
+    assert!(state.task_watcher.is_empty());
 }
 
-#[tokio::test]
-async fn shared_watch_removes_dropped_receiver_on_completion() {
-    let manager = WatchManager::default();
-    let (reply, receiver) = watch::channel(None);
-    manager
-        .state
-        .lock()
-        .await
-        .task_watcher
-        .insert("first".to_string(), reply);
-    drop(receiver);
-    manager
-        .deliver(test_task("first", TaskState::Running))
-        .await;
-    assert_eq!(manager.state.lock().await.task_watcher.len(), 1);
-    manager
-        .deliver(test_task("first", TaskState::Succeed))
-        .await;
-    assert!(manager.state.lock().await.task_watcher.is_empty());
+#[test]
+fn shared_watch_removes_dropped_receiver_on_completion() {
+    let mut state = WatchState::default();
+    {
+        let (reply, _receiver) = watch::channel(None);
+        state.task_watcher.insert("first".to_string(), reply);
+    }
+    state.deliver(test_task("first", TaskState::Running));
+    assert_eq!(state.task_watcher.len(), 1);
+    state.deliver(test_task("first", TaskState::Succeed));
+    assert!(state.task_watcher.is_empty());
 }
 
 #[tokio::test]
@@ -394,40 +401,49 @@ async fn closing_shared_watch_fails_all_task_watchers() {
     let watch = tokio::spawn(std::future::pending::<()>());
     let (requests, _request_rx) = mpsc::channel(1);
     {
-        let mut state = manager.state.lock().await;
+        let mut state = manager.state.lock();
         state.stream = Some(WatchStream {
             requests,
             task: watch.abort_handle(),
         });
         state.task_watcher.insert("first".to_string(), reply);
     }
-    manager.close().await;
+    manager.close();
     assert!(next_watch_update(&mut receiver).await.unwrap().is_err());
-    assert!(manager.state.lock().await.stream.is_none());
+    assert!(manager.state.lock().stream.is_none());
     assert!(watch.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
 async fn stopped_shared_watch_errors_waiters_and_allows_replacement() {
-    let manager = WatchManager::default();
-    let (reply, mut receiver) = watch::channel(None);
+    let manager = Arc::new(WatchManager::default());
+    let client = FlameClient::new(Endpoint::from_static("http://127.0.0.1:0").connect_lazy());
+    let mut first = manager
+        .register(client.clone(), "ssn-1".into(), "first".into())
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(3), first.next_update())
+        .await
+        .expect("the failed stream must notify its waiters");
+    assert!(matches!(error, Some(Err(FlameError::Network(_)))));
+    {
+        let state = manager.state.lock();
+        assert!(state.stream.is_none());
+        assert!(state.task_watcher.is_empty());
+    }
+    let mut second = manager
+        .register(client, "ssn-1".into(), "second".into())
+        .await
+        .unwrap();
+    assert!(manager.state.lock().stream.is_some());
     manager
         .state
         .lock()
-        .await
-        .task_watcher
-        .insert("first".to_string(), reply);
-
-    manager
-        .finish(FlameError::Network("watch stream disconnected".to_string()))
-        .await;
-    assert!(matches!(
-        next_watch_update(&mut receiver).await,
-        Some(Err(FlameError::Network(message))) if message == "watch stream disconnected"
-    ));
-    let state = manager.state.lock().await;
-    assert!(state.stream.is_none());
-    assert!(state.task_watcher.is_empty());
+        .deliver(test_task("second", TaskState::Succeed));
+    assert_eq!(
+        second.next_update().await.unwrap().unwrap().state,
+        TaskState::Succeed
+    );
 }
 
 #[tokio::test]
@@ -516,7 +532,6 @@ async fn failed_session_close_keeps_shared_watch_open() {
     manager
         .state
         .lock()
-        .await
         .task_watcher
         .insert("first".to_string(), reply);
 
@@ -526,10 +541,11 @@ async fn failed_session_close_keeps_shared_watch_open() {
             .unwrap()
             .is_err()
     );
-    assert_eq!(manager.state.lock().await.task_watcher.len(), 1);
+    assert_eq!(manager.state.lock().task_watcher.len(), 1);
     manager
-        .deliver(test_task("first", TaskState::Succeed))
-        .await;
+        .state
+        .lock()
+        .deliver(test_task("first", TaskState::Succeed));
     assert_eq!(
         next_watch_update(&mut receiver)
             .await

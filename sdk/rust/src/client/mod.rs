@@ -734,7 +734,28 @@ pub struct Session {
 
 #[derive(Default)]
 struct WatchManager {
-    state: tokio::sync::Mutex<WatchState>,
+    // The reader shares state, but only connections and registrations own
+    // the manager. No operation holds this lock across an await.
+    state: MutexPtr<WatchState>,
+}
+
+impl Drop for WatchManager {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+// A task result can outlive the connection and session it was created from.
+// Only those handles and pending registrations should keep the reader alive.
+struct WatchRegistration {
+    _manager: Arc<WatchManager>,
+    updates: watch::Receiver<Option<Result<Task, FlameError>>>,
+}
+
+impl WatchRegistration {
+    async fn next_update(&mut self) -> Option<Result<Task, FlameError>> {
+        next_watch_update(&mut self.updates).await
+    }
 }
 
 struct WatchStream {
@@ -756,9 +777,9 @@ impl WatchManager {
         client: FlameClient,
         session_id: SessionID,
         task_id: TaskID,
-    ) -> Result<watch::Receiver<Option<Result<Task, FlameError>>>, FlameError> {
+    ) -> Result<WatchRegistration, FlameError> {
         let (requests, receiver) = {
-            let mut state = self.state.lock().await;
+            let mut state = self.state.lock();
             let receiver = if let Some(waiter) = state.task_watcher.get(&task_id) {
                 waiter.subscribe()
             } else {
@@ -771,7 +792,7 @@ impl WatchManager {
                 None => {
                     let (requests, stream) = mpsc::channel(128);
                     let task = tokio::spawn(watch_task_stream(
-                        self.clone(),
+                        self.state.clone(),
                         client,
                         ReceiverStream::new(stream),
                     ));
@@ -795,37 +816,36 @@ impl WatchManager {
             // The stream task reports its error to every registered waiter.
             return Err(FlameError::Network("task watch stream closed".to_string()));
         }
-        Ok(receiver)
+        Ok(WatchRegistration {
+            _manager: self.clone(),
+            updates: receiver,
+        })
     }
 
-    async fn finish(&self, error: FlameError) {
-        let mut state = self.state.lock().await;
-        state.stream = None;
-        for (_, waiter) in state.task_watcher.drain() {
+    fn close(&self) {
+        let mut state = self.state.lock();
+        if let Some(stream) = &state.stream {
+            stream.task.abort();
+        }
+        state.finish(FlameError::Network("session is closed".to_string()));
+    }
+}
+
+impl WatchState {
+    fn finish(&mut self, error: FlameError) {
+        self.stream = None;
+        for (_, waiter) in self.task_watcher.drain() {
             waiter.send_replace(Some(Err(error.clone())));
         }
     }
 
-    async fn deliver(&self, task: Task) {
-        let mut state = self.state.lock().await;
+    fn deliver(&mut self, task: Task) {
         if task.is_completed() {
-            if let Some(reply) = state.task_watcher.remove(&task.id) {
+            if let Some(reply) = self.task_watcher.remove(&task.id) {
                 reply.send_replace(Some(Ok(task)));
             }
-        } else if let Some(reply) = state.task_watcher.get(&task.id) {
+        } else if let Some(reply) = self.task_watcher.get(&task.id) {
             reply.send_replace(Some(Ok(task)));
-        }
-    }
-
-    async fn close(&self) {
-        let mut state = self.state.lock().await;
-        if let Some(stream) = state.stream.take() {
-            stream.task.abort();
-        }
-        for (_, waiter) in state.task_watcher.drain() {
-            waiter.send_replace(Some(Err(FlameError::Network(
-                "session is closed".to_string(),
-            ))));
         }
     }
 }
@@ -838,7 +858,7 @@ async fn next_watch_update(
 }
 
 async fn watch_task_stream(
-    manager: Arc<WatchManager>,
+    state: MutexPtr<WatchState>,
     mut client: FlameClient,
     requests: ReceiverStream<WatchTaskRequest>,
 ) {
@@ -846,20 +866,16 @@ async fn watch_task_stream(
         let mut tasks = client.watch_tasks(requests).await?.into_inner();
         while let Some(update) = tasks.next().await {
             let task = Task::try_from(&update?)?;
-            manager.deliver(task).await;
+            state.lock().deliver(task);
         }
         Err(FlameError::Network(
             "task watch stream ended before all tasks completed".to_string(),
         ))
     }
     .await;
-    manager
-        .finish(
-            result
-                .err()
-                .unwrap_or_else(|| FlameError::Network("task watch stream closed".to_string())),
-        )
-        .await;
+    if let Err(error) = result {
+        state.lock().finish(error);
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1089,7 +1105,7 @@ impl Connection {
             .expect("watch manager lock poisoned")
             .remove(id);
         if let Some(manager) = manager {
-            manager.close().await;
+            manager.close();
         }
 
         Ok(())
@@ -1107,7 +1123,7 @@ impl Connection {
             .expect("watch manager lock poisoned")
             .remove(id);
         if let Some(manager) = manager {
-            manager.close().await;
+            manager.close();
         }
 
         Ok(())
@@ -1251,10 +1267,7 @@ impl Connection {
 }
 
 impl Session {
-    async fn register_task_watch(
-        &self,
-        task_id: TaskID,
-    ) -> Result<watch::Receiver<Option<Result<Task, FlameError>>>, FlameError> {
+    async fn register_task_watch(&self, task_id: TaskID) -> Result<WatchRegistration, FlameError> {
         let client = self
             .client
             .clone()
@@ -1315,7 +1328,7 @@ impl Session {
         let mut receiver = self.register_task_watch(task_id.clone()).await?;
 
         let future = Box::pin(async move {
-            while let Some(update) = next_watch_update(&mut receiver).await {
+            while let Some(update) = receiver.next_update().await {
                 let task = update?;
                 if task.is_completed() {
                     return TaskResult::from_task(task);
@@ -1404,7 +1417,7 @@ impl Session {
                 return Err(error);
             }
         };
-        while let Some(update) = next_watch_update(&mut updates).await {
+        while let Some(update) = updates.next_update().await {
             let completed = update.as_ref().map(Task::is_completed).unwrap_or(true);
             let callback = informer_ptr.clone();
             let result = update.as_ref().map(|_| ()).map_err(Clone::clone);
@@ -1455,7 +1468,7 @@ impl Session {
                 return Err(error);
             }
         };
-        while let Some(update) = next_watch_update(&mut updates).await {
+        while let Some(update) = updates.next_update().await {
             match update {
                 Ok(task) => {
                     let completed = task.is_completed();

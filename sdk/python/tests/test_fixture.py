@@ -25,6 +25,7 @@ class FrontendFixture(FrontendServicer):
         self.reject_suspend = False
         self.reject_resume = False
         self.reject_create_task = False
+        self.duplicate_application = False
         self.create_task_gate = None
         self.create_task_started = threading.Event()
 
@@ -55,6 +56,8 @@ class FrontendFixture(FrontendServicer):
 
     async def RegisterApplication(self, request, context):
         self.requests.append(request)
+        if self.duplicate_application:
+            await context.abort(grpc.StatusCode.ALREADY_EXISTS, "application already exists")
         return pb.Result()
 
     async def UnregisterApplication(self, request, context):
