@@ -134,3 +134,46 @@ def test_app_fuzzed_task_workload():
             },
         },
     )
+
+
+@pytest.mark.stress
+@pytest.mark.app
+@_requires_system_profile("stress", "app")
+def test_app_mixed_workloads():
+    """Interleave quick responses with CPU work, memory traffic and waiting."""
+    _require_app_prerequisites()
+    rounds = _env_int("FLAME_MIXED_ROUNDS", 8)
+    memory_bytes = 16 * 1024 * 1024
+    started = time.monotonic()
+    app.init(f"mixed-{random_string(8)}")
+    try:
+
+        @app.service(warmup=2)
+        def work(kind, index):
+            if kind == "cpu":
+                result = sum(i * i for i in range(400_000 + index))
+            elif kind == "memory":
+                # Allocate and scan on the worker, keeping the wire payload small.
+                value = bytes([index % 256])
+                result = (value * memory_bytes).count(value)
+            elif kind == "delayed":
+                time.sleep(0.1)
+                result = index
+            else:
+                result = index
+            return kind, index, result
+
+        futures = []
+        expected = []
+        for index in range(rounds):
+            n = 400_000 + index
+            for kind, answer in (("cpu", n * (n - 1) * (2 * n - 1) // 6), ("memory", memory_bytes), ("delayed", index), ("short", index)):
+                futures.append(work.remote(kind, index))
+                expected.append((kind, index, answer))
+
+        assert app.get(futures) == expected
+        assert work.remote("short", rounds).get() == ("short", rounds, rounds)
+    finally:
+        app.destroy()
+
+    _write_system_report("mixed", {"rounds": rounds, "tasks": len(futures), "elapsed_seconds": time.monotonic() - started})

@@ -36,7 +36,35 @@ flame-test stress py          # or: cd testing/system && FLAME_E2E_SYSTEM_TESTS=
 
 | File | API | What it does |
 | --- | --- | --- |
-| `test_app_stress.py` | `flamepy.app` | Fuzzed input, output and common-data payloads through an App service |
+| `test_app_stress.py` | `flamepy.app` | Fuzzed input, output and common-data payloads through an App service, plus interleaved short, delayed, CPU and memory tasks |
+| `test_session_pressure.py` | session API | Concurrent session churn and a single-executor backlog |
 | `test_session_stress.py` | session API | Parallel sessions with a fuzzed session/task workload (`FLAME_STRESS_PROFILE=smoke\|default\|heavy`) |
 
 Also available as `make e2e-py-system-stress` (docker compose).
+
+### Churn, backlog and mixed load
+
+Both scheduler jobs run these cases with bounded defaults. The session cases
+check task results and exact counts, close and delete their sessions, wait for
+executor bindings to clear and run fresh work with a previously deleted ID.
+The backlog case queues work while suspended, then adds a second batch on
+resume. This guarantees a known initial queue depth even on fast clusters.
+The App case interleaves short calls, 100 ms delays, sums of squares and 16 MiB
+memory scans, then verifies an extra short call. Set `FLAME_SYSTEM_REPORT_DIR`
+to save the `churn.json`, `backlog.json` and `mixed.json` reports.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FLAME_CHURN_SESSIONS` | 32 | Number of create, run, close and delete cycles |
+| `FLAME_CHURN_WORKERS` | 8 | Maximum concurrent cycles |
+| `FLAME_BACKLOG_TASKS` | 32 | Tasks in each of two batches, at least 2 |
+| `FLAME_MIXED_ROUNDS` | 8 | Groups of four App tasks, one of each kind |
+
+To increase load on a dedicated cluster, run the following command from a
+configured client. The backlog must drain within 120 seconds.
+
+```sh
+FLAME_CHURN_SESSIONS=1000 FLAME_CHURN_WORKERS=64 \
+  FLAME_BACKLOG_TASKS=500 FLAME_MIXED_ROUNDS=100 \
+  flame-test stress py -k 'churn or backlog or mixed'
+```
