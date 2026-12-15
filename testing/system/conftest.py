@@ -10,22 +10,13 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-System test setup: make the e2e package importable and register the service app.
+System tests share the service package and deployment helpers with the E2E suites.
 """
 
-import sys
-from pathlib import Path
+import pytest
+from system_common import FLM_SYSTEM_TEST_APP, _close_system_sessions, _unregister_system_application
 
-TESTING = Path(__file__).resolve().parents[1]
-for path in (TESTING / "e2e" / "src", TESTING / "e2e", Path(__file__).resolve().parent):
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
-
-import flamepy  # noqa: E402
-import pytest  # noqa: E402
-from tests.utils import deploy_e2e_application  # noqa: E402
-
-from system_common import FLM_SYSTEM_TEST_APP, _close_system_sessions, _unregister_system_application  # noqa: E402
+from common.utils import deploy_e2e_application
 
 
 @pytest.fixture(scope="module")

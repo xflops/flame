@@ -82,8 +82,8 @@ the test anyway.
 - Rust: unit tests next to the code (`#[cfg(test)] mod tests`) and the
   integration tests of a crate.
 - Python SDK: `sdk/python/tests`.
-- End-to-end and system tests, which run against a cluster: `testing/e2e` and
-  `testing/system` (see their README files).
+- Cluster tests live in [testing](testing/README.md) under `functional/`,
+  `negative/` and `system/`.
 
 The tests run automatically on every pull request (see
 `.github/workflows`), on the host shim, the CRI shim and Kubernetes. All the

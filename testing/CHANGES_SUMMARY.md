@@ -165,13 +165,13 @@ docker compose up -d
 make e2e-ci
 
 # Or run directly in container
-docker compose exec -w /opt/e2e flame-console uv run -n pytest -v .
+docker compose exec -w /opt/testing flame-console uv run -n pytest -v functional negative
 
 # Run specific test file
-docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/test_session_svc.py
+docker compose exec -w /opt/testing flame-console uv run -n pytest -v functional/test_core.py
 
 # Run specific test
-docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/test_session_svc.py::test_all_context_info
+docker compose exec -w /opt/testing flame-console uv run -n pytest -v functional/test_core.py::test_all_context_info
 ```
 
 ## Benefits
@@ -186,21 +186,20 @@ docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/test_ses
 ## Files Changed
 
 ```
-testing/e2e/
+testing/
 ├── src/e2e/
 │   ├── api.py              ✨ Enhanced with 3 context info classes
 │   ├── instance_svc.py     📝 Renamed from service.py
 │   └── basic_svc.py        ✨ NEW: FlameService with full context
 │
-├── tests/
-│   ├── test_application.py
-│   ├── test_session_ins.py 📝 Updated to use instance_svc.py
-│   └── test_session_svc.py ✨ NEW: 12 comprehensive context tests
-│
-└── docs/
-    ├── E2E_ENHANCEMENTS.md    📚 Detailed documentation
-    ├── QUICK_REFERENCE.md     📖 Quick reference guide
-    └── CHANGES_SUMMARY.md     📝 This file
+├── functional/
+├── negative/
+├── system/
+├── conftest.py
+├── common/
+├── E2E_ENHANCEMENTS.md
+├── QUICK_REFERENCE.md
+└── CHANGES_SUMMARY.md
 ```
 
 ## Next Steps

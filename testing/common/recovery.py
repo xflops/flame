@@ -33,8 +33,8 @@ from flamepy.proto import frontend_pb2 as frontend
 from flamepy.proto import frontend_pb2_grpc
 from flamepy.proto import types_pb2 as types
 
-ROOT = Path(__file__).resolve().parents[3]
-SERVICE = ROOT / "testing/e2e/src/e2e/recovery_svc.py"
+ROOT = Path(__file__).resolve().parents[2]
+SERVICE = ROOT / "testing/src/e2e/recovery_svc.py"
 
 
 class BackendProxy:
@@ -49,6 +49,7 @@ class BackendProxy:
         self.port = self.listener.getsockname()[1]
         self.lock = threading.Lock()
         self.connections = set()
+        self._stall_next = None
         self.disabled = False
         self.closed = False
         self.thread = threading.Thread(target=self._accept, daemon=True)
@@ -65,6 +66,12 @@ class BackendProxy:
             with self.lock:
                 if self.disabled:
                     client.close()
+                    continue
+                if self._stall_next is not None:
+                    # Hold the socket open without forwarding the HTTP/2 handshake.
+                    self.connections.add(client)
+                    self._stall_next.set()
+                    self._stall_next = None
                     continue
                 try:
                     backend = socket.create_connection(self.target, timeout=2)
@@ -92,6 +99,12 @@ class BackendProxy:
                         pass
                     conn.close()
 
+    def stall_next_connection(self):
+        """Return an event that fires when one backend connection is stalled."""
+        with self.lock:
+            self._stall_next = threading.Event()
+            return self._stall_next
+
     def disconnect(self):
         with self.lock:
             self.disabled = True
@@ -100,6 +113,8 @@ class BackendProxy:
                     conn.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
+                conn.close()
+            self.connections.clear()
 
     def restore(self):
         with self.lock:

@@ -214,7 +214,7 @@ cargo test -p flmbox      # unit tests use a fake runsc and an in-process regist
 cargo clippy -p flmbox --all-targets -- -D warnings
 ```
 
-Real `runsc` runs are covered by the CI end-to-end jobs (`testing/e2e/tests/test_sandbox.py`).
+Real `runsc` runs are covered by the CI end-to-end jobs ([functional](../testing/functional/test_sandbox.py) and [negative](../testing/negative/test_sandbox.py) cases).
 The filesystem regression covers root writes, existing-file copy-up and isolation after sandbox deletion.
 For a direct CLI check against one shared image cache, run the following as root on Linux with `runsc` installed:
 

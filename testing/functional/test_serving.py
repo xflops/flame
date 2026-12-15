@@ -21,8 +21,8 @@ from flamepy.core import ObjectRef, get_object, put_object
 from flamepy.core.cache import ObjectKey
 from flamepy.serving import open_session
 
+from common.utils import deploy_e2e_application, random_string
 from e2e.api import TestContext, TestRequest
-from tests.utils import deploy_e2e_application, random_string
 
 FLM_TEST_APP = "flme2e"
 
@@ -198,18 +198,6 @@ def test_service_session_open_existing_session():
 
     session1.close()
     session2.close()
-
-
-def test_service_session_validation():
-    """Test that service Session raises ValueError when both name and session_id are None."""
-    with pytest.raises(ValueError, match="Either 'name' or 'session_id' must be provided"):
-        open_session(name=None, session_id=None)
-
-
-def test_service_session_validation_both_provided():
-    """Test that service Session raises ValueError when both name and session_id are provided."""
-    with pytest.raises(ValueError, match="Cannot provide both 'name' and 'session_id'"):
-        open_session(name=FLM_TEST_APP, session_id="some-session-id")
 
 
 def _events(ref):

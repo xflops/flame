@@ -3,16 +3,17 @@
 ## File Structure
 
 ```
-testing/e2e/
+testing/
 ├── src/e2e/
 │   ├── api.py              # Shared API definitions with context info classes
 │   ├── instance_svc.py     # serving.Instance-based service (simple)
 │   └── basic_svc.py        # FlameService-based service (with context info)
 │
-└── tests/
-    ├── test_app.py          # Application management tests
-    ├── test_serving.py      # Tests for instance_svc.py
-    └── test_core.py         # Tests for basic_svc.py (with context info)
+├── functional/             # Successful operations and lifecycle
+├── negative/               # Failures, recovery and edge cases
+├── system/                 # Stress, performance and longevity
+├── conftest.py             # Shared fixtures
+└── common/                # Deployment and feature helpers
 ```
 
 ## Service Comparison
@@ -132,16 +133,16 @@ response = TestResponse(
 
 ```bash
 # All e2e tests
-pytest testing/e2e/tests/ -v
+pytest testing/functional testing/negative -v
 
 # Instance tests only (serving.Instance-based)
-pytest testing/e2e/tests/test_serving.py -v
+pytest testing/functional/test_serving.py -v
 
 # Service tests only (FlameService-based with context)
-pytest testing/e2e/tests/test_core.py -v
+pytest testing/functional/test_core.py -v
 
 # Specific test
-pytest testing/e2e/tests/test_core.py::test_all_context_info -v
+pytest testing/functional/test_core.py::test_all_context_info -v
 ```
 
 ## Test Categories in test_core.py

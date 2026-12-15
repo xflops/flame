@@ -29,7 +29,8 @@ from system_common import (
     _requires_system_profile,
     _write_system_report,
 )
-from tests.utils import random_string
+
+from common.utils import random_string
 
 
 def _require_app_prerequisites():

@@ -1,5 +1,5 @@
 """
-Copyright 2026 The Flame Authors.
+Copyright 2025 The Flame Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
@@ -11,16 +11,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
-import os
+from contextlib import contextmanager
 
-import pytest
+import flamepy.app as app
 
 
-@pytest.fixture
-def isolated_manager(tmp_path, request):
-    if os.environ.get("FLAME_E2E_NODE_RECOVERY") != "1":
-        pytest.skip("opt-in isolated process test")
-    from .recovery import start_managers
-
-    with start_managers(tmp_path, storage=getattr(request, "param", "none")) as managers:
-        yield managers
+@contextmanager
+def initialized_app(name, **kwargs):
+    """Initialize one process-wide app for an E2E workflow."""
+    app.init(name, **kwargs)
+    try:
+        yield app
+    finally:
+        app.destroy()

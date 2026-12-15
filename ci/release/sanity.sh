@@ -456,7 +456,7 @@ run_pypi_compose_e2e() {
     run "$CONTAINER_CLI" run --rm \
         --network "$COMPOSE_NETWORK_NAME" \
         -v "$ROOT_DIR/ci/docker/certs:/etc/flame/certs:ro" \
-        -v "$ROOT_DIR/testing/e2e/src:/tmp/e2e-src:ro" \
+        -v "$ROOT_DIR/testing/src:/tmp/e2e-src:ro" \
         -v "$PYPI_CHECK_SCRIPT:/tmp/flame-release-sanity-pypi-check.sh:ro" \
         -e "PYPI_INDEX_URL=${PYPI_INDEX_URL}" \
         -e "PYTHON_VERSION=${PYTHON_VERSION}" \
