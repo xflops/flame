@@ -36,3 +36,42 @@ FLAME_LONGEVITY_DURATION_SECONDS=3600 flame-test longevity py
 | `test_session_longevity.py` | session API | One session kept active and checked at an interval |
 
 Also available as `make e2e-py-system-longevity` (docker compose).
+
+## Compose endurance checks
+
+The nightly job runs the following commands on the Docker host with the
+repository's three-worker Compose cluster already running. Use a fresh output
+directory relative to `testing/system`, which is mounted into `flame-console`.
+
+```sh
+DURATION=1h SESSIONS=4 TASKS=100 PAUSE=20 OUTPUT_DIR=results/longevity \
+  bash testing/system/longevity/run.sh --compose
+python3 testing/system/longevity/trends.py check testing/system/results/longevity
+```
+
+After each burst the runner reads Linux process statistics inside the session
+manager, object cache and each executor manager container. The sampler counts
+processes and open file descriptors and sums resident memory (RSS), including
+retained workers. Shared pages can count more than once. A change in the set of
+containers or their start times fails the check. The original client-only
+command still works without Docker.
+
+The checker requires seven or more bursts. It discards the first burst for
+warmup and compares medians of the first and last thirds of the remaining
+samples. The initial limits flag large sustained changes on shared runners.
+
+| Metric | Failure condition |
+| --- | --- |
+| Throughput | Falls below half the baseline |
+| End-to-end p99 latency | Exceeds twice the baseline |
+| RSS per container | Grows by more than 256 MiB |
+| Open descriptors per container | Grows by more than 64 |
+| Processes per container | Grows by more than 16 |
+
+Scheduled runs also compare median throughput and p99 with the last successful
+nightly run for the same policy within the artifact retention window. Manual
+runs and the first nightly run use just the within-run checks. To replay a
+comparison, pass `--baseline path/to/previous/longevity` to the checker. The
+flmbench configuration must match. Artifacts include `resources.jsonl`, the
+per-burst reports and `trends.json`. Treat a growth alert as a reason to
+investigate retention, workload changes and leaks.

@@ -163,4 +163,7 @@ and that all sessions close and executors are released after the run.
 Use **Run workflow** to select a five-minute trial or the full hour. The
 duration covers only the repeated bursts. Each policy uploads its flmbench
 JSON reports for 14 days, including per-burst latency, throughput and worker
-health. On failure, check the Compose logs in the diagnostics step.
+health. [Endurance checks](system/longevity/README.md#compose-endurance-checks)
+compare throughput, p99 latency and resource usage across the run. Nightly runs
+also compare performance with the previous successful run of the same policy.
+On failure, check the trend table and Compose logs in the diagnostics step.
