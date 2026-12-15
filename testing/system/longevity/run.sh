@@ -24,7 +24,19 @@ seconds_of() {
     esac
 }
 
-command -v flmbench >/dev/null || { echo "flmbench not found in PATH" >&2; exit 2; }
+# Compose runs on the host so the sampler can inspect each worker without
+# exposing a Docker socket to any of the test containers.
+bench=(flmbench)
+if [[ ${1:-} == --compose ]]; then
+    cd "$(dirname "$0")/.."
+    bench=(docker compose exec -T -w /opt/testing/system flame-console flmbench)
+    if [[ "$OUTPUT_DIR" == /* || -e "$OUTPUT_DIR/resources.jsonl" ]] || compgen -G "$OUTPUT_DIR/burst-*.json" >/dev/null; then
+        echo "Choose a fresh, relative OUTPUT_DIR for the Compose samples" >&2
+        exit 2
+    fi
+else
+    command -v flmbench >/dev/null || { echo "flmbench not found in PATH" >&2; exit 2; }
+fi
 command -v jq >/dev/null || { echo "jq not found in PATH" >&2; exit 2; }
 
 mkdir -p "$OUTPUT_DIR"
@@ -35,7 +47,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     iteration=$(( iteration + 1 ))
     result="$OUTPUT_DIR/burst-$(printf '%04d' "$iteration").json"
     echo "== burst $iteration: $SESSIONS x $TASKS tasks, $(date -u +%FT%TZ) =="
-    if ! flmbench -s "$SESSIONS" -t "$TASKS" -o "$result"; then
+    if ! "${bench[@]}" -s "$SESSIONS" -t "$TASKS" -o "$result"; then
         echo "FAIL: burst $iteration did not finish all tasks" >&2
         exit 1
     fi
@@ -44,6 +56,9 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     if [ "$not_ready" -gt 0 ]; then
         echo "FAIL: burst $iteration had $not_ready health sample(s) with a node not ready" >&2
         exit 1
+    fi
+    if [[ ${1:-} == --compose ]]; then
+        python3 longevity/trends.py sample "$OUTPUT_DIR"
     fi
     sleep "$PAUSE"
 done

@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   endurance:
@@ -60,14 +61,14 @@ jobs:
       - name: Run the stress ladder and recovery burst
         timeout-minutes: 20
         run: |
+          mkdir -p testing/system/results/longevity
           docker compose exec -T -w /opt/testing/system -e PROFILE=smoke \
             -e OUTPUT_DIR=results/stress flame-console bash stress/run.sh
       - name: Run repeated bursts on the same cluster
         timeout-minutes: 75
         run: |
-          docker compose exec -T -w /opt/testing/system -e DURATION="$DURATION" \
-            -e SESSIONS=4 -e TASKS=100 -e PAUSE=20 -e OUTPUT_DIR=results/longevity \
-            flame-console bash longevity/run.sh
+          SESSIONS=4 TASKS=100 PAUSE=20 OUTPUT_DIR=results/longevity \
+            bash testing/system/longevity/run.sh --compose
       - name: Check task totals, worker health and eventual cleanup
         timeout-minutes: 5
         run: |
@@ -85,6 +86,29 @@ jobs:
             [.[].rounds[]] |
             "Completed \(map(.succeeded) | add) tasks in \(length) bursts. Peak executors: \(map(.health.max_executors) | max)."
           ' stress/*.json longevity/*.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Fetch the previous successful nightly run for this policy
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POLICY: ${{ matrix.policy }}
+        run: |
+          # Artifacts expire after 14 days. The first run establishes the baseline.
+          previous=$(gh run list --workflow system.yaml --branch "$GITHUB_REF_NAME" \
+            --event schedule --status success --created ">=$(date -u -d '13 days ago' +%F)" \
+            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [[ -n "$previous" ]]; then
+            gh run download "$previous" --name "endurance-$POLICY" --dir "$RUNNER_TEMP/previous"
+            echo "Baseline run $previous" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Check performance and resource growth
+        shell: bash
+        run: |
+          args=()
+          if [[ -d "$RUNNER_TEMP/previous" ]]; then
+            args=(--baseline "$RUNNER_TEMP/previous/longevity")
+          fi
+          python3 testing/system/longevity/trends.py check testing/system/results/longevity "${args[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Collect diagnostics
         if: failure() || cancelled()
         run: |
