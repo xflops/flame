@@ -36,6 +36,7 @@ use common::net::host_for_uri;
 use common::FlameError;
 
 const DEFAULT_PORT: u16 = 8080;
+const BACKEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type FlameClient = FlameBackendClient<Channel>;
 
@@ -76,7 +77,12 @@ impl BackendClient {
             tracing::info!("TLS enabled for backend client");
         }
 
+        // During a rollout a connection can stall before TCP connects or before
+        // the backend responds. Let WatchNode retry without limiting stream lifetime.
         let channel = channel_builder
+            .connect_timeout(BACKEND_TIMEOUT)
+            .http2_keep_alive_interval(BACKEND_TIMEOUT)
+            .keep_alive_timeout(BACKEND_TIMEOUT)
             .connect()
             .await
             .map_err(|e| FlameError::Network(format!("Failed to connect to <{endpoint}>: {e}")))?;

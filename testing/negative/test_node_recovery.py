@@ -47,8 +47,11 @@ def test_reconnect_after_drain_timeout_without_fem_restart(isolated_manager):
 
 
 @pytest.mark.parametrize("isolated_manager", ["fs://sessions"], indirect=True)
-@pytest.mark.parametrize("component", ["fsm", "fem"])
-def test_open_session_survives_manager_restart(isolated_manager, component, tmp_path):
+@pytest.mark.parametrize(
+    ("component", "stall"),
+    [pytest.param("fsm", False, id="fsm"), pytest.param("fem", False, id="fem"), pytest.param("fsm", True, id="fsm-stalled-reconnect")],
+)
+def test_open_session_survives_manager_restart(isolated_manager, component, stall, tmp_path):
     api = isolated_manager.api
     session_id = str(uuid.uuid4())
     # CPU-only workers also persist an assignment for each executor. On a
@@ -64,7 +67,11 @@ def test_open_session_survives_manager_restart(isolated_manager, component, tmp_
     if component == "fem":
         assert len(json.loads(ledger.read_text())["devices"]) == gpu
 
+    stalled = isolated_manager.proxy.stall_next_connection() if stall else None
     restarted = isolated_manager.restart(getattr(isolated_manager, component))
+    if stalled is not None:
+        assert stalled.wait(timeout=10), "worker did not attempt to reconnect"
+
     get_node = frontend.GetNodeRequest(name=isolated_manager.node.metadata.name)
     _wait("worker ready after restart", lambda: api.GetNode(get_node, timeout=5).node.status.state == types.Ready)
     after = _task(api, session_id, b"after")
