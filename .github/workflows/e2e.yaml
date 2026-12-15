@@ -301,7 +301,7 @@ jobs:
           zstd -dc flame-package.tar.zst | tar -xf -
           uv run --project sdk/python --python 3.12 --with pytest --with pytest-timeout \
             python -m pytest -vv --durations=0 --basetemp="$RUNNER_TEMP/recovery" \
-            testing/e2e/tests/test_node_recovery.py testing/e2e/tests/test_lifecycle_recovery.py
+            testing/e2e/tests/negative/test_node_recovery.py testing/e2e/tests/negative/test_lifecycle_recovery.py
       - name: Upload manager logs on failure
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
@@ -848,7 +848,13 @@ jobs:
           # The services run as root on this VM (cgroup v2): check the executor cgroups.
           export FLAME_E2E_CGROUP=1
           cd testing/e2e
-          pytest -vv --durations=0 tests/test_app.py tests/test_flmexec.py tests/test_sandbox.py tests/test_agent.py tests/test_cgroup.py tests/test_serving.py
+          pytest -vv --durations=0 \
+            tests/{functional,negative}/test_app.py \
+            tests/functional/test_flmexec.py \
+            tests/{functional,negative}/test_sandbox.py \
+            tests/{functional,negative}/test_agent.py \
+            tests/functional/test_cgroup.py \
+            tests/{functional,negative}/test_serving.py
       - name: Show service logs on failure
         if: failure() || cancelled()
         run: |
@@ -945,9 +951,9 @@ jobs:
           export FLAME_LOG=DEBUG
           cd testing/e2e
           pytest -vv --durations=0 \
-            tests/test_app.py \
-            tests/test_flmexec.py \
-            tests/test_serving.py
+            tests/{functional,negative}/test_app.py \
+            tests/functional/test_flmexec.py \
+            tests/{functional,negative}/test_serving.py
       - name: Verify Flame-owned CRI workloads
         run: ci/cri/e2e.sh verify-workloads
       - name: Print CRI and Flame diagnostics

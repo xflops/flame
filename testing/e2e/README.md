@@ -7,6 +7,27 @@ The test fixtures deploy this directory with `flmctl deploy`. Its
 overrides the application name. The executor downloads and installs the
 package from object cache; it does not need an E2E source mount.
 
+## Selecting cases
+
+Keep successful behavior in [functional](tests/functional/) and failure,
+recovery and boundary cases in [negative](tests/negative/). A feature can
+have a module in each directory. Put shared fixtures in [conftest.py](tests/conftest.py)
+and reusable helpers alongside it. Each suite must run independently.
+
+From the repository root with the Python SDK, pytest, pytest-timeout and a
+configured Flame cluster, run either suite or both.
+
+```bash
+python -m pytest testing/e2e/tests/functional
+python -m pytest testing/e2e/tests/negative
+python -m pytest testing/e2e/tests
+```
+
+Choose the suite by the assertion. A batch that checks every returned value
+is functional. A test of failed requests belongs in negative. Workloads that
+measure saturation, throughput or sustained operation belong in
+[system](../README.md).
+
 ## Instance lifecycle
 
 The lifecycle tests deploy a serving process, verify setup finishes before its
@@ -21,7 +42,7 @@ package importable, `pytest` and `pytest-timeout` installed, and the current
 `flmctl` on `PATH`:
 
 ```bash
-PYTHONPATH=testing/e2e/src python -m pytest testing/e2e/tests/test_serving.py -q
+PYTHONPATH=testing/e2e/src python -m pytest testing/e2e/tests/functional/test_serving.py -q
 ```
 
 Host, CRI, and Kubernetes CI suites include these cases. The tests reuse the
@@ -52,7 +73,7 @@ repository root, build both managers and allow several minutes for the tests.
 ```bash
 cargo build -p flame-session-manager -p flame-executor-manager
 FLAME_E2E_NODE_RECOVERY=1 uv run --project sdk/python --python 3.12 --with pytest --with pytest-timeout \
-  python -m pytest -q testing/e2e/tests/test_node_recovery.py testing/e2e/tests/test_lifecycle_recovery.py
+  python -m pytest -q testing/e2e/tests/negative/test_node_recovery.py testing/e2e/tests/negative/test_lifecycle_recovery.py
 ```
 
 Set `FLAME_E2E_FSM` and `FLAME_E2E_FEM` to use other binaries. Paths are

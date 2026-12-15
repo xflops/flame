@@ -16,15 +16,12 @@ import socket
 import tempfile
 import time
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 
 import flamepy
 import flamepy.app as app
 import pytest
 from flamepy import TaskOptions
-from flamepy.app.helper import Error as DataError
-from flamepy.app.helper import ErrorType as DataErrorType
 from flamepy.app.helper import get_data
 from flamepy.proto.types_pb2 import ExecutorBound, ExecutorIdle
 
@@ -35,38 +32,8 @@ from e2e.helpers import (
     greet_func,
     sum_func,
 )
+from tests.app_support import initialized_app
 from tests.utils import deploy_e2e_application, wait_for_application_deleted
-
-
-@contextmanager
-def initialized_app(name, **kwargs):
-    """Initialize one process-wide app for an E2E workflow."""
-    app.init(name, **kwargs)
-    try:
-        yield app
-    finally:
-        app.destroy()
-
-
-@pytest.fixture(scope="module")
-def check_package_config():
-    """Check that storage configuration is available (via package.storage or cache.endpoint)."""
-    ctx = flamepy.FlameContext()
-    # Storage can come from either package.storage or cache.endpoint
-    has_package_storage = ctx.package is not None and getattr(ctx.package, "storage", None) is not None
-    has_cache_endpoint = ctx.cache is not None
-    if not has_package_storage and not has_cache_endpoint:
-        pytest.skip("Storage configuration not set in flame.yaml. Please add 'cache.endpoint' or 'package.storage' section.")
-    yield ctx.package
-
-
-@pytest.fixture(scope="module")
-def check_flmrun_app():
-    """Check that flmrun application is registered."""
-    try:
-        flamepy.get_application("flmrun")
-    except Exception:
-        pytest.skip("flmrun application not found. Please ensure it's registered.")
 
 
 def test_app_lifecycle_fixture(check_package_config, check_flmrun_app):
@@ -445,44 +412,10 @@ def test_objectfuture_iterator(check_package_config, check_flmrun_app):
         assert sorted(values) == [3, 7, 12]
 
 
-def test_app_service_close(check_package_config, check_flmrun_app):
-    """Test Case 11: Test that ServiceInstance.close() works."""
-    with initialized_app("test-service-close"):
-
-        @app.service()
-        def sum_service(left, right):
-            return left + right
-
-        sum_service = app.remote(sum_service)
-
-        # Use the service
-        result = sum_service(1, 2)
-        assert result.get() == 3
-
-        sum_service.close()
-        with pytest.raises(flamepy.FlameError, match="closed"):
-            sum_service(2, 3)
-
-
 def test_flame_package_dataclass():
     """Test package storage configuration."""
     package = flamepy.FlamePackage(storage="file:///tmp/test")
     assert package.storage == "file:///tmp/test"
-
-
-def test_app_error_no_storage_config():
-    """Test App fails gracefully without storage config (no package.storage and no cache.endpoint)."""
-    ctx = flamepy.FlameContext()
-    has_package_storage = ctx.package is not None and getattr(ctx.package, "storage", None) is not None
-    has_cache_endpoint = ctx.cache is not None
-    if has_package_storage or has_cache_endpoint:
-        pytest.skip("Storage config is available (package.storage or cache.endpoint), cannot test error case")
-
-    with pytest.raises(flamepy.FlameError) as exc_info:
-        with initialized_app("test-no-config"):
-            pass
-
-    assert exc_info.value.code == flamepy.FlameErrorCode.INVALID_CONFIG
 
 
 def test_app_retained_class_handle(check_package_config, check_flmrun_app):
@@ -672,18 +605,6 @@ def test_app_explicit_destroy(check_package_config, check_flmrun_app):
     apps = flamepy.list_applications()
     app_names = [app.name for app in apps]
     assert "test-app-explicit-destroy" not in app_names
-
-
-def test_app_rejects_different_active_app(check_package_config, check_flmrun_app):
-    """Test Case 23: A different app requires destroying the active app first."""
-    app.init("test-app-active")
-    try:
-        with pytest.raises(flamepy.FlameError) as exc_info:
-            app.init("test-app-other")
-
-        assert exc_info.value.code == flamepy.FlameErrorCode.INVALID_STATE
-    finally:
-        app.destroy()
 
 
 def test_app_repeated_init_reuses_active_app(check_package_config, check_flmrun_app):
@@ -1074,25 +995,6 @@ class TestGetData:
             assert output_data["type"] == "output", f"Expected type 'output', got {output_data['type']}"
             assert output_data["result"] == (28, task_id), f"Expected result {(28, task_id)}, got {output_data['result']}"
 
-    def test_get_data_invalid_data_format(self, check_package_config, check_flmrun_app):
-        """TC-GD-007: Test get_data handles invalid data format gracefully."""
-        invalid_data = b"this is not valid objectref data"
-
-        with pytest.raises(DataError) as exc_info:
-            get_data(invalid_data)
-
-        assert exc_info.value.error_type == DataErrorType.DECODE_ERROR
-        assert "decode" in str(exc_info.value).lower() or "failed" in str(exc_info.value).lower()
-
-    def test_get_data_empty_bytes(self, check_package_config, check_flmrun_app):
-        """TC-GD-008: Test get_data handles empty bytes gracefully."""
-        empty_data = b""
-
-        with pytest.raises(DataError) as exc_info:
-            get_data(empty_data)
-
-        assert exc_info.value.error_type == DataErrorType.DECODE_ERROR
-
     def test_get_data_class_method_input(self, check_package_config, check_flmrun_app):
         """TC-GD-006: Test get_data retrieves class method invocation input."""
         from flamepy.app import context
@@ -1391,58 +1293,6 @@ class TestMapReducePattern:
             assert result == 30, f"MapReduce result should be 30, got {result}"
 
 
-class TestDRFErrorHandling:
-    """Tests for error handling in distributed execution."""
-
-    def test_error_in_single_task(self, check_package_config, check_flmrun_app):
-        """Test that errors in a single task are properly propagated."""
-
-        with initialized_app("test-drf-error-single"):
-
-            @app.service()
-            def failing_func(x: int) -> int:
-                if x < 0:
-                    raise ValueError(f"Negative value not allowed: {x}")
-                return x * 2
-
-            result = failing_func.remote(5)
-            assert result.get() == 10
-
-            error_result = failing_func.remote(-1)
-            with pytest.raises(Exception):
-                error_result.get()
-
-    def test_partial_failure_in_parallel(self, check_package_config, check_flmrun_app):
-        """Test handling when some tasks fail in parallel execution."""
-
-        with initialized_app("test-drf-error-partial"):
-
-            @app.service()
-            def conditional_fail(x: int) -> int:
-                if x == 3:
-                    raise ValueError("Task 3 always fails")
-                return x * 10
-
-            results = [
-                conditional_fail.remote(1),
-                conditional_fail.remote(2),
-                conditional_fail.remote(3),
-                conditional_fail.remote(4),
-            ]
-
-            successful_values = []
-            failed_count = 0
-            for result in results:
-                try:
-                    successful_values.append(result.get())
-                except Exception:
-                    failed_count += 1
-
-            assert len(successful_values) == 3
-            assert sorted(successful_values) == [10, 20, 40]
-            assert failed_count == 1
-
-
 class TestDRFRetainedClassServices:
     """Tests for retained class-service behavior in DRF."""
 
@@ -1588,72 +1438,6 @@ class TestDRFPerformance:
 
             throughput = num_tasks / elapsed if elapsed > 0 else 0
             print(f"Throughput: {throughput:.2f} tasks/sec for {num_tasks} tasks in {elapsed:.2f}s")
-
-
-class TestDRFEdgeCases:
-    """Tests for edge cases and boundary conditions in DRF."""
-
-    def test_empty_arguments(self, check_package_config, check_flmrun_app):
-        """Test calling function with no arguments."""
-
-        with initialized_app("test-drf-empty-args"):
-
-            @app.service()
-            def get_constant() -> int:
-                return 42
-
-            result = get_constant.remote()
-            value = result.get()
-            assert value == 42
-
-    def test_none_arguments(self, check_package_config, check_flmrun_app):
-        """Test handling None as argument."""
-
-        with initialized_app("test-drf-none-args"):
-
-            @app.service()
-            def handle_none(x) -> str:
-                return "none" if x is None else "not-none"
-
-            result = handle_none.remote(None)
-            value = result.get()
-            assert value == "none"
-
-    def test_large_return_value(self, check_package_config, check_flmrun_app):
-        """Test handling large return values."""
-
-        with initialized_app("test-drf-large-return"):
-
-            @app.service()
-            def create_large_list(n: int) -> list:
-                return list(range(n))
-
-            result = create_large_list.remote(10000)
-            value = result.get()
-            assert len(value) == 10000
-            assert value[0] == 0
-            assert value[9999] == 9999
-
-    def test_nested_data_structures(self, check_package_config, check_flmrun_app):
-        """Test handling nested data structures."""
-
-        with initialized_app("test-drf-nested-data"):
-
-            @app.service()
-            def process_nested(data: dict) -> dict:
-                return {
-                    "input": data,
-                    "processed": True,
-                    "nested": {"level": 2, "data": [1, 2, 3]},
-                }
-
-            input_data = {"key": "value", "list": [1, 2, 3]}
-            result = process_nested.remote(input_data)
-            value = result.get()
-
-            assert value["processed"] is True
-            assert value["input"] == input_data
-            assert value["nested"]["level"] == 2
 
 
 class TestDRFConcurrentAccess:

@@ -168,10 +168,10 @@ make e2e-ci
 docker compose exec -w /opt/e2e flame-console uv run -n pytest -v .
 
 # Run specific test file
-docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/test_session_svc.py
+docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/functional/test_core.py
 
 # Run specific test
-docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/test_session_svc.py::test_all_context_info
+docker compose exec -w /opt/e2e flame-console uv run -n pytest -v tests/functional/test_core.py::test_all_context_info
 ```
 
 ## Benefits

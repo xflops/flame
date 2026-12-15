@@ -36,6 +36,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 timeout = 300
 timeout_method = "thread"
 timeout_func_only = true

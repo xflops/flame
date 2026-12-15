@@ -1,11 +1,18 @@
 # Testing
 
-| Directory | What it covers |
-| --- | --- |
-| [`e2e/`](e2e/README.md) | End-to-end tests (pytest) run against a Flame cluster |
-| [`system/perf/`](system/perf/README.md) | Performance tests (Python benchmarks; use [`flmbench`](../flmbench/README.md) for bursts) |
-| [`system/stress/`](system/stress/README.md) | Stress test: ladder of heavy bursts, then a recovery check |
-| [`system/longevity/`](system/longevity/README.md) | Longevity test: sustained load for hours |
+Choose a suite by what the test verifies. Functional and negative cases run
+against Flame through the [E2E package](e2e/README.md). System tests measure
+the cluster under load.
+
+| Suite | Coverage | Run in the test image |
+| --- | --- | --- |
+| [Functional](e2e/tests/functional/) | Successful operations, lifecycle transitions, scheduling and isolation | `flame-test functional` |
+| [Negative and edge cases](e2e/tests/negative/) | Invalid inputs, failure recovery, timeouts and resource boundaries | `flame-test negative` |
+| [System](system/) | [Stress](system/stress/README.md), [performance](system/perf/README.md) and [longevity](system/longevity/README.md) | `flame-test stress`, `flame-test perf core`, `flame-test longevity` |
+
+`flame-test e2e` runs both E2E suites. With a running Compose cluster, use
+`make e2e-py-docker` for both or add `E2E_SUITE=functional` or
+`E2E_SUITE=negative` for one. The same selection works with `make e2e-py-local`.
 
 ## flame-test image
 
@@ -14,7 +21,9 @@
 `pytest`, `jq`) is ready to use. Run a suite with `flame-test`:
 
 ```sh
-flame-test e2e tests/test_session.py
+flame-test functional -k session
+flame-test negative -k timeout
+flame-test e2e tests/functional/test_session.py
 flame-test perf core
 PROFILE=smoke flame-test stress
 DURATION=8h flame-test longevity

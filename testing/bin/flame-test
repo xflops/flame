@@ -8,7 +8,9 @@ usage() {
     cat <<USAGE
 usage: flame-test <suite> [options]
 
-  e2e [pytest args]   end-to-end tests (pytest)
+  functional [pytest args]   expected E2E behavior
+  negative [pytest args]     failures, recovery and edge cases
+  e2e [pytest args]          both E2E suites
   perf core|app       performance benchmarks
   stress              flmbench stress ladder (PROFILE=smoke|default|heavy)
   stress py [pytest args]     Python stress cases (session API and flamepy.app)
@@ -25,7 +27,10 @@ suite="${1:-help}"
 args=("$@")  # flmenv.sh rewrites the positional parameters when sourced
 
 case "$suite" in
-    e2e)
+    e2e|functional|negative)
+        if [ "$suite" != e2e ]; then
+            args=("tests/$suite" "${args[@]}")
+        fi
         cd "$ROOT/e2e"
         set +u; source /usr/local/flame/sbin/flmenv.sh; set -u
         PYTHONPATH="$ROOT/e2e/src:${PYTHONPATH:-}" exec python3 -m pytest -vv --durations=0 "${args[@]:-.}"

@@ -487,10 +487,10 @@ run_e2e_tests() {
         --with pytest \
         --with pytest-timeout \
         python -m pytest -vv --durations=0 \
-        tests/test_app.py \
-        tests/test_flmexec.py \
-        tests/test_sandbox.py \
-        tests/test_serving.py
+        tests/{functional,negative}/test_app.py \
+        tests/functional/test_flmexec.py \
+        tests/{functional,negative}/test_sandbox.py \
+        tests/{functional,negative}/test_serving.py
     popd >/dev/null
 }
 

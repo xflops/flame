@@ -9,145 +9,36 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-
-E2E tests for suspending and resuming sessions (RFE601).
-
-This module tests:
-- Suspending an idle session and resuming it
-- Suspending a session while a task is running
-- Tasks submitted to a suspended session stay pending until the resume
-- Rejected transitions (suspend a non-open session, resume a closed session)
-- Closing a suspended session
-- The flmctl suspend/resume commands
-- The flmbox sandbox application through flamepy.agent.Sandbox (#605): commands,
-  code, files, suspend/resume and close. These classes are
-  skipped when flmbox is not registered or runsc is not installed, unless CI asks
-  for them (see the environment variables below).
-
-Environment variables for the sandbox classes:
-- FLAME_E2E_REQUIRE_SANDBOX=1: a missing prerequisite fails instead of skipping.
-  CI sets it, so the runtime tests run or fail and never skip silently.
-- FLAME_E2E_REMOTE_RUNSC=1: runsc runs inside the executor manager (Kubernetes),
-  not on the machine running pytest, so the local runsc check is not made.
-- FLAME_E2E_AGENT_IMAGE: an image with python3 for the Python command test.
-
-suspend_session only signals: the session is returned in SUSPENDING and the
-scheduler moves it to SUSPENDED in a later cycle, so the tests poll for states.
 """
 
 import os
 import shutil
-import subprocess
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
 
 import flamepy
 import pytest
-from flamepy import FlameError, FlameErrorCode, SessionState, TaskState
-
-try:
-    from flamepy.agent import Sandbox
-except ImportError:  # An SDK without flamepy.agent.Sandbox: the sandbox classes skip.
-    Sandbox = None
+from flamepy import FlameError, SessionState, TaskState
 
 from e2e.api import TestRequest
-from e2e.helpers import deserialize_response, invoke_task, serialize_request
-from tests.utils import deploy_e2e_application, random_string
-
-FLM_SUSPEND_APP = f"flme2e-suspend-{random_string(6)}"
-
-STATE_TIMEOUT = 60.0
-TASK_TIMEOUT = 90.0
-POLL_INTERVAL = 0.2
-
-
-@pytest.fixture(scope="module", autouse=True)
-def setup_test_env():
-    """Deploy the E2E application and clean up its sessions afterwards."""
-    deploy_e2e_application(FLM_SUSPEND_APP)
-
-    yield
-
-    for sess in flamepy.list_sessions():
-        if sess.application != FLM_SUSPEND_APP:
-            continue
-        try:
-            flamepy.close_session(sess.id)
-        except Exception:
-            pass
-
-    flamepy.unregister_application(FLM_SUSPEND_APP)
-
-
-@pytest.fixture
-def session():
-    """A fresh session that is closed (from any state) after the test."""
-    sess = flamepy.create_session(
-        application=FLM_SUSPEND_APP,
-        session_id=f"suspend-{random_string(8)}",
-    )
-    yield sess
-    try:
-        flamepy.close_session(sess.id)
-    except Exception:
-        pass
-
-
-def _state(session_id):
-    return flamepy.get_session(session_id).state
-
-
-def _wait_for_state(session_id, expected, timeout=STATE_TIMEOUT):
-    """Poll until the session reaches `expected`; fail with the last observed state."""
-    deadline = time.monotonic() + timeout
-    last = None
-    while time.monotonic() < deadline:
-        last = _state(session_id)
-        if last == expected:
-            return
-        time.sleep(POLL_INTERVAL)
-    pytest.fail(f"Session {session_id} did not reach {expected.name} within {timeout}s; last state: {last.name if last is not None else None}")
-
-
-def _wait_for_task(session, task_id, expected=TaskState.SUCCEED, timeout=TASK_TIMEOUT):
-    """Poll until the task reaches `expected`; fail with the last observed state."""
-    deadline = time.monotonic() + timeout
-    last = None
-    while time.monotonic() < deadline:
-        last = session.get_task(task_id)
-        if last.state == expected:
-            return last
-        if last.state in (TaskState.FAILED, TaskState.CANCELLED) and last.state != expected:
-            pytest.fail(f"Task {task_id} ended in {last.state.name}: {last.events}")
-        time.sleep(POLL_INTERVAL)
-    pytest.fail(f"Task {task_id} did not reach {expected.name} within {timeout}s; last state: {last.state.name if last is not None else None}")
-
-
-def _bound_executors(session_id):
-    return [e for e in flamepy.list_executors() if e.status.session_id == session_id]
-
-
-def _wait_for_no_executors(session_id, timeout=STATE_TIMEOUT):
-    deadline = time.monotonic() + timeout
-    bound = _bound_executors(session_id)
-    while bound and time.monotonic() < deadline:
-        time.sleep(POLL_INTERVAL)
-        bound = _bound_executors(session_id)
-    assert not bound, f"Session {session_id} still holds {len(bound)} executor(s)"
-
-
-def _submit(session, text, sleep_ms=0):
-    return session.create_task(serialize_request(TestRequest(input=text, sleep_ms=sleep_ms)))
-
-
-def _output(task):
-    return deserialize_response(task.output).output
-
-
-def _assert_rejected(fn, *args):
-    with pytest.raises(FlameError) as excinfo:
-        fn(*args)
-    return excinfo.value
+from e2e.helpers import invoke_task
+from tests.sandbox_support import (
+    AFTER_RESUME_TIMEOUT,
+    COMMAND_TIMEOUT,
+    POLL_INTERVAL,
+    TASK_TIMEOUT,
+    Flmctl,
+    _bound_executors,
+    _output,
+    _run,
+    _run_code,
+    _state,
+    _submit,
+    _wait_for_no_executors,
+    _wait_for_state,
+    _wait_for_task,
+)
+from tests.utils import random_string
 
 
 class TestSuspendResume:
@@ -256,60 +147,8 @@ class TestSuspendResume:
         assert _output(_wait_for_task(session, queued.id)) == "queued"
 
 
-class TestSuspendRejections:
-    """Transitions that the service must refuse or treat as no-ops."""
-
-    def test_suspend_suspended_session_fails(self, session):
-        flamepy.suspend_session(session.id)
-        _wait_for_state(session.id, SessionState.SUSPENDED)
-
-        err = _assert_rejected(flamepy.suspend_session, session.id)
-        assert err.code == FlameErrorCode.INVALID_ARGUMENT
-        assert _state(session.id) == SessionState.SUSPENDED
-
-    def test_suspend_closed_session_fails(self, session):
-        flamepy.close_session(session.id)
-
-        err = _assert_rejected(flamepy.suspend_session, session.id)
-        assert err.code == FlameErrorCode.INVALID_ARGUMENT
-        assert _state(session.id) == SessionState.CLOSED
-
-    def test_resume_open_session_is_noop(self, session):
-        resumed = flamepy.resume_session(session.id)
-        assert resumed.state == SessionState.OPEN
-        assert _state(session.id) == SessionState.OPEN
-        assert invoke_task(session, TestRequest(input="still-open")).output == "still-open"
-
-    def test_resume_closed_session_fails(self, session):
-        flamepy.close_session(session.id)
-
-        _assert_rejected(flamepy.resume_session, session.id)
-        assert _state(session.id) == SessionState.CLOSED
-
-    def test_suspend_unknown_session_fails(self):
-        _assert_rejected(flamepy.suspend_session, f"no-such-session-{random_string(8)}")
-
-
-class TestCloseSuspended:
-    """Closing works from a suspended session."""
-
-    def test_close_suspended_session(self, session):
-        flamepy.suspend_session(session.id)
-        _wait_for_state(session.id, SessionState.SUSPENDED)
-
-        flamepy.close_session(session.id)
-        assert _state(session.id) == SessionState.CLOSED
-
-        # A closed session cannot be resumed.
-        _assert_rejected(flamepy.resume_session, session.id)
-
-
-class TestFlmctl:
+class TestFlmctl(Flmctl):
     """The flmctl suspend and resume commands."""
-
-    @staticmethod
-    def _flmctl(*args):
-        return subprocess.run(["flmctl", *args], capture_output=True, text=True, check=False, timeout=60)
 
     def test_flmctl_suspend_and_resume(self, session):
         if shutil.which("flmctl") is None:
@@ -325,86 +164,6 @@ class TestFlmctl:
 
         assert invoke_task(session, TestRequest(input="via-flmctl")).output == "via-flmctl"
 
-    def test_flmctl_suspend_unknown_session_fails(self):
-        if shutil.which("flmctl") is None:
-            pytest.skip("flmctl is not on PATH")
-
-        result = self._flmctl("suspend", f"no-such-session-{random_string(8)}")
-        assert result.returncode != 0
-
-
-# --- flmbox sandboxes (#605) ---------------------------------------------------
-
-FIRST_COMMAND_TIMEOUT = 180.0  # The first command of a node pulls the image.
-COMMAND_TIMEOUT = 60.0
-AFTER_RESUME_TIMEOUT = 90.0
-
-
-def _env_flag(name):
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
-
-
-@pytest.fixture(scope="module")
-def flmbox_env():
-    """Skip the sandbox tests unless flmbox is registered and runsc is available.
-
-    With FLAME_E2E_REQUIRE_SANDBOX=1 a missing prerequisite fails instead. With
-    FLAME_E2E_REMOTE_RUNSC=1 runsc is not looked up locally: it lives in the
-    executor manager (Kubernetes), and a missing runsc shows up as a failed command.
-    """
-    required = _env_flag("FLAME_E2E_REQUIRE_SANDBOX")
-
-    def unavailable(reason):
-        (pytest.fail if required else pytest.skip)(reason)
-
-    if Sandbox is None:
-        unavailable("flamepy.agent.Sandbox is not available")
-    try:
-        app = flamepy.get_application("flmbox")
-    except Exception:
-        app = None
-    if app is None:
-        unavailable("flmbox application is not registered")
-    if not _env_flag("FLAME_E2E_REMOTE_RUNSC") and shutil.which("runsc") is None:
-        unavailable("runsc is not on PATH")
-
-
-@pytest.fixture
-def make_sandbox(flmbox_env):
-    """Factory of sandboxes, all closed after the test.
-
-    The sandbox is warmed up with a first command, which may pull the image.
-    """
-    created = []
-
-    def make(*, image=None):
-        sandbox = Sandbox.create(image=image)
-        created.append(sandbox)
-        result = _run(sandbox, "echo ready", wait=FIRST_COMMAND_TIMEOUT)
-        assert result.exit_code == 0, result.stderr_text()
-        return sandbox
-
-    yield make
-
-    for sandbox in created:
-        try:
-            sandbox.close()
-        except Exception:
-            pass
-
-
-@pytest.fixture
-def sandbox(make_sandbox):
-    return make_sandbox()
-
-
-def _run(sandbox, cmd, wait=COMMAND_TIMEOUT, **kwargs):
-    return sandbox.submit(cmd, **kwargs).result(timeout=wait)
-
-
-def _run_code(sandbox, code, wait=COMMAND_TIMEOUT, **kwargs):
-    return sandbox.submit_code(code, **kwargs).result(timeout=wait)
-
 
 class TestSandboxCommands:
     """Commands and code run inside a sandbox."""
@@ -414,12 +173,6 @@ class TestSandboxCommands:
         assert result.exit_code == 0
         assert result.stdout_text() == "hello\n"
         assert result.stderr == b""
-
-    def test_nonzero_exit_is_a_normal_result(self, sandbox):
-        result = _run(sandbox, "sh -c 'echo err >&2; exit 3'")
-        assert result.exit_code == 3
-        assert result.stderr_text() == "err\n"
-        assert result.stdout == b""
 
     def test_run_code_shell(self, sandbox):
         result = _run_code(sandbox, "echo $((6 * 7))", language="shell")
@@ -444,12 +197,6 @@ class TestSandboxCommands:
         result = _run(sandbox, "pwd; echo $FLM_E2E_VALUE", cwd="/tmp", envs={"FLM_E2E_VALUE": "abc"})
         assert result.exit_code == 0
         assert result.stdout_text().split() == ["/tmp", "abc"]
-
-    def test_timeout_exit_code(self, sandbox):
-        started = time.monotonic()
-        result = _run(sandbox, "sleep 30", timeout=2)
-        assert result.exit_code == 124
-        assert time.monotonic() - started < 25
 
     def test_submit_future(self, sandbox):
         future = sandbox.submit("echo from-future")

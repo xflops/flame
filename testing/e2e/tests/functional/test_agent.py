@@ -12,41 +12,12 @@ limitations under the License.
 """
 
 import os
-import shutil
 from concurrent.futures import Future
 
-import flamepy
 import pytest
-from flamepy import FlameError, FlameErrorCode
 from flamepy.agent import Sandbox, open_session
 
-
-def _env_flag(name):
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
-
-
-@pytest.fixture(scope="module", autouse=True)
-def flmbox_env():
-    """Agent sessions run on the flmbox application, like sandboxes.
-
-    Skip unless flmbox is registered and runsc is available. With
-    FLAME_E2E_REQUIRE_SANDBOX=1 a missing prerequisite fails instead; with
-    FLAME_E2E_REMOTE_RUNSC=1 runsc lives in the executor manager, so it is not
-    looked up locally.
-    """
-    required = _env_flag("FLAME_E2E_REQUIRE_SANDBOX")
-
-    def unavailable(reason):
-        (pytest.fail if required else pytest.skip)(reason)
-
-    try:
-        app = flamepy.get_application("flmbox")
-    except Exception:
-        app = None
-    if app is None:
-        unavailable("flmbox application is not registered")
-    if not _env_flag("FLAME_E2E_REMOTE_RUNSC") and shutil.which("runsc") is None:
-        unavailable("runsc is not on PATH")
+pytestmark = pytest.mark.usefixtures("flmbox_env")
 
 
 @pytest.fixture
@@ -82,14 +53,6 @@ def test_session_image_runs_python():
         result = reopened.run_code("print(1 + 2)", language="python")
     assert result.ok, result.stderr_text()
     assert result.stdout_text().strip() == "3"
-
-
-def test_session_failing_script_is_a_result():
-    with open_session() as ssn:
-        result = ssn.run_code("echo oops >&2; exit 3")
-    assert result.exit_code == 3
-    assert not result.ok
-    assert result.stderr_text().strip() == "oops"
 
 
 def test_session_open_restores_attr():
@@ -138,14 +101,3 @@ def test_session_callback_can_wait_for_another_command():
         second = result.result(timeout=90)
         assert second.ok, second.stderr_text()
         assert second.stdout == b"ready\n"
-
-
-def test_session_close_prevents_reopen():
-    ssn = open_session()
-    ssn_id = ssn.id
-    ssn.close()
-
-    with pytest.raises(FlameError) as exc:
-        open_session(ssn_id=ssn_id)
-    assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
-    assert "not open" in str(exc.value).lower()

@@ -10,9 +10,10 @@ testing/e2e/
 │   └── basic_svc.py        # FlameService-based service (with context info)
 │
 └── tests/
-    ├── test_app.py          # Application management tests
-    ├── test_serving.py      # Tests for instance_svc.py
-    └── test_core.py         # Tests for basic_svc.py (with context info)
+    ├── functional/         # Successful operations and lifecycle
+    ├── negative/           # Failures, recovery and edge cases
+    ├── conftest.py         # Shared fixtures
+    └── utils.py            # Deployment helpers
 ```
 
 ## Service Comparison
@@ -135,13 +136,13 @@ response = TestResponse(
 pytest testing/e2e/tests/ -v
 
 # Instance tests only (serving.Instance-based)
-pytest testing/e2e/tests/test_serving.py -v
+pytest testing/e2e/tests/functional/test_serving.py -v
 
 # Service tests only (FlameService-based with context)
-pytest testing/e2e/tests/test_core.py -v
+pytest testing/e2e/tests/functional/test_core.py -v
 
 # Specific test
-pytest testing/e2e/tests/test_core.py::test_all_context_info -v
+pytest testing/e2e/tests/functional/test_core.py::test_all_context_info -v
 ```
 
 ## Test Categories in test_core.py

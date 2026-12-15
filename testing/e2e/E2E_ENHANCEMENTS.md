@@ -24,7 +24,7 @@ testing/e2e/src/e2e/
   - instance_svc.py    (serving.Instance-based, renamed from service.py)
   - basic_svc.py       (NEW: FlameService-based)
   - api.py             (ENHANCED with context info classes)
-testing/e2e/tests/
+testing/e2e/tests/functional/
   - test_serving.py     (tests for instance_svc.py)
   - test_core.py        (tests for basic_svc.py)
   - test_app.py
@@ -234,13 +234,13 @@ session.close()
 pytest testing/e2e/tests/ -v
 
 # Run instance-based tests only
-pytest testing/e2e/tests/test_serving.py -v
+pytest testing/e2e/tests/functional/test_serving.py -v
 
 # Run service-based tests only
-pytest testing/e2e/tests/test_core.py -v
+pytest testing/e2e/tests/functional/test_core.py -v
 
 # Run specific test
-pytest testing/e2e/tests/test_core.py::test_all_context_info -v
+pytest testing/e2e/tests/functional/test_core.py::test_all_context_info -v
 ```
 
 ## Benefits

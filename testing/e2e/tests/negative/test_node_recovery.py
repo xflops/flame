@@ -20,7 +20,7 @@ import pytest
 from flamepy.proto import frontend_pb2 as frontend
 from flamepy.proto import types_pb2 as types
 
-from .recovery import _alive, _task, _wait
+from tests.recovery import _alive, _task, _wait
 
 
 def test_reconnect_after_drain_timeout_without_fem_restart(isolated_manager):

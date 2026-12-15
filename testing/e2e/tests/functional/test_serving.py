@@ -200,18 +200,6 @@ def test_service_session_open_existing_session():
     session2.close()
 
 
-def test_service_session_validation():
-    """Test that service Session raises ValueError when both name and session_id are None."""
-    with pytest.raises(ValueError, match="Either 'name' or 'session_id' must be provided"):
-        open_session(name=None, session_id=None)
-
-
-def test_service_session_validation_both_provided():
-    """Test that service Session raises ValueError when both name and session_id are provided."""
-    with pytest.raises(ValueError, match="Cannot provide both 'name' and 'session_id'"):
-        open_session(name=FLM_TEST_APP, session_id="some-session-id")
-
-
 def _events(ref):
     # A fresh read observes writes from the executor and does not rely on a
     # local version surviving service shutdown or application removal.
