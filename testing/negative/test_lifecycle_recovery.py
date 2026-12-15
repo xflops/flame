@@ -24,7 +24,7 @@ import pytest
 from flamepy.proto import frontend_pb2 as frontend
 from flamepy.proto import types_pb2 as types
 
-from support.recovery import SERVICE, _task, _wait
+from common.recovery import SERVICE, _task, _wait
 
 
 @contextmanager

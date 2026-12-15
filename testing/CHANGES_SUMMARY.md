@@ -196,7 +196,7 @@ testing/
 ├── negative/
 ├── system/
 ├── conftest.py
-├── support/
+├── common/
 ├── E2E_ENHANCEMENTS.md
 ├── QUICK_REFERENCE.md
 └── CHANGES_SUMMARY.md

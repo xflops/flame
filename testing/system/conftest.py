@@ -16,7 +16,7 @@ System tests share the service package and deployment helpers with the E2E suite
 import pytest
 from system_common import FLM_SYSTEM_TEST_APP, _close_system_sessions, _unregister_system_application
 
-from support.utils import deploy_e2e_application
+from common.utils import deploy_e2e_application
 
 
 @pytest.fixture(scope="module")

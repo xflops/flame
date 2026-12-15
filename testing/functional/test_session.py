@@ -18,10 +18,10 @@ import flamepy
 import pytest
 from flamepy import SessionState, TaskState
 
+from common.session import FLM_TEST_SVC_APP, GangCluster, _assert_all_or_nothing, _create_gang, _executors_bound_to, _wait_until
+from common.utils import random_string
 from e2e.api import TestRequest
 from e2e.helpers import invoke_task, serialize_request
-from support.session import FLM_TEST_SVC_APP, GangCluster, _assert_all_or_nothing, _create_gang, _executors_bound_to, _wait_until
-from support.utils import random_string
 
 pytestmark = pytest.mark.usefixtures("session_app")
 

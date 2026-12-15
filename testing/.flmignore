@@ -11,6 +11,6 @@ build/
 /functional/
 /negative/
 /system/
-/support/
+/common/
 /bin/
 /conftest.py

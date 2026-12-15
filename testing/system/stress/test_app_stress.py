@@ -30,7 +30,7 @@ from system_common import (
     _write_system_report,
 )
 
-from support.utils import random_string
+from common.utils import random_string
 
 
 def _require_app_prerequisites():

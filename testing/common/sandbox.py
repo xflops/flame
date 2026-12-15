@@ -27,9 +27,9 @@ try:
 except ImportError:  # An SDK without flamepy.agent.Sandbox: the sandbox classes skip.
     Sandbox = None
 
+from common.utils import deploy_e2e_application, random_string
 from e2e.api import TestRequest
 from e2e.helpers import deserialize_response, serialize_request
-from support.utils import deploy_e2e_application, random_string
 
 STATE_TIMEOUT = 60.0
 TASK_TIMEOUT = 90.0

@@ -16,14 +16,14 @@ import os
 import flamepy
 import pytest
 
-from support import core as core_support
-from support import session as session_support
-from support.sandbox import flmbox_env as flmbox_env
-from support.sandbox import make_sandbox as make_sandbox
-from support.sandbox import sandbox as sandbox
-from support.sandbox import session as session
-from support.sandbox import suspend_app as suspend_app
-from support.utils import deploy_e2e_application, wait_for_application_deleted
+from common import core as core_helpers
+from common import session as session_helpers
+from common.sandbox import flmbox_env as flmbox_env
+from common.sandbox import make_sandbox as make_sandbox
+from common.sandbox import sandbox as sandbox
+from common.sandbox import session as session
+from common.sandbox import suspend_app as suspend_app
+from common.utils import deploy_e2e_application, wait_for_application_deleted
 
 
 def _deployed_application(name):
@@ -41,17 +41,17 @@ def _deployed_application(name):
 
 @pytest.fixture(scope="module")
 def core_app():
-    yield from _deployed_application(core_support.FLM_TEST_SVC_APP)
+    yield from _deployed_application(core_helpers.FLM_TEST_SVC_APP)
 
 
 @pytest.fixture(scope="module")
 def session_app():
-    yield from _deployed_application(session_support.FLM_TEST_SVC_APP)
+    yield from _deployed_application(session_helpers.FLM_TEST_SVC_APP)
 
 
 @pytest.fixture(scope="class")
 def setup_shim_test_app():
-    yield from _deployed_application(core_support.FLM_SHIM_TEST_APP)
+    yield from _deployed_application(core_helpers.FLM_SHIM_TEST_APP)
 
 
 @pytest.fixture(scope="class")
@@ -103,7 +103,7 @@ def check_flmrun_app():
 def isolated_manager(tmp_path, request):
     if os.environ.get("FLAME_E2E_NODE_RECOVERY") != "1":
         pytest.skip("opt-in isolated process test")
-    from support.recovery import start_managers
+    from common.recovery import start_managers
 
     with start_managers(tmp_path, storage=getattr(request, "param", "none")) as managers:
         yield managers

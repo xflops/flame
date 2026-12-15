@@ -37,19 +37,21 @@ that is already published.
 
 ## Shared service package
 
-This package contains the services and shared types used by Flame's E2E tests.
+The [test fixtures](conftest.py) call a [deployment helper](common/utils.py)
+that runs `flmctl deploy`. The [Python build](pyproject.toml) packages `e2e` from
+[src/e2e/](src/e2e/), including the service implementations and the request
+and response types shared with the client. The [deployment profile](flame.yaml)
+starts `python3 -m e2e.basic_svc` on the worker by default.
 
-The test fixtures deploy this directory with `flmctl deploy`. Its
-`flame.yaml` supplies the default Python service command, and each fixture
-overrides the application name. The executor downloads and installs the
-package from object cache; it does not need an E2E source mount.
+[.flmignore](.flmignore) keeps the test suites and client-side helpers out of
+the uploaded archive. Workers install the package from the object cache.
 
 ## Selecting cases
 
 Keep successful behavior in [functional](functional/) and failure,
 recovery and boundary cases in [negative](negative/). A feature can
 have a module in each directory. Put shared fixtures in [conftest.py](conftest.py)
-and reusable helpers in [support](support/). Each suite must run independently.
+and reusable helpers in [common](common/). Each suite must run independently.
 
 From the repository root with the Python SDK, pytest, pytest-timeout and a
 configured Flame cluster, run either suite or both.
@@ -105,6 +107,10 @@ reachable from the executor. The Python installer on the worker must use the
 updated SDK. The tests use ordinary CPU capacity and need no GPU.
 
 ## Manager recovery and session lifecycle
+
+Recovery cases belong in [negative/](negative/) when they inject a specific
+fault and verify the resulting state. Tests that measure recovery under
+sustained load belong in [system/](system/).
 
 The **Manager Recovery E2E** job runs five cases with the packaged managers.
 Each case starts its own session manager and Host executor manager on loopback,

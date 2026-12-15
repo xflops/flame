@@ -139,7 +139,7 @@ format-python: ## Format Python code with ruff
 	cd sdk/python && make format
 
 format-e2e: ## Format E2E code with ruff
-	cd testing && uv run --extra dev ruff format src functional negative support conftest.py
+	cd testing && uv run --extra dev ruff format src functional negative common conftest.py
 
 format: format-rust format-python format-e2e ## Format both Rust, Python and E2E code
 

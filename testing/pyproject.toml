@@ -79,4 +79,4 @@ select = ["E", "F", "I", "N", "W"]
 ignore = []
 
 [tool.ruff.lint.isort]
-known-first-party = ["e2e", "support"]
+known-first-party = ["common", "e2e"]

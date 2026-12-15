@@ -18,14 +18,14 @@ import flamepy
 import pytest
 from flamepy import TaskState
 
+from common.core import FLM_TEST_SVC_APP, _test_common_data
+from common.utils import random_string
 from e2e.api import TestContext, TestRequest
 from e2e.helpers import (
     invoke_task,
     serialize_common_data,
     serialize_request,
 )
-from support.core import FLM_TEST_SVC_APP, _test_common_data
-from support.utils import random_string
 
 pytestmark = pytest.mark.usefixtures("core_app")
 

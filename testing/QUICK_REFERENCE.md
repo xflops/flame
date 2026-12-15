@@ -13,7 +13,7 @@ testing/
 ├── negative/               # Failures, recovery and edge cases
 ├── system/                 # Stress, performance and longevity
 ├── conftest.py             # Shared fixtures
-└── support/                # Deployment and feature helpers
+└── common/                # Deployment and feature helpers
 ```
 
 ## Service Comparison

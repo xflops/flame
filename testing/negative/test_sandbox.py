@@ -18,15 +18,15 @@ import flamepy
 import pytest
 from flamepy import FlameError, FlameErrorCode, SessionState
 
-from e2e.api import TestRequest
-from e2e.helpers import invoke_task
-from support.sandbox import (
+from common.sandbox import (
     Flmctl,
     _run,
     _state,
     _wait_for_state,
 )
-from support.utils import random_string
+from common.utils import random_string
+from e2e.api import TestRequest
+from e2e.helpers import invoke_task
 
 
 def _assert_rejected(fn, *args):

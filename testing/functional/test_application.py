@@ -13,7 +13,7 @@ limitations under the License.
 
 import flamepy
 
-from support.utils import wait_for_application_deleted
+from common.utils import wait_for_application_deleted
 
 
 def test_register_application():

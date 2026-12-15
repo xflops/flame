@@ -31,10 +31,10 @@ from system_common import (
     _write_system_report,
 )
 
+from common.utils import random_string
 from e2e.api import TestContext
 from e2e.api import TestRequest as E2ETestRequest
 from e2e.helpers import invoke_task, serialize_common_data
-from support.utils import random_string
 
 pytestmark = pytest.mark.usefixtures("setup_system_test_env")
 

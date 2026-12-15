@@ -31,7 +31,7 @@ from flamepy.core import (
 )
 from flamepy.proto import cache_pb2
 
-from support.cache import (
+from common.cache import (
     _parts,
     _remote_cache_client,
     _remote_get,

@@ -14,8 +14,8 @@ limitations under the License.
 import flamepy
 import pytest
 
-from support.session import FLM_TEST_SVC_APP, GangCluster, _assert_all_or_nothing, _create_gang, _executors_bound_to, _wait_until
-from support.utils import random_string
+from common.session import FLM_TEST_SVC_APP, GangCluster, _assert_all_or_nothing, _create_gang, _executors_bound_to, _wait_until
+from common.utils import random_string
 
 pytestmark = pytest.mark.usefixtures("session_app")
 

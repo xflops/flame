@@ -16,7 +16,7 @@ testing/
   functional/   Successful operations
   negative/     Errors, recovery and edge cases
   system/       Stress, performance and longevity
-  support/      Common helpers
+  common/      Common helpers
 ```
 
 ### 2. Enhanced API (api.py)

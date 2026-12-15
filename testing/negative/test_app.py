@@ -18,7 +18,7 @@ from flamepy.app.helper import Error as DataError
 from flamepy.app.helper import ErrorType as DataErrorType
 from flamepy.app.helper import get_data
 
-from support.app import initialized_app
+from common.app import initialized_app
 
 
 def test_app_service_close(check_package_config, check_flmrun_app):

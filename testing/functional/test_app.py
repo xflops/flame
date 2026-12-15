@@ -25,6 +25,8 @@ from flamepy import TaskOptions
 from flamepy.app.helper import get_data
 from flamepy.proto.types_pb2 import ExecutorBound, ExecutorIdle
 
+from common.app import initialized_app
+from common.utils import deploy_e2e_application, wait_for_application_deleted
 from e2e.helpers import (
     Calculator,
     Counter,
@@ -32,8 +34,6 @@ from e2e.helpers import (
     greet_func,
     sum_func,
 )
-from support.app import initialized_app
-from support.utils import deploy_e2e_application, wait_for_application_deleted
 
 
 def test_app_lifecycle_fixture(check_package_config, check_flmrun_app):
