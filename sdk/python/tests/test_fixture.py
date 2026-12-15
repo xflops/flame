@@ -18,6 +18,7 @@ from flamepy.proto.frontend_pb2_grpc import FrontendServicer, add_FrontendServic
 class FrontendFixture(FrontendServicer):
     def __init__(self):
         self.watches = 0
+        self.task_output = b"done"
         self.watch_requests = []
         self.release = asyncio.Event()
         self.requests = []
@@ -39,7 +40,7 @@ class FrontendFixture(FrontendServicer):
     def _task(self, task_id="task-1", state=TaskState.SUCCEED):
         return pb.Task(
             metadata=pb.Metadata(id=task_id),
-            spec=pb.TaskSpec(session_id="sess-1", input=b"", output=b"done"),
+            spec=pb.TaskSpec(session_id="sess-1", input=b"", output=self.task_output),
             status=pb.TaskStatus(state=state, creation_time=1),
         )
 

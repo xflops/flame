@@ -26,13 +26,13 @@ class FakeSession:
         self.result = ok_output()
         self.error = None
 
-    def submit(self, payload):
+    def _start_task(self, payload, *, decoder):
         self.submitted.append(payload)
         future = Future()
         if self.error is not None:
             future.set_exception(self.error)
         else:
-            future.set_result(self.result)
+            future.set_result(decoder(self.result))
         return future
 
     def close(self):

@@ -1,5 +1,6 @@
 """Tests for flamepy.agent Session APIs."""
 
+import asyncio
 import importlib
 import json
 import threading
@@ -10,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from flamepy import FlameError, FlameErrorCode, ResourceRequirement
-from flamepy.agent import CommandResult, Session, open_session
+from flamepy.agent import CommandResult, Sandbox, Session, open_session
 from flamepy.agent.sandbox import _decode_result, _encode_request
 from flamepy.agent.session import _encode_options, _SessionOptions
 from flamepy.core import TaskFuture
@@ -34,10 +35,10 @@ class FakeSession:
         self.invoked.append(("run", payload))
         return self.invoke_result
 
-    def submit(self, payload):
+    def _start_task(self, payload, *, decoder):
         self.invoked.append(("submit", payload))
         future = Future()
-        future.set_result(self.invoke_result)
+        future.set_result(decoder(self.invoke_result))
         return future
 
     def close(self):
@@ -236,8 +237,34 @@ def test_submit_code_decodes_future():
     assert agent_session._session.invoked[0][0] == "submit"
 
 
+@pytest.mark.parametrize("facade", ["session", "sandbox"])
+def test_command_callback_can_call_sync_sdk(frontend_server, facade):
+    endpoint, service, server_loop = frontend_server
+    connection = core_client.connect(endpoint)
+    service.task_output = FakeSession().invoke_result
+    service.create_task_gate = asyncio.Event()
+    callback_result = Future()
+    try:
+        core_session = connection.create_session(SessionAttributes(application="flmbox"))
+        agent = Sandbox(core_session) if facade == "sandbox" else Session(core_session, _SessionOptions())
+
+        def follow_up(done):
+            try:
+                callback_result.set_result((done.result().stdout_text(), core_session.get_task("task-1").id))
+            except Exception as error:
+                callback_result.set_exception(error)
+
+        command = agent.submit_code("echo ok")
+        command.add_done_callback(follow_up)
+        server_loop.loop.call_soon_threadsafe(service.create_task_gate.set)
+        assert callback_result.result(timeout=3) == ("ok\n", "task-1")
+    finally:
+        connection.close()
+
+
 def test_submit_code_completion_is_not_blocked_by_user_callbacks(frontend_server):
-    endpoint, _, _ = frontend_server
+    endpoint, service, _ = frontend_server
+    service.task_output = FakeSession().invoke_result
     connection = core_client.connect(endpoint)
     core_session = connection.create_session(SessionAttributes(application="flmbox"))
     release_callbacks = threading.Event()
@@ -253,11 +280,6 @@ def test_submit_code_completion_is_not_blocked_by_user_callbacks(frontend_server
                 all_callbacks_started.set()
         release_callbacks.wait(timeout=5)
 
-    class PendingSession(FakeSession):
-        def submit(self, payload):
-            self.raw_future = TaskFuture(connection)
-            return self.raw_future
-
     try:
         for _ in range(4):
             future = TaskFuture(connection)
@@ -265,10 +287,8 @@ def test_submit_code_completion_is_not_blocked_by_user_callbacks(frontend_server
             future.set_result(b"done")
         assert all_callbacks_started.wait(timeout=2)
 
-        core_session = PendingSession()
         agent_session = Session(core_session, _SessionOptions())
         mapped = agent_session.submit_code("print(1)")
-        core_session.raw_future.set_result(core_session.invoke_result)
         assert mapped.result(timeout=2).stdout_text() == "ok\n"
     finally:
         release_callbacks.set()
