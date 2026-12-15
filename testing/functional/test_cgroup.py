@@ -55,10 +55,6 @@ def setup_test_env():
     flamepy.unregister_application(FLM_CGROUP_APP)
 
 
-def _groups():
-    return {p.name for p in GROUPS.iterdir() if p.is_dir()} if GROUPS.is_dir() else set()
-
-
 def _wait(predicate, what, timeout=TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -70,19 +66,18 @@ def _wait(predicate, what, timeout=TIMEOUT):
 
 
 def test_executor_runs_in_a_limited_group_and_the_group_goes_with_it():
-    before = _groups()
-    session = flamepy.create_session(application=FLM_CGROUP_APP, session_id=f"cgroup-{random_string(8)}")
+    resources = flamepy.ResourceRequirement(cpu=1, memory=512 * 1024 * 1024)
+    session = flamepy.create_session(application=FLM_CGROUP_APP, session_id=f"cgroup-{random_string(8)}", min_instances=1, max_instances=1, resreq=resources)
     try:
         assert invoke_task(session, TestRequest(input="hello")).output == "hello"
 
-        created = _wait(lambda: _groups() - before, "the executor's cgroup")
-        group = GROUPS / sorted(created)[0]
+        (executor,) = flamepy.list_executors(flamepy.ExecutorFilter(session_id=session.id))
+        group = GROUPS / executor.metadata.id
 
         # The limits come from the executor's resource requirement, swap is off.
-        memory = (group / "memory.max").read_text().strip()
-        assert memory == "max" or int(memory) > 0
+        assert (group / "memory.max").read_text().strip() == str(resources.memory)
         assert (group / "memory.swap.max").read_text().strip() == "0"
-        assert (group / "cpu.max").read_text().split()[1] == "100000"
+        assert (group / "cpu.max").read_text().split() == [str(resources.cpu * 100000), "100000"]
         # The service runs in the group.
         assert (group / "cgroup.procs").read_text().split(), "the group has no process"
     finally:

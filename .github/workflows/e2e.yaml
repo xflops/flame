@@ -657,12 +657,14 @@ jobs:
             'source /usr/local/flame/sbin/flmenv.sh && bash wait_for_idle.sh'
           cargo test -p flame-rs --test benchmark_test -- --nocapture
       - name: Run flamepy.core benchmark
+        shell: bash
         timeout-minutes: 15
         run: |
           docker compose exec -T -w /opt/benchmarks flame-console bash -c \
             'source /usr/local/flame/sbin/flmenv.sh && bash wait_for_idle.sh && python3 core.py' \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run flamepy.app benchmark
+        shell: bash
         timeout-minutes: 20
         run: |
           docker compose exec -T -w /opt/benchmarks flame-console bash -c \
@@ -1027,17 +1029,20 @@ jobs:
       - name: Verify Flame-owned CRI workloads
         run: ci/cri/e2e.sh verify-workloads
       - name: Run flamepy.core benchmark
+        shell: bash
         timeout-minutes: 15
         run: |
           bash testing/system/perf/wait_for_idle.sh
           python3 testing/system/perf/core.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run flamepy.app benchmark
+        shell: bash
         timeout-minutes: 20
         run: |
           bash testing/system/perf/wait_for_idle.sh
           cd testing/system/perf
           python3 app.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run flamepy.agent benchmark
+        shell: bash
         timeout-minutes: 20
         run: |
           bash testing/system/perf/wait_for_idle.sh

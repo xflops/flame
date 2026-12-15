@@ -25,12 +25,10 @@ from dataclasses import replace
 
 import flamepy
 import pytest
-from e2e.api import TestContext
-from e2e.api import TestRequest as E2ETestRequest
-from e2e.helpers import invoke_task, serialize_common_data
 from system_common import (
     FLM_SYSTEM_TEST_APP,
     FuzzedTaskSpec,
+    _assert_session_drained,
     _cluster_snapshot,
     _env_int,
     _fuzz_stress_workload,
@@ -39,6 +37,10 @@ from system_common import (
     _stress_profile,
     _write_system_report,
 )
+
+from e2e.api import TestContext
+from e2e.api import TestRequest as E2ETestRequest
+from e2e.helpers import invoke_task, serialize_common_data
 
 pytestmark = pytest.mark.usefixtures("setup_system_test_env")
 
@@ -131,9 +133,7 @@ def test_parallel_sessions_task_stress():
         session_results = []
         for index, session in enumerate(sessions):
             refreshed = flamepy.get_session(session.id)
-            assert refreshed.state == flamepy.SessionState.OPEN
-            assert refreshed.succeed >= expected_counts[index]
-            assert refreshed.failed == 0
+            _assert_session_drained(refreshed, expected_counts[index])
             session_results.append(
                 {
                     "actual_succeed": refreshed.succeed,

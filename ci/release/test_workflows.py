@@ -72,6 +72,16 @@ class MainPublicationTest(unittest.TestCase):
                 self.assertNotIn("if", self.jobs[name], f"{name} must succeed, not be conditionally skipped")
             self.assertNotIn("continue-on-error", self.jobs[name])
 
+    def test_benchmark_pipelines_propagate_failures(self):
+        # Actions enables pipefail for explicit Bash, unlike its default Linux shell.
+        for name in BENCHMARKS:
+            steps = [step for step in self.jobs[name]["steps"] if "| tee" in step.get("run", "")]
+            self.assertTrue(steps, name)
+            for step in steps:
+                with self.subTest(job=name, step=step["name"]):
+                    self.assertEqual(step.get("shell"), "bash")
+                    self.assertNotIn("continue-on-error", step)
+
     def test_recovery_uses_packaged_managers_and_enables_isolated_cases(self):
         job = self.jobs["recovery-e2e"]
         self.assertEqual(dependencies(job), ["build-binaries-amd64"])
