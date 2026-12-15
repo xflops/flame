@@ -221,7 +221,13 @@ async fn recover(ctx: &FlameClusterContext) -> Result<(), FlameError> {
     crate::cgroup::CgroupRoot::system()
         .cleanup(&HashSet::new())
         .await?;
-    Ok(())
+    let executors = &ctx.cluster.executors;
+    DeviceManagers::cleanup(
+        &executors.devices,
+        std::path::Path::new("."),
+        |id| async move { shims::reclaim_device(&id, &executors.shims).await },
+    )
+    .await
 }
 
 #[cfg(test)]

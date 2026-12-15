@@ -56,8 +56,8 @@ With the GPU device manager enabled (the default), the following invariants appl
    remain owned by the executor for retry or cleanup.
 7. GPU-free services receive empty CUDA visibility; application and installer
    environment settings cannot override the assignment.
-8. A restarted FEM restores persisted assignments before advertising capacity;
-   session manager requests cleanup for executors missing from the local report.
+8. On restart, Linux FEM stops stale runtimes and reclaims their GPUs before
+   advertising capacity. A stream reconnect preserves existing assignments.
 
 Host CUDA visibility is cooperative selection. It does not restrict access to
 other device files or prevent an application from changing its own environment.
@@ -272,45 +272,17 @@ mounts remain required.
 
 ### Normal release
 
-Releasing destroys the retained service, completes the existing executor
-unregister flow, and marks the local executor Released. This clears local shim
-and assignment metadata while physical ownership remains in the device manager.
-FEM releases that ownership, including the persisted assignment file, before
-removing the executor from its local map. State and shim copies do not control
-reuse. A device-release failure keeps the map entry and claim and returns an
-error to FEM's `run`.
+Releasing destroys the retained service and unpublishes its volumes before
+freeing device claims. Only then does FEM unregister the executor so the
+scheduler can reuse its capacity. A cleanup failure leaves the executor in
+Releasing for retry. Unregister by executor ID tolerates an absent record.
 
-For Host execution, send SIGTERM to the process group and wait for the leader.
-After a bounded wait, escalate to SIGKILL. Also kill remaining workers after a
-leader exits and wait for the process group to disappear. Preserve the process
-group ID independently of the leader's PID handle so cleanup can retry after the
-leader has been reaped. A cleanup error retains the instance and assignment.
-Workers that escape the process group are outside this cleanup model.
-
-For CRI execution, use the existing executor ownership labels and workload
-stop/delete operations. Delete and executor unregister must complete before FEM releases the
-manager-owned assignment. Cleanup errors retain ownership and are retried.
+Host cleanup stops the service process group and removes the executor cgroup
+on Linux. CRI cleanup uses executor ownership labels and workload stop/delete
+operations. An interrupted executor also stops its runtime and releases
+resources before FEM removes it from the local inventory.
 
 ### Binding and terminal updates
-
-Normal Releasing destroys the retained service, unregisters the executor, and
-marks its local snapshot Released. Session manager deletes the stored executor
-and sends a Released notification through the ordinary update stream. Unregister
-uses only the executor ID; an already absent record is an idempotent success
-without another notification.
-
-FEM handles a Released update directly: it marks the local executor Released,
-releases the device-manager assignment by executor ID, and removes the local map
-entry. It does not destroy the service; normal Releasing already completed that
-before unregister. Physical device release must succeed before the entry is
-removed. Errors retain the entry and device ownership and return to `run`. Unknown Released
-updates are ignored. The worker exits when its shared executor is Released, and
-late successful transitions cannot overwrite that terminal state.
-
-`executor::start` accepts only the backend client and executor pointer. There is
-no interrupt signal, unregister metadata/resend, extra RPC, heartbeat cleanup,
-timer, polling loop, or worker-handle registry. Idle owns only its local snapshot;
-the State interface contains execute only.
 
 Successful services remain executor scoped across session bindings. Startup
 cleanup failure logs an error and returns Releasing so the retained shim can
@@ -323,7 +295,7 @@ reattachment is not supported.
 
 The GPU manager persists each assignment in
 `<workdir>/gpu/<executor-id>.json`. The filename identifies the executor;
-the file contains only `devices`, `envs`, and `cdi`. Allocation writes an atomic
+the file contains `devices`, `value`, `envs`, and `cdi`. Allocation writes an atomic
 replacement and syncs it before updating the in-memory map. Release removes
 that executor's file and syncs the directory before freeing its devices.
 Repeated release tolerates an already removed file. Discovery scans the GPU
@@ -338,23 +310,18 @@ absent IDs allocate from their resource request. FEM ignores unknown Released
 updates instead of creating executors for them. Cleanup calls release with
 executor metadata, removing saved ownership directly by executor ID.
 
-On registration, FEM reports its local executors. Session manager supplies
-their authoritative application, resource request, and state. Executors in its
-database that FEM does not report enter Releasing for cleanup. Consequently,
-a FEM process restart does not preserve those services through registration.
-CRI shim service creation first looks up the executor's existing workload and
-reconnects its socket. It creates a new service only when no workload exists,
-before modifying any retained socket or installing the application. Bound and
-Unbinding report a missing local shim as an error rather than recreating it;
-a failed normal bind may still complete unbinding after service cleanup.
-FEM has no separate recovery API. CRI handles and executor
-specifications are not serialized in the assignment file. Failed reconnection
-or invalid ownership prevents adopting the service and follows executor cleanup.
-Release destroys the service and unregisters the executor before FEM deletes its
-saved assignment. A crash after unregister succeeds but before that deletion
-can leave a saved reservation without a session-manager executor record. Startup
-keeps that reservation, but registration cannot reconstruct the missing record;
-operator cleanup is required for this case.
+A new Linux FEM starts with an empty executor inventory. Before loading
+device managers, it finishes volume journal cleanup and removes stale Host
+cgroups. With GPU management enabled, it then reads the persisted assignments.
+For each owner, FEM checks for surviving CRI workloads if CRI is configured
+or the executor's CRI work directory still exists. It stops those workloads
+before deleting the assignment file. Failure blocks registration and leaves
+the outstanding claims for the next startup. WASM services end with FEM.
+
+Stream reconnects in the same process skip startup cleanup. Hardware discovery
+continues to validate and retain live reservations. Keep the configured shims
+and runtime directories available across a restart until cleanup completes,
+since the assignment file carries no runtime metadata.
 
 The working directory must survive the intended restart so device ownership
 remains reserved until cleanup. Helm's work `emptyDir` survives a container

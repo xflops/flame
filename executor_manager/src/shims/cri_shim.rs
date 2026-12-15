@@ -42,7 +42,7 @@ use common::{
     FLAME_LOG,
 };
 
-const WORK_ROOT: &str = "/var/lib/flame/executors";
+pub(super) const WORK_ROOT: &str = "/var/lib/flame/executors";
 const LOG_ROOT: &str = "/var/log/flame/executors";
 const INSTANCE_SOCKET: &str = "instance.sock";
 const RUST_LOG: &str = "RUST_LOG";
