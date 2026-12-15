@@ -26,9 +26,9 @@ from common.sandbox import suspend_app as suspend_app
 from common.utils import deploy_e2e_application, wait_for_application_deleted
 
 
-def _deployed_application(name):
+def _deployed_application(name, *, delay_release=None):
     """Wait for deletion before another module can deploy the same name."""
-    deploy_e2e_application(name)
+    deploy_e2e_application(name, delay_release=delay_release)
     yield
     for current in flamepy.list_sessions(application=name):
         try:
@@ -46,7 +46,8 @@ def core_app():
 
 @pytest.fixture(scope="module")
 def session_app():
-    yield from _deployed_application(session_helpers.FLM_TEST_SVC_APP)
+    # Gang cases need the full cluster after earlier tests used smaller executors.
+    yield from _deployed_application(session_helpers.FLM_TEST_SVC_APP, delay_release=5)
 
 
 @pytest.fixture(scope="class")

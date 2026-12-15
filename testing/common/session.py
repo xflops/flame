@@ -15,7 +15,7 @@ import time
 
 import flamepy
 import pytest
-from flamepy.proto.types_pb2 import NodeState
+from flamepy.proto.types_pb2 import ExecutorState, NodeState
 
 from common.utils import random_string
 from e2e.api import TestRequest
@@ -44,20 +44,6 @@ def _describe_cluster():
     for session in flamepy.list_sessions():
         lines.append(f"session {session.id}: {session.state} pending={session.pending} running={session.running}")
     return "\n".join(lines)
-
-
-def _wait_for_no_executors(timeout_seconds=30):
-    """Let executors retained by earlier tests go away so capacity is known.
-
-    Executors are retained for twice the application's delay_release, which is longer than the
-    wait, so this often times out; the executors left are printed to explain a later failure.
-    """
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        if not flamepy.list_executors():
-            return
-        time.sleep(0.5)
-    print(f"Executors left after {timeout_seconds}s:\n{_describe_cluster()}")
 
 
 def _gang_capacity():
@@ -114,6 +100,10 @@ class GangCluster:
 
     @pytest.fixture(autouse=True)
     def cluster(self):
-        _wait_for_no_executors()
+        _wait_until(
+            lambda: all(executor.status.state == ExecutorState.ExecutorReleased for executor in flamepy.list_executors()),
+            "executors from previous tests to be released",
+            timeout_seconds=180,
+        )
         self.resreq, self.capacity = _gang_capacity()
         yield
