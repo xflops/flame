@@ -18,7 +18,7 @@ import flamepy
 import pytest
 from flamepy import SessionState, TaskState
 
-from common.session import FLM_TEST_SVC_APP, GangCluster, _assert_all_or_nothing, _create_gang, _executors_bound_to, _wait_until
+from common.session import EXECUTOR_MEMORY_BYTES, FLM_TEST_SVC_APP, GangCluster, _assert_all_or_nothing, _create_gang, _executors_bound_to, _wait_until
 from common.utils import random_string
 from e2e.api import TestRequest
 from e2e.helpers import invoke_task, serialize_request
@@ -125,7 +125,7 @@ class TestResourceRequirements:
 
         resreq = flamepy.ResourceRequirement(
             cpu=1,
-            memory=512,
+            memory=EXECUTOR_MEMORY_BYTES,
             gpu=0,
         )
 

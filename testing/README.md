@@ -45,6 +45,12 @@ starts `python3 -m e2e.basic_svc` on the worker by default.
 
 [.flmignore](.flmignore) keeps the test suites and client-side helpers out of
 the uploaded archive. Workers install the package from the object cache.
+The raw gRPC cache checks use the SDK's TLS settings, including inline
+credentials and certificate files.
+
+The session resource and gang tests request 512 MiB per Python executor.
+Gang tests need enough CPU and memory for four to six executors across
+Ready nodes. They skip when no CPU request fits that range.
 
 ## Selecting cases
 

@@ -22,6 +22,8 @@ from e2e.api import TestRequest
 from e2e.helpers import serialize_request
 
 FLM_TEST_SVC_APP = "flme2e-session-svc"
+# The host shim enforces the request as a cgroup limit in bytes.
+EXECUTOR_MEMORY_BYTES = 512 * 1024 * 1024
 
 
 # =============================================================================
@@ -47,19 +49,15 @@ def _describe_cluster():
 
 
 def _gang_capacity():
-    """Pick a per-executor resreq that makes the cluster fit 4 to 6 executors.
-
-    Only cpu is varied, so the capacity is the sum over Ready nodes of
-    allocatable_cpu // cpu. Returns (resreq, capacity), or skips the test.
-    """
-    cpus = [node.status.allocatable.cpu for node in flamepy.list_nodes() if node.status.state == NodeState.Ready]
-    for cpu in range(1, max(cpus, default=0) + 1):
-        capacity = sum(allocatable // cpu for allocatable in cpus)
-        if capacity <= 6:
-            if capacity < 4:
-                break
-            return flamepy.ResourceRequirement(cpu=cpu, memory=1, gpu=0), capacity
-    pytest.skip(f"Cannot size a 4-6 executor cluster from node cpus {cpus}")
+    """Choose a CPU request that fits four to six Python executors across Ready nodes."""
+    nodes = [node.status.allocatable for node in flamepy.list_nodes() if node.status.state == NodeState.Ready]
+    for cpu in range(1, max((node.cpu for node in nodes), default=0) + 1):
+        capacity = sum(min(node.cpu // cpu, node.memory // EXECUTOR_MEMORY_BYTES) for node in nodes)
+        if 4 <= capacity <= 6:
+            return flamepy.ResourceRequirement(cpu=cpu, memory=EXECUTOR_MEMORY_BYTES, gpu=0), capacity
+        if capacity < 4:
+            break
+    pytest.skip(f"Cannot fit 4-6 executors on Ready nodes with resources {nodes}")
 
 
 def _create_gang(resreq, size):
