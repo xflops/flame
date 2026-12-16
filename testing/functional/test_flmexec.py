@@ -11,11 +11,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
+import asyncio
 import json
 import textwrap
+import uuid
 
 import flamepy
 import pytest
+from flamepy.core import aio
 
 NODEPS_RESULT_PREFIX = "FLMEXEC_APP_NODEPS_RESULT="
 NUMPY_RESULT_PREFIX = "FLMEXEC_APP_NUMPY_RESULT="
@@ -40,13 +43,39 @@ def check_flmexec_app_environment():
         pytest.skip(f"Flame cluster is not available: {exc}")
 
 
-def _invoke_flmexec_python(script: str, runtime: str | None = None) -> str:
+async def _cleanup_failed_run(session_id: str, app_name: str) -> None:
+    """Closing a pending child lets its flmexec parent leave session.run()."""
+    context = flamepy.FlameContext()
+    async with asyncio.timeout(15), await aio.connect(context.endpoint, context.tls) as connection:
+        while True:
+            # A timed-out script may still be registering the app or starting a service.
+            for child in await connection.list_sessions(application=app_name, state=flamepy.SessionState.OPEN):
+                if not child.running:
+                    await child.close()
+            parent = await connection.get_session(session_id)
+            if not parent.running:
+                await parent.close()
+                break
+            await asyncio.sleep(0.25)
+
+        if await connection.get_application(app_name) is not None:
+            await connection.unregister_application(app_name)
+
+
+def _invoke_flmexec_python(script: str, app_name: str, runtime: str | None = None) -> str:
     session = flamepy.create_session("flmexec")
     try:
         request = {"language": "python", "runtime": runtime, "code": script, "input": None}
         raw_response = session.run(json.dumps(request).encode("utf-8"))
-    finally:
         session.close()
+    except BaseException as error:
+        # pytest-timeout raises a BaseException. Preserve it even if cleanup fails.
+        error.add_note(f"flmexec session {session.id}, application {app_name}")
+        try:
+            asyncio.run(_cleanup_failed_run(session.id, app_name))
+        except Exception as cleanup_error:
+            error.add_note(f"flmexec cleanup failed: {cleanup_error!r}")
+        raise
 
     response = json.loads(raw_response.decode("utf-8"))
     return bytes(response["data"]).decode("utf-8")
@@ -54,19 +83,17 @@ def _invoke_flmexec_python(script: str, runtime: str | None = None) -> str:
 
 @pytest.mark.timeout(600)
 def test_flmexec_python_script_starts_app_without_project_metadata(check_flmexec_app_environment):
+    app_name = f"test-flmexec-app-nodeps-{uuid.uuid4().hex}"
     script = textwrap.dedent(
         f"""
         import json
         import sys
         import traceback
-        import uuid
 
         try:
             import flamepy.app as app
 
-            app_name = f"test-flmexec-app-nodeps-{{uuid.uuid4().hex[:8]}}"
-
-            app.init(app_name)
+            app.init({app_name!r})
             try:
                 @app.service()
                 def service(value):
@@ -84,7 +111,7 @@ def test_flmexec_python_script_starts_app_without_project_metadata(check_flmexec
         """
     )
 
-    output = _invoke_flmexec_python(script)
+    output = _invoke_flmexec_python(script, app_name)
     result_line = next((line for line in output.splitlines() if line.startswith(NODEPS_RESULT_PREFIX)), None)
     assert result_line is not None, f"missing result line in flmexec output:\n{output}"
 
@@ -94,19 +121,17 @@ def test_flmexec_python_script_starts_app_without_project_metadata(check_flmexec
 
 @pytest.mark.timeout(600)
 def test_flmexec_python_script_starts_app_with_numpy_dependency(check_flmexec_app_environment):
+    app_name = f"test-flmexec-app-numpy-{uuid.uuid4().hex}"
     script = textwrap.dedent(
         f"""
         import json
         import sys
         import traceback
-        import uuid
 
         try:
             import flamepy.app as app
 
-            app_name = f"test-flmexec-app-numpy-{{uuid.uuid4().hex[:8]}}"
-
-            app.init(app_name, dependencies=["numpy"])
+            app.init({app_name!r}, dependencies=["numpy"])
             try:
                 @app.service()
                 def service(limit):
@@ -131,7 +156,7 @@ def test_flmexec_python_script_starts_app_with_numpy_dependency(check_flmexec_ap
         """
     )
 
-    output = _invoke_flmexec_python(script)
+    output = _invoke_flmexec_python(script, app_name)
     result_line = next((line for line in output.splitlines() if line.startswith(NUMPY_RESULT_PREFIX)), None)
     assert result_line is not None, f"missing result line in flmexec output:\n{output}"
 

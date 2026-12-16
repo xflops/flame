@@ -38,7 +38,7 @@ dev = [
 pythonpath = [".", "src", "system"]
 testpaths = ["functional", "negative"]
 timeout = 300
-timeout_method = "thread"
+# Let pytest-timeout use SIGALRM where available so teardown and later tests still run.
 timeout_func_only = true
 log_cli = true
 log_cli_level = "INFO"
