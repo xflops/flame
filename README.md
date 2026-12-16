@@ -7,20 +7,20 @@
 [![Rust](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fxflops%2Fflame%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=rust&logo=rust)](https://github.com/xflops/flame/blob/main/rust-toolchain.toml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/7299/badge)](https://www.bestpractices.dev/projects/7299)
 
-Flame is a distributed engine for elastic workloads, including AI agents, reinforcement learning, and quantitative computing. It provides a comprehensive suite of core mechanisms for running these workloads at scale. Built on over a decade and a half of experience running diverse high-performance workloads across multiple systems and platforms, Flame incorporates best-of-breed ideas and practices from the open source community.
+Flame is a distributed engine for elastic workloads — AI agents, reinforcement learning, model serving, and quantitative computing. It provides the core mechanisms to run these workloads at scale: session-scoped scheduling, high-throughput task execution, shared object storage, application volumes, and isolated runtimes. Built on more than fifteen years of running diverse high-performance workloads across systems and platforms, Flame brings best-of-breed ideas from the open source community into one engine.
 
 ## Motivation
 
-As AI workloads become increasingly adopted for innovation, a common runtime is essential to accelerate these elastic workloads through the following key aspects:
+As AI workloads become the default path for innovation, a common runtime needs to accelerate elastic work across these dimensions:
 
-* **Scale**: Unlike applications running on a single node, Flame scales workloads across multiple nodes to maximize performance acceleration while ensuring fair resource sharing across multiple tenants and sessions.
-* **Performance**: Elastic workloads typically involve tens of thousands of short tasks. Flame leverages cutting-edge features to improve roundtrip times and throughput in large-scale environments, while intelligently sharing runtime within sessions to minimize startup time.
-* **Security**: Flame utilizes microVM as a runtime for enhanced security, with each runtime environment (executor) dedicated to a single session to prevent data leakage. All Flame components communicate using mTLS for secure inter-component communication.
-* **Flexibility**: Flame defines a comprehensive set of general APIs to support multiple user scenarios. Additionally, Flame supports applications across multiple programming languages through gRPC, including Rust, Go, and Python.
+* **Scale**: Flame spreads work across nodes, schedules fair multi-tenant sharing, and keeps sessions elastic — clients submit tasks continuously without pre-declaring replica counts.
+* **Performance**: Elastic workloads often create tens of thousands of short tasks. Flame optimizes round-trip latency and throughput, reuses application instances across compatible sessions, and shares large payloads through the object cache.
+* **Security**: Untrusted code can run in gVisor sandboxes via `flmbox`. Executors are dedicated while bound to a session, and components can communicate with mTLS.
+* **Flexibility**: A common gRPC API and first-class Rust and Python SDKs cover clients, services, agents, serving helpers, and App packaging. Host and CRI shims support different runtime environments.
 
 ## Performance
 
-Flame is designed for high-throughput task execution. Here's a benchmark running 30,000 tasks on a single-node deployment:
+Flame is designed for high-throughput task execution. Here is a benchmark running 30,000 tasks on a single-node deployment:
 
 ```shell
 root@06383dd94875:/# flmping -p -t 30000
@@ -40,68 +40,74 @@ root@06383dd94875:/# flmctl list -s
  flmping-1N1sIX  Closed  flmping  cpu=1,mem=1Gi,gpu=0  0         0        0        30000    0       18:11:26
 ```
 
+For multi-session burst benchmarks, see [`flmbench`](flmbench/README.md).
+
 ## Architecture Overview
 
 ![Flame Architecture](docs/images/flame-arch.jpg)
 
 ### Core Concepts
 
-**Session:** A `Session` represents a group of related tasks. The `Session Scheduler` allocates resources to each session based on scheduling configurations by requesting the resource manager (e.g., Kubernetes) to launch executors. Clients can continuously create tasks until the session is closed.
+**Application:** A registered service that runs inside executors. Applications declare their shim, command, resource needs, and idle behavior. Clients open sessions against an application name.
 
-**Task:** A task within a `Session` contains the main algorithm defined by the task's metadata and input/output information (e.g., volume paths).
+**Session:** A group of related tasks for one application. The session scheduler allocates executors from the resource manager (for example Kubernetes or the local executor manager). Clients can keep creating tasks until the session is closed. Sessions can be suspended and resumed, and may be marked recoverable across session-manager restarts.
 
-**Executor:** The Executor manages the lifecycle of an Application/Service, which contains the user's code for executing tasks. An idle executor may retain its application instance and reuse it across compatible sessions until the executor is released.
+**Task:** One unit of work in a session. A task carries input metadata and payload references; executors pull tasks from their bound session and return results.
 
-**Shim:** The protocol implementation used by the Executor to manage applications, supporting various protocols such as gRPC, RESTful APIs, stdio, and more.
+**Executor:** Manages the lifecycle of an application instance. An idle executor may keep its instance and reuse it across compatible sessions until the application’s idle delay expires or the executor is released.
+
+**Shim:** The protocol the executor uses to manage applications. Supported shims include Host and CRI; Wasm is reserved in the schema. `flmbox` is a Host-shim service that runs each session in a gVisor sandbox.
+
+**Object Cache:** Cluster object storage for shared packages, files, and versioned payloads. Clients and services stream objects through the cache instead of embedding large data in every task.
+
+**Volume:** Named, mountable storage attached to sessions. Volumes are provisioned through the frontend API and mounted into runtimes (including CRI and `flmbox`) for workspace and data sharing.
 
 ### How It Works
 
-Flame accepts connections from user clients and creates `Session`s for jobs. Clients can continuously submit tasks to a session until it's closed, with no predefined replica requirements.
-
-The `Session Scheduler` allocates resources to each session based on scheduling configurations by requesting the resource manager (e.g., Kubernetes) to launch executors.
-
-Executors connect back to Flame via `gRPC` to pull tasks from their bound `Session`. After unbinding, an executor may be reused by another session of the same application; it is released after the application's configured idle delay or when the application is removed.
-
-Services receive notifications when they're bound or unbound to related sessions, allowing them to take appropriate actions (e.g., connecting to databases). Services can then pull tasks from the `Session` and reuse data to accelerate execution.
-
-Future enhancements to the `Session Scheduler` will include features to improve performance and usage, such as proportional allocation, delayed release, and min/max constraints.
+1. Clients connect to the session manager and create a `Session` for a registered application.
+2. The session scheduler requests executors; executor managers launch them and they connect back over gRPC.
+3. Bound services receive bind/unbind notifications (for example to open database connections), then pull tasks from the session.
+4. Large shared data moves through the object cache; session volumes provide mounted workspaces when configured.
+5. After unbind, an executor may be reused by another session of the same application, or released after the configured idle delay.
 
 ## Quick Start Guide
 
-### Option 1: Docker Compose (Recommended for First-Time Users)
+### Development: Docker Compose
 
-This guide uses [Docker Compose](https://docs.docker.com/compose/) to start a local Flame cluster. After installing docker compose, you can start a local Flame cluster with the following steps:
+With [Docker Compose](https://docs.docker.com/compose/) installed:
 
 ```shell
 $ docker compose up -d
 ```
 
-After the Flame cluster is launched, use the following steps to log into the `flame-console` pod, which serves as a debug tool for both developers and SREs:
+Log into the `flame-console` container for CLI tools and examples:
 
 ```shell
 $ docker compose exec flame-console /bin/bash
 ```
 
-### Option 2: Local Installation with the install scripts (Faster for Development)
+### Production: Install Scripts
 
-For development and testing, you can install Flame directly on your machine (building it needs [Rust](https://rustup.rs/) and [uv](https://astral.sh/uv)):
+For bare-metal or VM clusters, run `setup.sh` on each node and `sdk.sh` on each client:
 
 ```shell
-# Build the release package from local source, then install a single node from it and start the services
-$ make install
+# On the head node
+curl -fsSL https://xflops.io/flame/setup.sh | sudo sh
 
-# Install the client (the tools and the Python SDK) and put it on your environment
-$ target/flame-package/package/sbin/sdk.sh
-$ source ~/.flame/sbin/flmenv.sh
+# On each worker node (executor manager and object cache)
+curl -fsSL https://xflops.io/flame/setup.sh | sudo FLAME_ENDPOINT=http://HEAD:8080 sh -s -- --join
+
+# On a client machine (CLI tools and the Python SDK)
+curl -fsSL https://xflops.io/flame/sdk.sh | FLAME_ENDPOINT=http://HEAD:8080 sh
 ```
 
-For more details, see the [install scripts README](scripts/README.md).
+Details and configuration knobs are in the [install scripts README](scripts/README.md).
 
 ### Verify the Installation
 
-After starting Flame (via either option), verify the installation with `flmping`.
+After starting Flame, verify with `flmping`.
 Normal mode prints each task result as it completes, so rows can appear out of
-submission order. Use `--perf` for a final benchmark summary without per-task output.
+submission order. Use `--perf` (`-p`) for a final benchmark summary without per-task output.
 
 ```shell
 $ flmping
@@ -123,7 +129,7 @@ Session <flmping-Sf4R2o> was created in <1 ms>, start to run <10> tasks in the s
 <10> tasks was completed in <153 ms>.
 ```
 
-You can check session status using `flmctl`. Explore more examples [here](examples):
+Check session status with `flmctl`:
 
 ```shell
 $ flmctl list -s
@@ -133,44 +139,52 @@ $ flmctl list -s
 
 ## CLI Tools
 
-**`flmctl`** is the command-line tool for submitting jobs, managing sessions, and querying cluster state.
+| Tool | Role |
+|------|------|
+| [`flmctl`](flmctl/) | Register/deploy applications, create and manage sessions, list and view cluster state |
+| [`flmping`](flmping/) | Smoke test and single-session throughput check |
+| [`flmbench`](flmbench/README.md) | Multi-session burst benchmark with JSON reports |
+| [`flmexec`](flmexec/) | Run ad-hoc commands through the `flmexec` application |
+| [`flmbox`](flmbox/README.md) | gVisor sandbox CLI and Flame sandbox service |
 
-### Installing Flame with the install scripts
+## Examples
 
-For multi-node bare-metal or VM deployments, run `setup.sh` on each node and `sdk.sh` on each client:
+Explore working workloads under [`examples/`](examples):
 
-```shell
-# On the head node
-curl -fsSL https://xflops.io/flame/setup.sh | sudo sh
-
-# On each worker node (the executor manager and the object cache); FLAME_* settings generate conf/flame-cluster.yaml
-curl -fsSL https://xflops.io/flame/setup.sh | sudo FLAME_ENDPOINT=http://HEAD:8080 sh -s -- --join
-
-# On a client machine (flmctl, flmping, flmexec, flmbench and the Python SDK); FLAME_ENDPOINT writes ~/.flame/flame.yaml
-curl -fsSL https://xflops.io/flame/sdk.sh | FLAME_ENDPOINT=http://HEAD:8080 sh
-```
-
-For more details, see the [install scripts README](scripts/README.md).
+| Area | Examples |
+|------|----------|
+| Agents | OpenAI, LangChain, NAT, SRA, sandbox |
+| RL | basic, TorchRL DQN, replay buffer, Search-R1 |
+| Serving / LLM | vLLM offline and serving |
+| Compute | Pi (Rust/Python), Candle, parameter server, crawler |
+| Science | Vina virtual screening |
 
 ## Documentation
 
 * [API Reference](docs/api/index.md)
-* [SDKs](docs/sdk/index.md): [Rust SDK](docs/sdk/rust.md), [Python SDK](docs/sdk/python.md)
+* [SDKs](docs/sdk/index.md): [Rust](docs/sdk/rust.md), [Python](docs/sdk/python.md)
 * [Rust API Tutorial](docs/tutorials/rust-api.md)
 * [Local Development](docs/tutorials/local-development.md)
 * [App Setup Guide](docs/tutorials/app-setup.md)
+* [GPU Runtime](docs/tutorials/gpu-runtime.md)
+* [Helm Chart](charts/flame/README.md)
+* [Object Cache](object_cache/README.md)
 * [Security](docs/security.md)
 * [Release Process](docs/release-process.md)
 * [Design Documents](docs/designs/)
 
 ## API Reference
 
-* **Frontend API**: [frontend.proto](rpc/protos/frontend.proto)
-* **Shim API**: [shim.proto](rpc/protos/shim.proto)
+* **Frontend API**: [frontend.proto](rpc/protos/frontend.proto) — sessions, tasks, applications, volumes, nodes
+* **Shim API**: [shim.proto](rpc/protos/shim.proto) — application instance lifecycle
+* **Backend API**: [backend.proto](rpc/protos/backend.proto) — node and executor management
+* **Object Cache API**: [cache.proto](rpc/protos/cache.proto)
+* **Volume API**: [volume.proto](rpc/protos/volume.proto)
+* **Shared types**: [types.proto](rpc/protos/types.proto)
 
 ## Contributing
 
-We welcome contributions through GitHub issues and pull requests; see [CONTRIBUTING.md](CONTRIBUTING.md) for the process, the coding standards and the test policy. To report a security vulnerability, see [SECURITY.md](SECURITY.md); [docs/security.md](docs/security.md) describes the security design and how to deploy Flame safely.
+We welcome contributions through GitHub issues and pull requests; see [CONTRIBUTING.md](CONTRIBUTING.md) for the process, coding standards, and test policy. To report a security vulnerability, see [SECURITY.md](SECURITY.md). [docs/security.md](docs/security.md) describes the security design and how to deploy Flame safely.
 
 ## License
 
