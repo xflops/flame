@@ -111,7 +111,8 @@ const SESSION_PREFIX: &str = "flmbench";
 fn session_options(cli: &Cli) -> SessionOptions {
     let mut options = SessionOptions::new(APPLICATION)
         .id(format!("{SESSION_PREFIX}-{}", stdng::rand::short_name()))
-        .priority(cli.priority);
+        .priority(cli.priority)
+        .recoverable(cli.recoverable);
     if let Some(resreq) = cli.resreq.as_deref() {
         options = options.resreq(resreq);
     }
@@ -335,6 +336,15 @@ mod tests {
         let (a, b) = (a.id.unwrap(), b.id.unwrap());
         assert!(a.starts_with("flmbench-"), "{a}");
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn session_options_preserve_selected_recovery_mode() {
+        for mode in ["true", "false"] {
+            let cli =
+                <Cli as clap::Parser>::try_parse_from(["flmbench", "--recoverable", mode]).unwrap();
+            assert_eq!(session_options(&cli).recoverable, mode == "true");
+        }
     }
 
     fn ms(value: u64) -> Duration {

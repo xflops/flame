@@ -152,7 +152,7 @@ async fn cache_and_engine_volume_pages_agree_for_both_storage_engines() {
         context.cluster.storage = if file_backed {
             format!("fs://{}", directory.path().display())
         } else {
-            "none".into()
+            crate::storage::tests::filesystem_url()
         };
         let storage = new_ptr(&context).await.unwrap();
         for name in ["Gamma", "Alpha", "Beta"] {

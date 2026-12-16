@@ -15,7 +15,6 @@ use super::*;
 
 mod application;
 mod data;
-mod derive_events_path;
 mod event_lifecycle;
 mod eviction;
 mod executor;
@@ -36,3 +35,8 @@ mod volume_parallel;
 mod volume_events;
 
 mod volume_list;
+
+/// Isolated filesystem metadata for tests that previously used a global memory engine.
+pub(super) fn filesystem_url() -> String {
+    format!("fs://{}", tempfile::tempdir().unwrap().keep().display())
+}

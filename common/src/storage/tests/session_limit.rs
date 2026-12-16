@@ -18,7 +18,7 @@ use crate::storage;
 fn test_context_with_limit(max_sessions: Option<usize>) -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: crate::storage::tests::filesystem_url(),
             limits: FlameLimits {
                 max_sessions,
                 ..Default::default()
@@ -36,6 +36,7 @@ async fn retains_closed_metadata_without_a_limit() {
 
     for i in 0..5 {
         let attr = SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
@@ -65,6 +66,7 @@ async fn closed_handoff_preserves_history_at_open_limit() {
 
     for i in 0..3 {
         let attr = SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
@@ -110,6 +112,7 @@ async fn retains_closed_metadata_below_open_limit() {
 
     for i in 0..3 {
         let attr = SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),
@@ -137,6 +140,7 @@ async fn closed_handoff_preserves_live_execution_sessions() {
 
     for i in 0..3 {
         let attr = SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),

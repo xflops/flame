@@ -310,7 +310,7 @@ mod tests {
 
     async fn application_manager() -> (Arc<ApplicationManager>, ControllerPtr) {
         let mut context = FlameClusterContext::default();
-        context.cluster.storage = "none".to_string();
+        context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
         let storage = crate::storage::new_ptr(&context).await.unwrap();
         let controller = crate::controller::new_ptr(storage.clone());
         (
@@ -328,6 +328,7 @@ mod tests {
             .unwrap();
         controller
             .create_session(SessionAttributes {
+                recoverable: true,
                 volumes: Default::default(),
                 id: "closed-session".to_string(),
                 application: "draining-app".to_string(),
@@ -341,6 +342,7 @@ mod tests {
             .unwrap();
         controller
             .create_session(SessionAttributes {
+                recoverable: true,
                 volumes: Default::default(),
                 id: "open-session".to_string(),
                 application: "draining-app".to_string(),

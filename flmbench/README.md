@@ -28,6 +28,7 @@ or `FLAME_ENDPOINT`).
 | `-d, --duration` | Milliseconds each task sleeps in the worker |
 | `-m, --memory` | Memory each task allocates, for example `64MiB` |
 | `-P, --priority`, `--resreq` | Session priority and resource request |
+| `--recoverable` | Persist sessions across manager restart (default `true`); choose `false` for memory-only task history |
 | `--timeout` | Seconds to wait, once all tasks are created, for them to finish; unfinished tasks are reported as failed (default 600) |
 | `--health-interval` | Seconds between cluster health samples, 0 to disable (default 3) |
 | `-o, --output` | Write all rounds and a summary as JSON |
@@ -98,3 +99,9 @@ per task:
 ```sh
 flmbench -s 8 -t 5000 -n 4 -d 5 -m 1MiB -o burst.json
 ```
+
+Use `flmbench --recoverable false` for ephemeral benchmark sessions on a
+filesystem-configured cluster. The same option is available on `flmping`:
+`flmping --perf --recoverable false`. Both tools default to recoverable
+sessions; report JSON records the selected mode. Former `storage: "none"`
+benchmark deployments must select `false` explicitly after moving to `fs`.

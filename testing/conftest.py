@@ -106,5 +106,5 @@ def isolated_manager(tmp_path, request):
         pytest.skip("opt-in isolated process test")
     from common.recovery import start_managers
 
-    with start_managers(tmp_path, storage=getattr(request, "param", "none")) as managers:
+    with start_managers(tmp_path, storage=getattr(request, "param", "fs://sessions")) as managers:
         yield managers

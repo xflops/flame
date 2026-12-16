@@ -374,7 +374,7 @@ async fn missing_active_tasks_allow_executor_cleanup_without_changing_memory_his
     for operation in ["launch", "complete", "unregister"] {
         let config = FlameClusterContext {
             cluster: FlameCluster {
-                storage: "none".into(),
+                storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
                 ..Default::default()
             },
             ..Default::default()
@@ -1304,6 +1304,7 @@ async fn gang_min_and_max_instances_are_its_size_or_not_set() {
         .await
         .unwrap();
     let session = |id: &str, batch_size, min_instances, max_instances| SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         id: id.to_string(),
         application: "limited-app".to_string(),
@@ -1363,6 +1364,7 @@ async fn disabled_application_rejects_create_and_open() {
         .unwrap();
 
     let attributes = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         id: "disabled-session".to_string(),
         application: "disabled-app".to_string(),
@@ -1381,6 +1383,7 @@ async fn disabled_application_rejects_create_and_open() {
     assert!(matches!(
         controller
             .create_session(SessionAttributes {
+                recoverable: true,
                 volumes: Default::default(),
                 id: "new-disabled-session".to_string(),
                 ..attributes.clone()
@@ -1397,6 +1400,7 @@ async fn disabled_application_rejects_create_and_open() {
             .open_session(
                 "missing-disabled-session".to_string(),
                 Some(SessionAttributes {
+                    recoverable: true,
                     volumes: Default::default(),
                     id: "missing-disabled-session".to_string(),
                     ..attributes

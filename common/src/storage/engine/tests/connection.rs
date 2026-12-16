@@ -19,6 +19,7 @@ async fn unsupported_storage_urls_are_rejected() {
         "sqlite:flame.db",
         "postgres://localhost/flame",
         "unknown",
+        "none",
         "",
     ] {
         assert!(
@@ -28,8 +29,7 @@ async fn unsupported_storage_urls_are_rejected() {
     }
 }
 #[tokio::test]
-async fn filesystem_aliases_and_none_are_supported() {
-    assert!(connect("none").await.is_ok());
+async fn filesystem_aliases_are_supported() {
     let dir = tempfile::tempdir().unwrap();
     for scheme in ["fs", "file", "filesystem"] {
         assert!(

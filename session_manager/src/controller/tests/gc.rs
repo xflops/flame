@@ -24,7 +24,7 @@ use std::{fs, path::Path, time::Duration as StdDuration};
 
 async fn fixture() -> ControllerPtr {
     let mut context = FlameClusterContext::default();
-    context.cluster.storage = "none".into();
+    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
     let storage = common::storage::new_ptr(&context).await.unwrap();
     storage
         .register_application("app".into(), ApplicationAttributes::default())
@@ -36,6 +36,7 @@ async fn fixture() -> ControllerPtr {
 async fn create(controller: &Controller, id: &str) {
     controller
         .create_session(SessionAttributes {
+            recoverable: true,
             id: id.into(),
             application: "app".into(),
             resreq: Some(Default::default()),
@@ -310,7 +311,7 @@ async fn invalid_timestamp_does_not_block_another_session() {
 #[tokio::test]
 async fn controller_collects_history_present_before_initialization() {
     let mut context = FlameClusterContext::default();
-    context.cluster.storage = "none".into();
+    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
     let storage = common::storage::new_ptr(&context).await.unwrap();
     storage
         .register_application("app".into(), ApplicationAttributes::default())
@@ -318,6 +319,7 @@ async fn controller_collects_history_present_before_initialization() {
         .unwrap();
     storage
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "restored".into(),
             application: "app".into(),
             ..Default::default()
@@ -430,6 +432,7 @@ async fn restart_cleanup_finds_staged_history_and_preserves_reused_live_session(
     context.cluster.storage = format!("fs://{}", directory.path().display());
     let storage = common::storage::new_ptr(&context).await.unwrap();
     let attributes = common::apis::SessionAttributes {
+        recoverable: true,
         id: "same".into(),
         application: "app".into(),
         ..Default::default()

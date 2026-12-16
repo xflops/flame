@@ -35,7 +35,7 @@ use common::ctx::{FlameCluster, FlameClusterContext};
 fn test_context() -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()
@@ -44,6 +44,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        recoverable: true,
         id: id.to_string(),
         application: "test-app".to_string(),
         common_data: None,

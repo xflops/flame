@@ -346,6 +346,7 @@ class SessionAttributes:
     batch_size: int = 1
     resreq: Optional[ResourceRequirement] = None
     volumes: Dict[str, VolumeMount] = field(default_factory=dict)
+    recoverable: bool = True
 
     def __post_init__(self) -> None:
         self.volumes = _normalize_volume_mounts(self.volumes)

@@ -228,6 +228,8 @@ where
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SessionAttributes {
+    #[serde(default = "default_recoverable")]
+    pub recoverable: bool,
     #[serde(
         default,
         deserialize_with = "deserialize_volume_mounts",
@@ -260,12 +262,17 @@ impl std::fmt::Debug for SessionAttributes {
     }
 }
 
+fn default_recoverable() -> bool {
+    true
+}
+
 fn default_batch_size() -> u32 {
     1
 }
 
 #[derive(Clone)]
 pub struct SessionOptions {
+    pub recoverable: bool,
     pub volumes: HashMap<String, VolumeMount>,
     pub id: Option<SessionID>,
     pub application: String,
@@ -298,8 +305,13 @@ pub struct TaskOptions {
 pub type TaskOption = TaskOptions;
 
 impl SessionOptions {
+    pub fn recoverable(mut self, value: bool) -> Self {
+        self.recoverable = value;
+        self
+    }
     pub fn new(application: impl Into<String>) -> Self {
         Self {
+            recoverable: true,
             id: None,
             application: application.into(),
             common_data: None,
@@ -390,6 +402,7 @@ impl From<SessionOptions> for SessionAttributes {
             .unwrap_or_else(|| format!("{}-{}", options.application, stdng::rand::short_name()));
 
         Self {
+            recoverable: options.recoverable,
             id,
             application: options.application,
             common_data: options.common_data,
@@ -700,6 +713,8 @@ pub enum NodeState {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default = "default_recoverable")]
+    pub recoverable: bool,
     #[serde(
         default,
         deserialize_with = "deserialize_volume_mounts",
@@ -982,8 +997,18 @@ where
     }
 }
 
+fn verify_recovery(response: &rpc::Session, recoverable: bool) -> Result<(), FlameError> {
+    if !recoverable && response.spec.as_ref().and_then(|s| s.recoverable) != Some(false) {
+        return Err(FlameError::InvalidConfig(
+            "server did not confirm non-recoverable session support".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn session_spec(attrs: &SessionAttributes) -> Result<SessionSpec, FlameError> {
     Ok(SessionSpec {
+        recoverable: Some(attrs.recoverable),
         application: attrs.application.clone(),
         common_data: attrs.common_data.clone().map(CommonData::into),
         tokens: attrs.tokens.clone(),
@@ -1038,6 +1063,7 @@ impl Connection {
         let mut client = FlameClient::new(self.channel.clone());
         let ssn = client.create_session(create_ssn_req).await?;
         let inner_ssn = ssn.into_inner();
+        verify_recovery(&inner_ssn, attrs.recoverable)?;
         self.attach_session(&inner_ssn, client)
     }
 
@@ -1068,6 +1094,9 @@ impl Connection {
         let mut client = FlameClient::new(self.channel.clone());
         let ssn = client.open_session(open_ssn_req).await?;
         let inner_ssn = ssn.into_inner();
+        if let Some(attrs) = spec {
+            verify_recovery(&inner_ssn, attrs.recoverable)?;
+        }
         self.attach_session(&inner_ssn, client)
     }
 
@@ -1664,6 +1693,7 @@ impl TryFrom<&rpc::Session> for Session {
             .collect::<Result<Vec<Event>, FlameError>>()?;
 
         Ok(Session {
+            recoverable: spec.recoverable.unwrap_or(true),
             client: None,
             connection: None,
             id: metadata.id,

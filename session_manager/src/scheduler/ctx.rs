@@ -249,7 +249,7 @@ mod tests {
         let plugins = PluginManager::setup(&snapshot, &PluginsOptions::default()).unwrap();
         let config = FlameClusterContext {
             cluster: FlameCluster {
-                storage: "none".to_string(),
+                storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
                 ..Default::default()
             },
             ..Default::default()
@@ -319,7 +319,7 @@ mod tests {
 
         let config = FlameClusterContext {
             cluster: FlameCluster {
-                storage: "none".to_string(),
+                storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
                 ..Default::default()
             },
             ..Default::default()

@@ -136,17 +136,36 @@ pub enum EventKind {
     Volume,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub struct EventScope {
+    /// Persistence policy, excluded from resource identity and hashing.
+    pub recoverable: bool,
     pub kind: EventKind,
     pub name: String,
     /// Zero queries all events in this resource; nonzero selects one child.
     pub subject: i64,
 }
 
+// A caller that only knows the resource ID must address the existing scope,
+// regardless of whether it also knows the resource's persistence policy.
+impl PartialEq for EventScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.name == other.name && self.subject == other.subject
+    }
+}
+
+impl Eq for EventScope {}
+
+impl std::hash::Hash for EventScope {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&(self.kind, &self.name, self.subject), state);
+    }
+}
+
 impl EventScope {
     pub fn session(name: String) -> Self {
         Self {
+            recoverable: true,
             kind: EventKind::Session,
             name,
             subject: ALL_EVENT_SUBJECTS,
@@ -155,6 +174,7 @@ impl EventScope {
 
     pub fn volume(name: String) -> Self {
         Self {
+            recoverable: true,
             kind: EventKind::Volume,
             name,
             subject: ALL_EVENT_SUBJECTS,
@@ -170,6 +190,13 @@ impl EventScope {
 
     pub fn with_subject(self, subject: i64) -> Self {
         Self { subject, ..self }
+    }
+
+    pub fn with_recoverable(self, recoverable: bool) -> Self {
+        Self {
+            recoverable,
+            ..self
+        }
     }
 }
 
@@ -317,6 +344,7 @@ pub fn validate_application_name(name: &str) -> Result<(), crate::FlameError> {
 
 #[derive(Clone)]
 pub struct SessionAttributes {
+    pub recoverable: bool,
     pub volumes: HashMap<String, super::VolumeMount>,
     pub id: SessionID,
     pub application: String,
@@ -333,6 +361,7 @@ pub struct SessionAttributes {
 impl Default for SessionAttributes {
     fn default() -> Self {
         Self {
+            recoverable: true,
             id: String::new(),
             application: String::new(),
             common_data: None,
@@ -373,8 +402,9 @@ pub struct SessionStatus {
     pub state: SessionState,
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Session {
+    pub recoverable: bool,
     pub volumes: HashMap<String, super::VolumeMount>,
     pub id: SessionID,
     pub application: String,
@@ -394,6 +424,33 @@ pub struct Session {
     pub priority: u32,
     pub resreq: Option<ResourceRequirement>,
     pub retry_count: u32,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            recoverable: true,
+            volumes: Default::default(),
+            id: Default::default(),
+            application: Default::default(),
+            version: Default::default(),
+            common_data: Default::default(),
+            tokens: Default::default(),
+            tasks: Default::default(),
+            task_counts: Default::default(),
+            tasks_index: Default::default(),
+            creation_time: Default::default(),
+            completion_time: Default::default(),
+            events: Default::default(),
+            status: Default::default(),
+            min_instances: Default::default(),
+            max_instances: Default::default(),
+            batch_size: Default::default(),
+            priority: Default::default(),
+            resreq: Default::default(),
+            retry_count: Default::default(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Session {
@@ -912,6 +969,33 @@ impl fmt::Display for TaskGID {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_scope_policy_survives_projection_without_changing_identity() {
+        let durable = EventScope::session("session".into()).with_subject(7);
+        let ephemeral = durable.clone().with_recoverable(false);
+        assert!(!ephemeral.root().recoverable);
+        assert!(!ephemeral.clone().with_subject(8).recoverable);
+        assert_eq!(ephemeral.root().subject, ALL_EVENT_SUBJECTS);
+        assert_eq!(durable, ephemeral);
+        let mut scopes = std::collections::HashMap::new();
+        scopes.insert(ephemeral.clone(), "history");
+        assert_eq!(scopes.get(&durable), Some(&"history"));
+        assert_ne!(durable, ephemeral.clone().with_subject(8));
+        assert_ne!(ephemeral.root(), EventScope::volume("session".into()));
+        assert!(EventScope::volume("volume".into()).recoverable);
+    }
+
+    #[test]
+    fn session_event_scope_conversion_preserves_recoverability() {
+        let session = Session {
+            id: "session".into(),
+            recoverable: false,
+            ..Default::default()
+        };
+        assert!(!EventScope::from(&session).recoverable);
+        assert!(!EventScope::from(session).recoverable);
+    }
 
     fn rr(cpu: u64, memory: u64, gpu: i32) -> ResourceRequirement {
         ResourceRequirement { cpu, memory, gpu }

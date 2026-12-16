@@ -24,7 +24,6 @@ use crate::apis::{ApplicationFilter, Executor, Page, TaskFilter, Volume, VolumeF
 use crate::FlameError;
 
 mod filesystem;
-pub(super) mod none;
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +35,7 @@ pub trait Engine: Send + Sync + 'static {
     /// Retire a session from the live namespace.
     async fn stale_session(&self, id: SessionID) -> Result<(), FlameError>;
 
-    // Volume metadata only; filesystem is durable, none is memory-only.
+    // Volume metadata is durable independently of session recoverability.
     // Public provisioning/deletion is Phase 2.
     async fn create_volume(&self, record: &Volume) -> Result<Volume, FlameError>;
     async fn get_volume(&self, name: &str) -> Result<Option<Volume>, FlameError>;
@@ -87,7 +86,7 @@ pub trait Engine: Send + Sync + 'static {
         spec: Option<SessionAttributes>,
     ) -> Result<Session, FlameError>;
     /// Close a session and return its final task counts after pending cancellation.
-    /// Persistent engines derive counts from records; none maintains aggregate counts.
+    /// File sessions derive counts from records; memory sessions maintain aggregate counts.
     /// Repeated close returns the closed counts without changing task states.
     async fn close_session(&self, id: SessionID) -> Result<Session, FlameError>;
     /// Set the state of an existing session. `NotFound` if it does not exist;
@@ -133,8 +132,8 @@ pub trait Engine: Send + Sync + 'static {
         task_result: TaskResult,
     ) -> Result<Task, FlameError>;
 
-    /// Capture matching task headers, ordered by creation time descending and
-    /// numeric ID ascending. Recovery hydrates selected records through `get_task`.
+    /// Capture matching task headers in numeric ID descending order, independent
+    /// of state. Recovery hydrates selected records through `get_task`.
     async fn find_task_metadata(
         &self,
         filter: &TaskFilter,
@@ -167,7 +166,6 @@ pub trait Engine: Send + Sync + 'static {
 ///
 /// Supported URL schemes:
 /// - `filesystem://`, `file://`, `fs://` - Filesystem-based storage
-/// - `none` - In-memory only, no persistence (for non-recoverable workloads)
 ///
 /// Path resolution:
 /// - Triple slash (e.g., `fs:///data`) - Absolute path (`/data`)
@@ -182,12 +180,13 @@ pub trait Engine: Send + Sync + 'static {
 /// // Filesystem storage (relative to FLAME_HOME)
 /// let engine = connect("fs://data").await?;  // -> ${FLAME_HOME}/data
 ///
-/// // None storage (in-memory only, no persistence)
-/// let engine = connect("none").await?;
 /// ```
 pub async fn connect(url: &str) -> Result<EnginePtr, FlameError> {
     if url == "none" {
-        none::NoneEngine::new_ptr(url).await
+        Err(FlameError::InvalidConfig(
+            "Storage none was removed; configure fs:// and create sessions with recoverable=false"
+                .into(),
+        ))
     } else if url.starts_with("filesystem://")
         || url.starts_with("file://")
         || url.starts_with("fs://")
@@ -196,7 +195,7 @@ pub async fn connect(url: &str) -> Result<EnginePtr, FlameError> {
         filesystem::FilesystemEngine::new_ptr(url).await
     } else {
         Err(FlameError::InvalidConfig(format!(
-            "Unsupported storage URL <{url}>; use fs://, file://, filesystem:// or none"
+            "Unsupported storage URL <{url}>; use fs://, file://, filesystem://"
         )))
     }
 }

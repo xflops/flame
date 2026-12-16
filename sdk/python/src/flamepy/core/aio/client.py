@@ -142,6 +142,7 @@ def _session_from_proto(connection: "Connection", response) -> "Session":
         connection=connection,
         id=response.metadata.id,
         application=response.spec.application,
+        recoverable=response.spec.recoverable if response.spec.HasField("recoverable") else True,
         state=SessionState(response.status.state),
         creation_time=datetime.fromtimestamp(response.status.creation_time / 1000, tz=timezone.utc),
         pending=response.status.pending,
@@ -205,11 +206,17 @@ def _grpc_status_error(code: grpc.StatusCode, details: str, operation: str) -> F
     return FlameError(mapping.get(code, FlameErrorCode.INTERNAL), f"{operation}: {details or ''}")
 
 
+def _verify_recovery(response, recoverable: bool) -> None:
+    if not recoverable and (not response.spec.HasField("recoverable") or response.spec.recoverable):
+        raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "server did not confirm non-recoverable session support")
+
+
 def _session_spec(attrs: SessionAttributes) -> SessionSpec:
     if attrs.common_data is not None and not isinstance(attrs.common_data, bytes):
         raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "common_data must be bytes in core API")
     spec = SessionSpec(
         application=attrs.application,
+        recoverable=attrs.recoverable,
         common_data=attrs.common_data,
         tokens=attrs.tokens,
         volumes={name: VolumeMountProto(mount_path=mount.mount_path, read_only=mount.read_only, source=mount.source) for name, mount in _normalize_volume_mounts(attrs.volumes).items()},
@@ -415,6 +422,7 @@ class Connection:
 
     async def create_session(self, attrs: SessionAttributes) -> "Session":
         response = await self._rpc("CreateSession", CreateSessionRequest(session_id=attrs.id or short_name(attrs.application), session=_session_spec(attrs)), "failed to create session")
+        _verify_recovery(response, attrs.recoverable)
         return _session_from_proto(self, response)
 
     async def list_sessions(self, filter: Optional[SessionFilter] = None, *, state: Optional[SessionState] = None, ids: Optional[Iterable[SessionID]] = None, application: Optional[str] = None) -> Page["Session"]:
@@ -428,6 +436,8 @@ class Connection:
 
     async def open_session(self, session_id: SessionID, spec: Optional[SessionAttributes] = None) -> "Session":
         response = await self._rpc("OpenSession", OpenSessionRequest(session_id=session_id, session=_session_spec(spec) if spec is not None else None), "failed to open session")
+        if spec is not None:
+            _verify_recovery(response, spec.recoverable)
         return _session_from_proto(self, response)
 
     async def get_session(self, session_id: SessionID) -> "Session":
@@ -485,10 +495,12 @@ class Session:
         common_data: Optional[bytes] = None,
         events: Optional[List[Event]] = None,
         volumes: Optional[Dict[str, VolumeMount]] = None,
+        recoverable: bool = True,
     ):
         self.connection = connection
         self.id = id
         self.application = application
+        self.recoverable = recoverable
         self.state = state
         self.creation_time = creation_time
         self.pending = pending

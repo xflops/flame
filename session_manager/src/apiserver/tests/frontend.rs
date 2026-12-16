@@ -86,11 +86,26 @@ async fn watch_test_storage_and_controller() -> (
     crate::controller::ControllerPtr,
     apis::SessionID,
 ) {
-    task_test_controller("none".to_string()).await
+    task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await
 }
 
 async fn task_test_controller(
     storage_url: String,
+) -> (
+    crate::storage::StoragePtr,
+    crate::controller::ControllerPtr,
+    apis::SessionID,
+) {
+    task_test_controller_with_recovery(storage_url, true).await
+}
+
+async fn task_test_controller_with_recovery(
+    storage_url: String,
+    recoverable: bool,
 ) -> (
     crate::storage::StoragePtr,
     crate::controller::ControllerPtr,
@@ -113,6 +128,7 @@ async fn task_test_controller(
     let ssn_id = format!("watch-test-session-{}", uuid::Uuid::new_v4());
     controller
         .create_session(SessionAttributes {
+            recoverable,
             id: ssn_id.clone(),
             application: "test-app".to_string(),
             resreq: Some(ResourceRequirement {
@@ -163,7 +179,11 @@ fn rr(cpu: u64, memory: u64, gpu: i32) -> ResourceRequirement {
 
 #[tokio::test]
 async fn unary_lists_return_the_default_limited_collection() {
-    let (_, controller, _) = task_test_controller("none".into()).await;
+    let (_, controller, _) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     let flame = Flame {
         controller: controller.clone(),
         cluster_default_resreq: None,
@@ -206,7 +226,11 @@ async fn unary_lists_return_the_default_limited_collection() {
 
 #[tokio::test]
 async fn none_finished_task_remains_readable_from_get_and_watch() {
-    let (storage, controller, ssn_id) = task_test_controller("none".to_string()).await;
+    let (storage, controller, ssn_id) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     let task = controller
         .create_task(ssn_id.clone(), None, None)
         .await
@@ -260,13 +284,11 @@ async fn none_finished_task_remains_readable_from_get_and_watch() {
 async fn late_watch_reads_evicted_terminal_result_and_events() {
     use common::apis::{TaskResult, TaskState};
 
-    for backend in ["none", "fs"] {
+    for recoverable in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let url = match backend {
-            "none" => "none".to_string(),
-            _ => format!("fs://{}", dir.path().join("data").display()),
-        };
-        let (storage, controller, ssn_id) = task_test_controller(url).await;
+        let url = format!("fs://{}", dir.path().join("data").display());
+        let (storage, controller, ssn_id) =
+            task_test_controller_with_recovery(url, recoverable).await;
         let task = controller
             .create_task(ssn_id.clone(), None, None)
             .await
@@ -408,7 +430,11 @@ async fn watch_tasks_rejects_empty_registration_stream() {
 
 #[tokio::test]
 async fn delete_node_rpc_removes_stale_nodes_and_reports_rejections() {
-    let (storage, controller, session_id) = task_test_controller("none".into()).await;
+    let (storage, controller, session_id) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     let flame = test_flame(controller.clone());
     for (name, state) in [
         ("old-worker", apis::NodeState::NotReady),
@@ -739,7 +765,11 @@ fn hardcoded_fallback_when_no_cluster_default() {
 #[tokio::test]
 async fn task_pages_return_metadata_while_get_keeps_large_inputs() {
     use prost::Message;
-    let (_, controller, id) = task_test_controller("none".into()).await;
+    let (_, controller, id) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     let mut tasks = Vec::new();
     for _ in 0..5 {
         tasks.push(
@@ -812,7 +842,9 @@ async fn task_pages_return_metadata_while_get_keeps_large_inputs() {
 
 #[tokio::test]
 async fn duplicate_application_registration_returns_already_exists() {
-    let (_, controller, _) = task_test_controller("none".into()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (_, controller, _) =
+        task_test_controller(format!("fs://{}", directory.path().display())).await;
     let flame = test_flame(controller);
     let error = Frontend::register_application(
         &flame,
@@ -829,7 +861,11 @@ async fn duplicate_application_registration_returns_already_exists() {
 /// Exact filters apply before paging, totals remain exact, and bad enums fail.
 #[tokio::test]
 async fn application_pages_filter_before_slicing_and_hide_credentials() {
-    let (_, controller, _) = task_test_controller("none".into()).await;
+    let (_, controller, _) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     for number in 0..105 {
         controller
             .register_application(
@@ -877,7 +913,11 @@ async fn application_pages_filter_before_slicing_and_hide_credentials() {
 /// Invalid task identities fail validation before querying a missing owner.
 #[tokio::test]
 async fn task_lists_reject_nonpositive_ids_before_storage_lookup() {
-    let (_, controller, _) = task_test_controller("none".into()).await;
+    let (_, controller, _) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     let flame = test_flame(controller);
     for ids in [vec![-1], vec![0], vec![1, -1], vec![i64::MIN]] {
         let error = Frontend::list_tasks(
@@ -898,7 +938,11 @@ async fn task_lists_reject_nonpositive_ids_before_storage_lookup() {
 /// Every list endpoint rejects invalid paging rather than silently truncating it.
 #[tokio::test]
 async fn list_endpoints_reject_invalid_paging() {
-    let (_, controller, id) = task_test_controller("none".into()).await;
+    let (_, controller, id) = task_test_controller(format!(
+        "fs://{}",
+        tempfile::tempdir().unwrap().keep().display()
+    ))
+    .await;
     let flame = test_flame(controller);
     for (limit, number) in [(-1, 1), (1001, 1), (1, -1), (1000, i64::MAX)] {
         let paging = Some(rpc::Paging {
@@ -965,7 +1009,7 @@ async fn list_endpoints_reject_invalid_paging() {
 async fn open_missing_session_without_spec_reports_not_found() {
     let directory = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
         format!("fs://{}", directory.path().display()),
     ] {
         let (_, controller, _) = task_test_controller(url).await;
@@ -1043,7 +1087,7 @@ async fn exact_owner_lists_treat_skipped_metadata_as_absent() {
 async fn session_create_and_open_preserve_volume_maps_without_feature_gates() {
     let directory = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
         format!("fs://{}", directory.path().display()),
     ] {
         let (_, controller, existing_id) = task_test_controller(url).await;

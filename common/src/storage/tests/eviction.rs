@@ -18,7 +18,7 @@ use bytes::Bytes;
 async fn storage(url: &str) -> Storage {
     let config = FlameClusterContext {
         cluster: crate::ctx::FlameCluster {
-            storage: "none".into(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -26,6 +26,15 @@ async fn storage(url: &str) -> Storage {
     let mut storage = (*new_ptr(&config).await.unwrap()).clone();
     storage.engine = engine::connect(url).await.unwrap();
     storage.context.cluster.storage = url.to_string();
+    storage.durable_event_manager = Arc::new(
+        FsEventManager::new(
+            std::path::Path::new(url.strip_prefix("fs://").unwrap())
+                .join("events")
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap(),
+    );
     storage
 }
 
@@ -34,12 +43,17 @@ fn persistent_urls(dir: &std::path::Path) -> [String; 1] {
 }
 
 async fn session(storage: &Storage) -> SessionPtr {
+    session_with_recovery(storage, true).await
+}
+
+async fn session_with_recovery(storage: &Storage, recoverable: bool) -> SessionPtr {
     storage
         .register_application("app".into(), ApplicationAttributes::default())
         .await
         .unwrap();
     storage
         .create_session(SessionAttributes {
+            recoverable,
             id: "s".into(),
             application: "app".into(),
             ..Default::default()
@@ -329,9 +343,9 @@ async fn recovery_keeps_only_active_tasks_and_rebuilds_counts() {
 }
 
 #[tokio::test]
-async fn none_listing_keeps_dequeued_tasks_and_counts() {
-    let storage = storage("none").await;
-    let ssn = session(&storage).await;
+async fn nonrecoverable_listing_keeps_dequeued_tasks_and_counts() {
+    let storage = storage(&crate::storage::tests::filesystem_url()).await;
+    let ssn = session_with_recovery(&storage, false).await;
     let created = storage.create_task("s".into(), None, None).await.unwrap();
     let task = lock_ptr!(ssn).unwrap().pop_pending_task().unwrap();
     assert_eq!(lock_ptr!(ssn).unwrap().task_counts.pending, 1);
@@ -343,7 +357,7 @@ async fn none_listing_keeps_dequeued_tasks_and_counts() {
         .unwrap();
     assert_eq!(listed.len(), 2);
     assert!(listed.iter().any(|task| task.id == created.id));
-    // Preserve a stale external Arc across Running publication: NoneEngine must
+    // Preserve a stale external Arc across Running publication: memory history must
     // derive the completion version from its retained authoritative cache.
     storage
         .update_task_state(ssn.clone(), task.clone(), TaskState::Running, None)
@@ -467,7 +481,7 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
             references_at_append: std::sync::atomic::AtomicUsize::new(0),
         });
         probe.setup_events(EventScope::session("s".into())).unwrap();
-        storage.event_manager = probe.clone();
+        storage.event_manager = Some(probe.clone());
         storage
             .update_task_result(
                 ssn,
@@ -498,10 +512,10 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
 }
 
 #[tokio::test]
-async fn none_history_survives_closed_handoff_until_explicit_deletion() {
-    let mut storage = storage("none").await;
+async fn nonrecoverable_close_releases_history_and_retains_final_metadata() {
+    let mut storage = storage(&crate::storage::tests::filesystem_url()).await;
     storage.max_sessions = Some(stdng::async_ptr(1));
-    let ssn = session(&storage).await;
+    let ssn = session_with_recovery(&storage, false).await;
     let created = storage.create_task("s".into(), None, None).await.unwrap();
     storage
         .update_task_result(
@@ -517,22 +531,22 @@ async fn none_history_survives_closed_handoff_until_explicit_deletion() {
         .unwrap();
     storage.close_session("s".into()).await.unwrap();
     assert!(storage.get_session_ptr("s".into()).await.is_ok());
-    assert_eq!(
-        storage
-            .get_task("s".into(), created.id)
-            .await
-            .unwrap()
-            .output,
-        Some(Bytes::from_static(b"memory result"))
-    );
-    assert_eq!(
+    assert!(matches!(
+        storage.get_task("s".into(), created.id).await,
+        Err(FlameError::NotFound(_))
+    ));
+    assert!(matches!(
         storage
             .engine
             .find_task_metadata(&TaskFilter::by_session("s"))
-            .await
-            .unwrap()
-            .len(),
-        1
+            .await,
+        Err(FlameError::NotFound(_))
+    ));
+    let closed = storage.get_session("s".into()).await.unwrap();
+    assert_eq!(closed.task_counts.succeed, 1);
+    assert_eq!(
+        storage.close_session("s".into()).await.unwrap().task_counts,
+        closed.task_counts
     );
     storage
         .delete_session(&storage.get_session_ptr("s".into()).await.unwrap())
@@ -545,9 +559,9 @@ async fn none_history_survives_closed_handoff_until_explicit_deletion() {
 }
 
 #[tokio::test]
-async fn none_retains_history_after_cache_eviction_and_skips_duplicate_updates() {
-    let storage = storage("none").await;
-    let ssn = session(&storage).await;
+async fn nonrecoverable_retains_history_after_cache_eviction_and_skips_duplicate_updates() {
+    let storage = storage(&crate::storage::tests::filesystem_url()).await;
+    let ssn = session_with_recovery(&storage, false).await;
     for state in [TaskState::Succeed, TaskState::Failed, TaskState::Cancelled] {
         let created = storage.create_task("s".into(), None, None).await.unwrap();
         let task = storage.get_task_ptr(created.gid()).await.unwrap();

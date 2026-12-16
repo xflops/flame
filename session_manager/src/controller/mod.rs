@@ -372,7 +372,21 @@ impl Controller {
             .iter()
             .map(|executor| executor.id.as_str())
             .collect();
-        if reported_ids != db_ids {
+        let mut orphan_binding = false;
+        for executor in &db_executors {
+            if let Some(id) = &executor.ssn_id {
+                match self.storage.get_session_ptr(id.clone()).await {
+                    Ok(_) => {}
+                    Err(FlameError::NotFound(_)) => {
+                        tracing::warn!(node = %node.name, executor = %executor.id, session = %id,
+                            "Executor binding references a missing session");
+                        orphan_binding = true;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if reported_ids != db_ids || orphan_binding {
             if let Some(connection) = self.connection_manager.get_connection(&node.name).await {
                 self.connection_manager.drain(&connection).await?;
             }

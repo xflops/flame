@@ -26,7 +26,7 @@ use crate::FlameError;
 async fn test_storage(url: &str) -> Storage {
     let context = FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -34,13 +34,13 @@ async fn test_storage(url: &str) -> Storage {
     let mut storage = (*storage::new_ptr(&context).await.unwrap()).clone();
     storage.engine = engine::connect(url).await.unwrap();
     storage.context.cluster.storage = url.to_string();
-    storage.event_manager = Arc::new(MemoryEventManager::new());
+    storage.event_manager = Some(Arc::new(MemoryEventManager::new()));
     storage
 }
 
 fn urls(dir: &std::path::Path) -> [String; 2] {
     [
-        "none".to_string(),
+        crate::storage::tests::filesystem_url(),
         format!("fs://{}", dir.join("filesystem").display()),
     ]
 }
@@ -296,7 +296,7 @@ async fn create_task_is_accepted_until_the_session_closes() {
 
 #[tokio::test]
 async fn scheduler_snapshot_leaves_out_suspended_sessions_only() {
-    let storage = test_storage("none").await;
+    let storage = test_storage(&crate::storage::tests::filesystem_url()).await;
     for id in ["open", "suspending", "suspended"] {
         storage.create_session(attr(id)).await.unwrap();
     }
@@ -325,7 +325,7 @@ async fn scheduler_snapshot_leaves_out_suspended_sessions_only() {
 
 #[tokio::test]
 async fn open_session_does_not_resurrect_or_replace_a_suspended_session() {
-    let storage = test_storage("none").await;
+    let storage = test_storage(&crate::storage::tests::filesystem_url()).await;
     let spec = attr("s");
     storage.create_session(spec.clone()).await.unwrap();
     suspend(&storage, "s").await.unwrap();

@@ -6,7 +6,6 @@ cluster:
   policies:
     - priority
     - das
-  storage: fs://data/
   schedule_interval: 100           # Scheduler loop interval in milliseconds (default: 100)
   executors:
     shims: [host]

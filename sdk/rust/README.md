@@ -115,3 +115,35 @@ This sends empty and binary files larger than 2 MiB through Python PUT/Rust GET
 and Rust PUT/Python GET against one gRPC fixture, validating size, SHA-256 and
 exact bytes in both directions. Real Linux NFS acceptance additionally exercises
 CSI publications and privileged filesystem operations.
+
+### Session recovery
+
+Sessions are recoverable by default. With the manager's filesystem storage
+available after restart, session/task IDs and retained results survive and
+eligible interrupted work follows the existing retry rules. Task side effects
+may execute more than once.
+
+Choose memory-only session/task data when restart recovery is unnecessary:
+
+```rust,ignore
+let session = connection
+    .create_session_with(flame_rs::SessionOptions::new("my-app").recoverable(false))
+    .await?;
+assert!(!session.recoverable);
+```
+
+Non-recoverable sessions keep result access while open. Closing releases their
+task records, payloads and common data while retaining final session counters.
+Suspension retains payloads for resume. After restart, create a new session and
+resubmit needed work. Client
+reconnection alone does not discard them. Recovery mode is immutable: when
+opening with a spec, match the original mode; opening without a spec reads the
+existing mode.
+
+Upgrade the manager before requesting `false`; the SDK rejects a response that
+does not explicitly confirm it. Replace former `storage: "none"` configurations
+with a writable filesystem URL and `.recoverable(false)` on session creation.
+Cluster resource metadata remains durable independently of the session mode.
+Existing filesystem sessions and old serialized SDK records default to `true`.
+Explicit Rust `SessionAttributes` and `Session` literals need the `recoverable`
+field; prefer `SessionOptions` for session creation.

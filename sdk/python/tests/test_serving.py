@@ -17,6 +17,7 @@ import asyncio
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import cloudpickle
 import grpc
@@ -29,6 +30,22 @@ from flamepy.proto import shim_pb2, types_pb2
 from flamepy.proto.shim_pb2_grpc import InstanceStub
 from flamepy.proto.types_pb2 import EmptyRequest
 from flamepy.serving.instance import Instance, run_debug_service
+
+
+@pytest.mark.parametrize("recoverable", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+def test_serving_recovery_mode_exposes_effective_core_value(monkeypatch, recoverable, existing):
+    from flamepy.serving import client
+
+    core = SimpleNamespace(id="existing", application="app", recoverable=recoverable, close=lambda: None)
+    monkeypatch.setattr(client, "create_session", lambda **kwargs: core)
+    monkeypatch.setattr(client, "open_core_session", lambda session_id: core)
+    session = client.open_session(session_id="existing", recoverable=not recoverable) if existing else client.open_session(name="app", recoverable=recoverable)
+    assert session.recoverable is recoverable
+    with pytest.raises(AttributeError):
+        session.recoverable = not recoverable
+    session.close()
+    assert session.recoverable is None
 
 
 @pytest.mark.asyncio

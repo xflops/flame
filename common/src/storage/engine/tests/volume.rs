@@ -101,8 +101,14 @@ async fn check_volume_filter_paging(engine: EnginePtr) {
 }
 
 #[tokio::test]
-async fn none_volume_filtering_and_paging_preserve_full_list_contract() {
-    check_volume_filter_paging(connect("none").await.unwrap()).await;
+async fn durable_volume_filtering_and_paging_preserve_full_list_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    check_volume_filter_paging(
+        connect(&format!("fs://{}", dir.path().display()))
+            .await
+            .unwrap(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -143,8 +149,14 @@ async fn check_complete_volume_pages(engine: EnginePtr) {
 }
 
 #[tokio::test]
-async fn none_default_volume_pages_cover_every_record_once() {
-    check_complete_volume_pages(connect("none").await.unwrap()).await;
+async fn durable_default_volume_pages_cover_every_record_once() {
+    let dir = tempfile::tempdir().unwrap();
+    check_complete_volume_pages(
+        connect(&format!("fs://{}", dir.path().display()))
+            .await
+            .unwrap(),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -246,8 +258,10 @@ async fn corrupt_volume_record_is_not_silently_treated_as_missing() {
 }
 
 #[tokio::test]
-async fn none_volume_records_support_same_process_lifecycle_but_new_engines_are_empty() {
-    let engine = connect("none").await.unwrap();
+async fn durable_volume_records_support_same_process_lifecycle_and_records_survive_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!("fs://{}", directory.path().display());
+    let engine = connect(&url).await.unwrap();
     assert!(engine.find_volume_metadata(None).await.unwrap().is_empty());
     assert!(engine.get_volume("workspace").await.unwrap().is_none());
     let mut request = record("workspace");
@@ -278,13 +292,12 @@ async fn none_volume_records_support_same_process_lifecycle_but_new_engines_are_
     ));
     engine.delete_volume(&original.id).await.unwrap();
     engine.delete_volume("workspace").await.unwrap();
-    let restarted = connect("none").await.unwrap();
-    assert!(restarted
-        .find_volume_metadata(None)
-        .await
-        .unwrap()
-        .is_empty());
-    assert!(restarted.get_volume("workspace").await.unwrap().is_none());
+    let restarted = connect(&url).await.unwrap();
+    assert_eq!(restarted.find_volume_metadata(None).await.unwrap().len(), 1);
+    assert_eq!(
+        restarted.get_volume("workspace").await.unwrap(),
+        Some(replacement.clone())
+    );
     assert_eq!(
         engine.get_volume("workspace").await.unwrap(),
         Some(replacement)
@@ -292,8 +305,10 @@ async fn none_volume_records_support_same_process_lifecycle_but_new_engines_are_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn none_volume_creation_updates_and_deletes_are_atomic() {
-    let engine = connect("none").await.unwrap();
+async fn durable_volume_creation_updates_and_deletes_are_atomic() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!("fs://{}", directory.path().display());
+    let engine = connect(&url).await.unwrap();
     let mut creates = Vec::new();
     for _ in 0..16 {
         let engine = engine.clone();
@@ -344,8 +359,10 @@ async fn none_volume_creation_updates_and_deletes_are_atomic() {
 }
 
 #[tokio::test]
-async fn none_volumes_validate_names_identity_and_backend_immutability() {
-    let engine = connect("none").await.unwrap();
+async fn durable_volumes_validate_names_identity_and_backend_immutability() {
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!("fs://{}", directory.path().display());
+    let engine = connect(&url).await.unwrap();
     for invalid in ["", "../workspace", "/workspace", "a/b", ".hidden", "a\\b"] {
         assert!(matches!(
             engine.create_volume(&record(invalid)).await,

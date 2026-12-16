@@ -19,7 +19,7 @@ use tonic::Code;
 async fn registration_reports_inventory_mismatch_in_result() {
     let config = common::ctx::FlameClusterContext {
         cluster: common::ctx::FlameCluster {
-            storage: "none".to_string(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()
@@ -46,6 +46,7 @@ async fn registration_reports_inventory_mismatch_in_result() {
         .unwrap();
     controller
         .create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: "test-session".into(),
             application: "test-app".into(),
             resreq: Some(common::apis::ResourceRequirement {
@@ -128,7 +129,7 @@ async fn registration_reports_inventory_mismatch_in_result() {
 async fn mismatch_closes_established_watch_without_another_heartbeat() {
     let config = common::ctx::FlameClusterContext {
         cluster: common::ctx::FlameCluster {
-            storage: "none".into(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()

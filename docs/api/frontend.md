@@ -148,6 +148,27 @@ session = flamepy.create_session(
 )
 ```
 
+Session creation accepts `recoverable` (default `True`). Recoverable sessions
+retain their identities, task records and results across manager restart using
+the same filesystem storage. Unfinished work follows the existing retry rules
+and can execute again. Non-recoverable sessions use memory for session/task
+history and events; client disconnects do not remove them, but manager restart
+makes them unavailable. Both modes can run in the same cluster.
+
+For example, `flamepy.create_session(application="my-app", recoverable=False)`
+creates a non-recoverable session. The mode is immutable; opening with a spec
+that requests a different mode returns `INVALID_ARGUMENT`. After restart,
+reusing a lost session ID returns `INVALID_ARGUMENT` while retained executor
+bindings await cleanup. Use a fresh ID or retry after cleanup.
+
+`cluster.storage` is optional and defaults to `fs://data`, resolving to
+`$FLAME_HOME/data/` (`/usr/local/flame/data/` when `FLAME_HOME` is unset).
+An explicit filesystem URL overrides this directory. Former `cluster.storage: none`
+deployments remove the setting or supply a filesystem URL, then request
+`recoverable=False` for ephemeral workloads. Cluster resource metadata remains
+durable. Upgrade the server before using the new option; SDKs reject explicit non-recoverable
+creation when the server does not report support in its response.
+
 ### DeleteSession
 
 Deletes a session and its persisted task records.
@@ -274,13 +295,15 @@ task = session.create_task(b"input data")
 
 Retrieves task details.
 
-Finished tasks remain readable from the selected storage engine after they
-leave the session manager's active task cache. Filesystem retains
-records on disk; `none` retains all task records and results in memory for the
-life of its engine instance. Closing a session or evicting it from the scheduling
-cache does not delete engine task history. Explicit session deletion removes
-that history; a new `none` engine instance starts empty after restart. Session
-status counters include finished tasks for every backend.
+Finished tasks remain readable after they leave the session manager's active
+task cache. Recoverable sessions retain their records on disk; non-recoverable
+sessions retain complete records and results in memory until session close.
+Closing a non-recoverable session releases its task history, payloads and common
+data; task get/list returns `NOT_FOUND`, while its final session counters remain.
+Suspension retains payloads for resume. Recoverable closed history stays on disk
+until retention/deletion removes it. Active task-cache eviction does not delete
+history. After manager restart, non-recoverable sessions and tasks are absent.
+Session status counters include finished tasks in both modes.
 
 **Request:** `GetTaskRequest`
 

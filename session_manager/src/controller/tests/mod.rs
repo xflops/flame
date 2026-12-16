@@ -100,6 +100,7 @@ fn create_test_application() -> ApplicationAttributes {
 
 fn create_test_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: id.to_string(),
@@ -189,7 +190,7 @@ async fn completed_task_with_stale_executor_in(
 async fn bound_task_waiter(minimum: u32) -> (ControllerPtr, String) {
     let config = FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".into(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()

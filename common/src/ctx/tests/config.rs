@@ -19,6 +19,47 @@ fn executors(yaml: &str) -> Result<FlameExecutors, FlameError> {
 }
 
 #[test]
+fn session_storage_is_optional_and_defaults_to_flame_home_data() {
+    for storage in ["", "storage: null\n"] {
+        let yaml = serde_yaml::from_str::<FlameClusterYaml>(&format!(
+            "name: test\nendpoint: http://127.0.0.1:8080\n{storage}"
+        ))
+        .unwrap();
+        assert!(yaml.storage.is_none());
+        assert_eq!(FlameCluster::try_from(yaml).unwrap().storage, "fs://data");
+    }
+    assert_eq!(FlameCluster::default().storage, "fs://data");
+}
+
+#[test]
+fn explicit_session_storage_overrides_the_default() {
+    for storage in [
+        "fs:///var/lib/flame/session",
+        "file://custom",
+        "filesystem://custom",
+    ] {
+        let yaml = serde_yaml::from_str::<FlameClusterYaml>(&format!(
+            "name: test\nendpoint: http://127.0.0.1:8080\nstorage: {storage}\n"
+        ))
+        .unwrap();
+        assert_eq!(FlameCluster::try_from(yaml).unwrap().storage, storage);
+    }
+}
+
+#[test]
+fn removed_none_session_storage_reports_migration() {
+    let yaml = serde_yaml::from_str::<FlameClusterYaml>(
+        "name: test\nendpoint: http://127.0.0.1:8080\nstorage: none\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        FlameCluster::try_from(yaml),
+        Err(FlameError::InvalidConfig(message))
+            if message.contains("fs://") && message.contains("recoverable=false")
+    ));
+}
+
+#[test]
 fn executor_shims_default_to_the_host_shim() {
     let executors = executors("devices: []").unwrap();
     assert_eq!(executors.shims, [Shim::Host]);

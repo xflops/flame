@@ -60,6 +60,7 @@ struct FlameClusterYaml {
     /// `ResourceRequirement::parse`.
     pub resreq: Option<String>,
     pub policies: Option<Vec<String>>,
+    /// Optional filesystem URL. Defaults to fs://data, relative to FLAME_HOME.
     pub storage: Option<String>,
     /// CSI Controller endpoints keyed by operator-chosen driver alias.
     pub volumes: Option<HashMap<String, String>>,
@@ -614,6 +615,12 @@ fn volume_endpoints(
 impl TryFrom<FlameClusterYaml> for FlameCluster {
     type Error = FlameError;
     fn try_from(cluster: FlameClusterYaml) -> Result<Self, Self::Error> {
+        let storage = cluster.storage.unwrap_or(DEFAULT_STORAGE.to_string());
+        if storage == "none" {
+            return Err(FlameError::InvalidConfig(
+                "storage 'none' was removed; configure fs:// storage and create sessions with recoverable=false".into(),
+            ));
+        }
         let executors = cluster
             .executors
             .map(FlameExecutors::try_from)
@@ -642,7 +649,7 @@ impl TryFrom<FlameClusterYaml> for FlameCluster {
             policies: cluster
                 .policies
                 .unwrap_or_else(|| DEFAULT_POLICIES.iter().map(|s| s.to_string()).collect()),
-            storage: cluster.storage.unwrap_or(DEFAULT_STORAGE.to_string()),
+            storage,
             volumes: volume_endpoints(cluster.volumes, "cluster.volumes")?,
             schedule_interval: cluster
                 .schedule_interval

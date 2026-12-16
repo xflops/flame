@@ -231,6 +231,7 @@ class ServiceInstance:
         constructor_args: Optional[tuple[Any, ...]] = None,
         constructor_kwargs: Optional[dict[str, Any]] = None,
         batch_size: int = 1,
+        recoverable: bool = True,
     ):
         """Initialize a ServiceInstance.
 
@@ -312,6 +313,7 @@ class ServiceInstance:
             min_instances=app_context.min_instances,
             max_instances=app_context.max_instances,
             batch_size=batch_size,
+            recoverable=recoverable,
             resreq=resource_requirement,
         )
         logger.info(f"[ServiceInstance] Opening session: session_id={session_id}, app={app}")
@@ -601,6 +603,7 @@ class ServiceDefinition:
         resreq: Optional[str],
         batch_size: int = 1,
         runtime: Optional["_Runtime"] = None,
+        recoverable: bool = True,
     ):
         self._app_name = app_name
         self._execution_object = execution_object
@@ -608,6 +611,7 @@ class ServiceDefinition:
         self._warmup = warmup
         self._resreq = resreq
         self._batch_size = batch_size
+        self._recoverable = recoverable
         self._runtime = runtime
         self._shared_lock = threading.Lock()
         self._shared_remote: Optional[ServiceInstance] = None
@@ -658,10 +662,10 @@ class ServiceDefinition:
         except RuntimeError:
             session_context = None
         if session_context is not None:
-            if self._autoscale is not None or self._warmup != 0 or self._resreq is not None or self._batch_size != 1:
+            if self._autoscale is not None or self._warmup != 0 or self._resreq is not None or self._batch_size != 1 or not self._recoverable:
                 raise FlameError(
                     FlameErrorCode.INVALID_ARGUMENT,
-                    "Nested services reuse the current session and do not accept autoscale, warmup, batch_size, or resreq",
+                    "Nested services reuse the current session and do not accept autoscale, warmup, batch_size, recoverable, or resreq",
                 )
             if args or kwargs:
                 raise TypeError("Nested class services reuse the current execution object and do not accept constructor arguments")
@@ -675,6 +679,7 @@ class ServiceDefinition:
             warmup=self._warmup,
             resreq=self._resreq,
             batch_size=self._batch_size,
+            recoverable=self._recoverable,
             constructor_args=args if is_class else None,
             constructor_kwargs=kwargs if is_class else None,
         )
@@ -690,7 +695,7 @@ class ServiceDefinition:
     def __reduce__(self):
         return (
             _restore_service_definition,
-            (self._app_name, self._execution_object, self._autoscale, self._warmup, self._resreq, self._batch_size),
+            (self._app_name, self._execution_object, self._autoscale, self._warmup, self._resreq, self._batch_size, self._recoverable),
         )
 
 
@@ -701,6 +706,7 @@ def _restore_service_definition(
     warmup: int,
     resreq: Optional[str],
     batch_size: int = 1,
+    recoverable: bool = True,
 ) -> ServiceDefinition:
     return ServiceDefinition(
         app_name,
@@ -709,6 +715,7 @@ def _restore_service_definition(
         warmup=warmup,
         resreq=resreq,
         batch_size=batch_size,
+        recoverable=recoverable,
     )
 
 
@@ -1047,6 +1054,7 @@ class _Runtime:
         warmup: int = 0,
         resreq: Optional[str] = None,
         batch_size: int = 1,
+        recoverable: bool = True,
     ) -> Callable[[Any], Any]:
         """Decorate an execution object with local and remote call forms.
 
@@ -1092,6 +1100,7 @@ class _Runtime:
                     warmup=warmup,
                     resreq=resreq,
                     batch_size=batch_size,
+                    recoverable=recoverable,
                     runtime=self,
                 )
 
@@ -1107,6 +1116,7 @@ class _Runtime:
         constructor_args: Optional[tuple[Any, ...]] = None,
         constructor_kwargs: Optional[dict[str, Any]] = None,
         batch_size: int = 1,
+        recoverable: bool = True,
     ) -> ServiceInstance:
         """Create and retain one owned service proxy."""
         with self._lifecycle_lock:
@@ -1125,6 +1135,7 @@ class _Runtime:
                 constructor_args=constructor_args,
                 constructor_kwargs=constructor_kwargs,
                 batch_size=batch_size,
+                recoverable=recoverable,
             )
             self._services.append(app_service)
 
@@ -1475,6 +1486,7 @@ def service(
     warmup: int = 0,
     resreq: Optional[str] = None,
     batch_size: int = 1,
+    recoverable: bool = True,
 ) -> Callable[[Any], Any]:
     """Return a service decorator for the initialized process-wide app."""
     _validate_resreq(resreq)
@@ -1486,10 +1498,10 @@ def service(
             except RuntimeError:
                 session_context = None
             if session_context is not None:
-                if autoscale is not None or warmup != 0 or resreq is not None or batch_size != 1:
+                if autoscale is not None or warmup != 0 or resreq is not None or batch_size != 1 or not recoverable:
                     raise FlameError(
                         FlameErrorCode.INVALID_ARGUMENT,
-                        "Nested services reuse the current session and do not accept autoscale, warmup, batch_size, or resreq",
+                        "Nested services reuse the current session and do not accept autoscale, warmup, batch_size, recoverable, or resreq",
                     )
                 if not inspect.isclass(execution_object) and not _is_function(execution_object):
                     raise TypeError("app.service() supports a function or class only")
@@ -1500,13 +1512,14 @@ def service(
                     warmup=warmup,
                     resreq=resreq,
                     batch_size=batch_size,
+                    recoverable=recoverable,
                 )
             if _runtime is None:
                 raise FlameError(
                     FlameErrorCode.INVALID_STATE,
                     "Flame is not initialized; call flamepy.app.init(name) before declaring services",
                 )
-            return _runtime.service(autoscale=autoscale, warmup=warmup, resreq=resreq, batch_size=batch_size)(execution_object)
+            return _runtime.service(autoscale=autoscale, warmup=warmup, resreq=resreq, batch_size=batch_size, recoverable=recoverable)(execution_object)
 
     return decorator
 

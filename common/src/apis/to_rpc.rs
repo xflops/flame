@@ -302,6 +302,7 @@ impl From<&Session> for rpc::Session {
                 version: None,
             }),
             spec: Some(rpc::SessionSpec {
+                recoverable: Some(ssn.recoverable),
                 application: ssn.application.clone(),
                 volumes: ssn
                     .volumes
@@ -468,13 +469,13 @@ impl From<ExecutorState> for i32 {
 
 impl From<&Session> for EventScope {
     fn from(session: &Session) -> Self {
-        Self::session(session.id.clone())
+        Self::session(session.id.clone()).with_recoverable(session.recoverable)
     }
 }
 
 impl From<Session> for EventScope {
     fn from(session: Session) -> Self {
-        Self::session(session.id)
+        Self::session(session.id).with_recoverable(session.recoverable)
     }
 }
 

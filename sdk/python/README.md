@@ -222,3 +222,43 @@ handles include mount metadata but file access uses independent volume
 permissions, so session closure does not revoke direct file access. Handles
 resolve by name on each operation; an old handle may access a replacement
 volume with the same name.
+
+## Session recovery
+
+Sessions default to `recoverable=True`. Session/task IDs and retained results
+survive a session-manager restart against the same filesystem storage, and
+eligible interrupted tasks follow the existing retry rules. Application side
+effects may execute more than once.
+
+```python
+import flamepy
+
+session = flamepy.create_session("my-app", recoverable=False)
+assert session.recoverable is False
+```
+
+The async core client accepts
+`SessionAttributes(application="my-app", recoverable=False)`. App service
+creation accepts `@app.service(recoverable=False)`; Agent `open_session`,
+`Sandbox.create`, and Serving `open_session` accept the same option.
+
+Agent and Serving session handles expose the effective mode as the read-only
+`session.recoverable` property, including when attaching to an existing ID.
+After close, Agent raises `INVALID_STATE` on access and Serving returns `None`,
+following each facade's existing session-ID access behavior.
+
+A non-recoverable session retains task/result access while open. Closing it
+releases task records, payloads and common data; final session counters remain.
+Suspension retains payloads for resume. After manager restart its session/task data is unavailable;
+create a fresh session and resubmit needed work. A client disconnect alone
+keeps the session. Recovery mode cannot change on an existing session. Core
+open with a creation spec must match the original mode; open without a spec
+uses the session's effective mode. Agent and Serving attach-by-ID keep existing
+creation options unchanged.
+
+Upgrade the manager before requesting `False`; the SDK requires explicit
+confirmation in create/open responses that carry a creation spec. Replace old
+`storage: "none"` deployments with a writable filesystem URL and explicit
+`recoverable=False` session creation. Applications, nodes, executors and volume
+metadata use durable cluster storage independently of the session choice.
+Object-cache references retain their existing durability limits.

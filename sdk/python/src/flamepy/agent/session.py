@@ -102,6 +102,12 @@ class Session:
             raise FlameError(FlameErrorCode.INVALID_STATE, "session is closed")
         return self._session.id
 
+    @property
+    def recoverable(self) -> bool:
+        """The effective recovery mode reported by the session manager."""
+        self._ensure_open()
+        return self._session.recoverable
+
     def run_code(
         self,
         code: str,
@@ -158,6 +164,7 @@ def open_session(
     max_instances: Optional[int] = None,
     resreq: Optional[ResourceRequirement] = None,
     volumes: Optional[Mapping[str, VolumeMount]] = None,
+    recoverable: bool = True,
 ) -> Session:
     """Create an agent session, or open or create the one named ``ssn_id``.
 
@@ -177,6 +184,7 @@ def open_session(
         logger.debug("Creating agent session image=%s", normalized_options.image)
         core_session = _create_core_session(
             _FLMBOX_APP,
+            recoverable=recoverable,
             common_data=_encode_options(normalized_options),
             min_instances=normalized_options.min_instances,
             max_instances=normalized_options.max_instances,
@@ -193,6 +201,7 @@ def open_session(
                 ssn_id,
                 SessionAttributes(
                     application=_FLMBOX_APP,
+                    recoverable=recoverable,
                     id=ssn_id,
                     common_data=_encode_options(normalized_options),
                     min_instances=normalized_options.min_instances,

@@ -6,7 +6,6 @@ cluster:
   policies:
     - priority
     - das
-  storage: none
   schedule_interval: 100
   executors:
     shims: [host]

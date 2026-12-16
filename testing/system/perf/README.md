@@ -8,6 +8,13 @@ worker code. Each timed sample creates and closes its sessions; App
 registration is excluded. Every result is checked. The Markdown reports show
 wall time and throughput ranges without imposing a performance threshold.
 
+These suites explicitly create non-recoverable sessions to keep task history
+in memory, preserving the previous benchmark configuration behavior. Cluster
+resource metadata uses filesystem storage. Manager restart discards benchmark
+work; these suites do not measure recovery. For command-line burst benchmarks,
+use `flmbench --recoverable false` or `flmping --perf --recoverable false`;
+those tools default to `true`.
+
 From a configured client environment, run from the repository root:
 
 ```sh

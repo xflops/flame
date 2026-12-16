@@ -70,8 +70,9 @@ def create_session(
     resreq: Optional[ResourceRequirement] = None,
     tokens: Optional[Dict[str, str]] = None,
     volumes: Optional[Mapping[str, VolumeMount]] = None,
+    recoverable: bool = True,
 ) -> "Session":
-    return ConnectionInstance.instance().create_session(SessionAttributes(id=session_id, application=application, common_data=common_data, tokens=tokens or {}, min_instances=min_instances, max_instances=max_instances, batch_size=batch_size, resreq=resreq, volumes=dict(volumes or {})))
+    return ConnectionInstance.instance().create_session(SessionAttributes(id=session_id, application=application, common_data=common_data, tokens=tokens or {}, min_instances=min_instances, max_instances=max_instances, batch_size=batch_size, resreq=resreq, volumes=dict(volumes or {}), recoverable=recoverable))
 
 
 def open_session(session_id: SessionID, spec: Optional[SessionAttributes] = None) -> "Session":
@@ -327,7 +328,7 @@ class Session:
     def __init__(self, connection: Connection, aio_session: aio_client.Session):
         self.connection = connection
         self._aio = aio_session
-        for name in ("id", "application", "state", "creation_time", "pending", "running", "succeed", "failed", "completion_time", "events", "volumes"):
+        for name in ("id", "application", "state", "creation_time", "pending", "running", "succeed", "failed", "completion_time", "events", "volumes", "recoverable"):
             setattr(self, name, getattr(aio_session, name))
         self.mutex = threading.Lock()
 
@@ -446,7 +447,7 @@ class Session:
 
     def _refresh(self, other: "Session") -> "Session":
         with self.mutex:
-            for name in ("state", "pending", "running", "succeed", "failed", "completion_time", "events", "volumes"):
+            for name in ("state", "pending", "running", "succeed", "failed", "completion_time", "events", "volumes", "recoverable"):
                 setattr(self, name, getattr(other, name))
         return other
 

@@ -102,6 +102,7 @@ async fn create_stored_test_session(storage: &StoragePtr) -> (String, SessionPtr
         .unwrap();
     storage
         .create_session(SessionAttributes {
+            recoverable: true,
             id: ssn_id.clone(),
             application: app_name,
             ..Default::default()

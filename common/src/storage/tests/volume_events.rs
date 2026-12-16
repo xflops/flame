@@ -17,7 +17,7 @@ use crate::apis::{Volume, VolumeAttributes};
 async fn storage_at(path: &std::path::Path, events: EventManagerPtr) -> Storage {
     let context = FlameClusterContext {
         cluster: crate::ctx::FlameCluster {
-            storage: "none".into(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -26,7 +26,7 @@ async fn storage_at(path: &std::path::Path, events: EventManagerPtr) -> Storage 
     let url = format!("fs://{}", path.display());
     storage.engine = engine::connect(&url).await.unwrap();
     storage.context.cluster.storage = url;
-    storage.event_manager = events;
+    storage.event_manager = Some(events);
     storage
 }
 
@@ -365,8 +365,10 @@ async fn none_missing_volume_delete_preserves_live_events() {
     let directory = tempfile::tempdir().unwrap();
     let events: EventManagerPtr = Arc::new(MemoryEventManager::new());
     let mut storage = storage_at(&directory.path().join("metadata"), events.clone()).await;
-    storage.engine = engine::connect("none").await.unwrap();
-    storage.context.cluster.storage = "none".into();
+    storage.engine = engine::connect(&crate::storage::tests::filesystem_url())
+        .await
+        .unwrap();
+    storage.context.cluster.storage = crate::storage::tests::filesystem_url();
     let live = storage.create_volume(&requested("live")).await.unwrap();
     let expected = event("live scope");
     storage

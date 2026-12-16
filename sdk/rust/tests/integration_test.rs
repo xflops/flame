@@ -81,6 +81,7 @@ async fn test_create_session() -> Result<(), FlameError> {
     let conn = get_connection().await?;
 
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: String::from("ssn-1-test-create-session"),
@@ -109,6 +110,7 @@ async fn test_create_multiple_sessions() -> Result<(), FlameError> {
 
     for i in 0..ssn_num {
         let ssn_attr = SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             id: format!("ssn-1-test-create-multiple-sessions-{}", i),
@@ -135,6 +137,7 @@ async fn test_create_session_with_tasks() -> Result<(), FlameError> {
     let conn = get_connection().await?;
 
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: String::from("ssn-1-test-create-session-with-tasks"),
@@ -199,6 +202,7 @@ async fn test_create_multiple_sessions_with_tasks() -> Result<(), FlameError> {
     let conn = get_connection().await?;
 
     let ssn_1_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: String::from("ssn-1-test-create-multiple-sessions-with-tasks"),
@@ -214,6 +218,7 @@ async fn test_create_multiple_sessions_with_tasks() -> Result<(), FlameError> {
     assert_eq!(ssn_1.state, SessionState::Open);
 
     let ssn_2_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: String::from("ssn-2-test-create-multiple-sessions-with-tasks"),

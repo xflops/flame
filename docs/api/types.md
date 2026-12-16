@@ -97,6 +97,9 @@ message SessionSpec {
   uint32 batch_size = 7;
   uint32 priority = 8;
   optional ResourceRequirement resreq = 9;
+  map<string, string> tokens = 10;
+  map<string, VolumeMount> volumes = 11;
+  optional bool recoverable = 12;
 }
 ```
 
@@ -109,6 +112,7 @@ message SessionSpec {
 | `batch_size` | uint32 | Gang size: while the session has pending tasks, executors are bound to it only once `batch_size` of them can be bound together (default and `0`: `1`, not a gang) |
 | `priority` | uint32 | Session priority; higher = more important (default: 0) |
 | `resreq` | ResourceRequirement | Per-task resource request (optional); when absent, the server applies `cluster.resreq`, with a hardcoded `cpu=1,mem=1g,gpu=0` fallback. |
+| `recoverable` | optional bool | Immutable recovery mode; omitted means `true`. `false` keeps session/task data and events in memory and discards them after session-manager restart. |
 
 ### SessionStatus
 

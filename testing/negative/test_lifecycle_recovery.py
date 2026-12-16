@@ -40,9 +40,9 @@ def _paused_service(pid):
             os.kill(pid, signal.SIGCONT)
 
 
-def _bound_session(api):
+def _bound_session(api, *, recoverable):
     session_id = str(uuid.uuid4())
-    spec = types.SessionSpec(application="recovery", min_instances=1, max_instances=1)
+    spec = types.SessionSpec(application="recovery", recoverable=recoverable, min_instances=1, max_instances=1)
     api.CreateSession(frontend.CreateSessionRequest(session_id=session_id, session=spec), timeout=10)
     return session_id, _task(api, session_id, b"warmup")
 
@@ -51,8 +51,8 @@ def test_deleted_session_id_reserved_during_unbind(isolated_manager):
     api = isolated_manager.api
     application = types.ApplicationSpec(shim=types.Host, command=sys.executable, arguments=[str(SERVICE), isolated_manager.token], max_instances=1)
     api.RegisterApplication(frontend.RegisterApplicationRequest(name="replacement", application=application), timeout=10)
-    session_id, pid = _bound_session(api)
-    spec = types.SessionSpec(application="replacement", max_instances=1)
+    session_id, pid = _bound_session(api, recoverable=False)
+    spec = types.SessionSpec(application="replacement", recoverable=False, max_instances=1)
     create = frontend.CreateSessionRequest(session_id=session_id, session=spec)
     reopen = frontend.OpenSessionRequest(session_id=session_id, session=spec)
 
@@ -77,7 +77,7 @@ def test_deleted_session_id_reserved_during_unbind(isolated_manager):
 
 def test_running_task_requeued_on_worker_loss_during_suspend(isolated_manager):
     api = isolated_manager.api
-    session_id, pid = _bound_session(api)
+    session_id, pid = _bound_session(api, recoverable=False)
     get_session = frontend.GetSessionRequest(session_id=session_id)
     with _paused_service(pid):
         get_task = _submit(api, session_id, b"retry")
@@ -123,7 +123,7 @@ def _check_recovery(api, session_id, pair, cycle):
 @pytest.mark.parametrize("component", ["fsm", "fem"])
 def test_running_and_pending_tasks_survive_repeated_restart(isolated_manager, component):
     api = isolated_manager.api
-    session_id, pid = _bound_session(api)
+    session_id, pid = _bound_session(api, recoverable=True)
     manager = getattr(isolated_manager, component)
     for cycle in (1, 2):
         with _paused_service(pid):
@@ -138,7 +138,7 @@ def test_running_and_pending_tasks_survive_repeated_restart(isolated_manager, co
 
 def test_running_and_pending_tasks_survive_worker_partition(isolated_manager):
     api = isolated_manager.api
-    session_id, pid = _bound_session(api)
+    session_id, pid = _bound_session(api, recoverable=False)
     node = frontend.GetNodeRequest(name=isolated_manager.node.metadata.name)
     with _paused_service(pid):
         pair = _queue_pair(api, session_id, 1)

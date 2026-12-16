@@ -27,7 +27,7 @@ def test_reconnect_after_drain_timeout_without_fem_restart(isolated_manager):
     api = isolated_manager.api
     node = isolated_manager.node
     proxy = isolated_manager.proxy
-    session = api.CreateSession(frontend.CreateSessionRequest(session_id=str(uuid.uuid4()), session=types.SessionSpec(application="recovery", min_instances=1, max_instances=1)), timeout=10)
+    session = api.CreateSession(frontend.CreateSessionRequest(session_id=str(uuid.uuid4()), session=types.SessionSpec(application="recovery", recoverable=False, min_instances=1, max_instances=1)), timeout=10)
     service_pid = _task(api, session.metadata.id, b"before")
     old = _wait("bound executor", lambda: next((e for e in api.ListExecutors(frontend.ListExecutorsRequest(), timeout=5).executors if e.status.session_id == session.metadata.id and e.status.state == types.ExecutorBound), None))
     assert old.spec.node == node.metadata.name
@@ -41,7 +41,7 @@ def test_reconnect_after_drain_timeout_without_fem_restart(isolated_manager):
     _wait("node Ready", lambda: next((n for n in api.ListNodes(frontend.ListNodesRequest(), timeout=5).nodes if n.metadata.name == node.metadata.name and n.status.state == types.Ready), None))
     assert isolated_manager.fem.poll() is None, "FEM restarted during recovery"
     api.CloseSession(frontend.CloseSessionRequest(session_id=session.metadata.id), timeout=10)
-    replacement = api.CreateSession(frontend.CreateSessionRequest(session_id=str(uuid.uuid4()), session=types.SessionSpec(application="recovery", max_instances=1)), timeout=10)
+    replacement = api.CreateSession(frontend.CreateSessionRequest(session_id=str(uuid.uuid4()), session=types.SessionSpec(application="recovery", recoverable=False, max_instances=1)), timeout=10)
     assert _task(api, replacement.metadata.id, b"after") != service_pid
     assert isolated_manager.fem.poll() is None
 

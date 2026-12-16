@@ -7,7 +7,6 @@ cluster:
     - priority
     - drf
     - das
-  storage: "fs:///opt/flame-test/data/session"
   executors:
     shims: [cri]
   limits:

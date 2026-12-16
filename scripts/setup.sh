@@ -32,10 +32,11 @@ environment: FLAME_VERSION, FLAME_BASE_URL (release download base, for a mirror)
 
 setup.sh writes conf/flame-cluster.yaml from FLAME_* settings, in the environment or in ./.env (the
 environment wins), with these defaults: FLAME_CLUSTER_NAME=flame, FLAME_ENDPOINT=http://127.0.0.1:8080,
-FLAME_RESREQ=cpu=1,mem=2g, FLAME_POLICIES="priority drf das", FLAME_STORAGE=fs://PREFIX/data,
+FLAME_RESREQ=cpu=1,mem=2g, FLAME_POLICIES="priority drf das",
 FLAME_SHIMS=host, FLAME_MAX_EXECUTORS=128, FLAME_CACHE_ENDPOINT=grpc://127.0.0.1:9090,
 FLAME_CACHE_ADVERTISE=lo, FLAME_CACHE_STORAGE=PREFIX/data/cache. FLAME_SYSTEM_RESOURCE (for example
 cpu=2,mem=4g) holds that much CPU and memory back from executors for system daemons; it is unset by default.
+cluster.storage is omitted and defaults to $FLAME_HOME/data (PREFIX/data).
 Edit the file for anything else.
 USAGE
 }
@@ -259,8 +260,7 @@ cluster:
   endpoint: "$(setting FLAME_ENDPOINT http://127.0.0.1:8080)"
   resreq: "$(setting FLAME_RESREQ cpu=1,mem=2g)"
   policies:
-${policies}  storage: "$(setting FLAME_STORAGE "fs://$prefix/data")"
-  executors:
+${policies}  executors:
     shims: [$shims]
 ${system_line}  limits:
     node:
@@ -371,7 +371,7 @@ enable_units() {
 # --- installing: the flow ----------------------------------------------------------------------
 
 install_node() {
-    check_settings prefix FLAME_CLUSTER_NAME FLAME_ENDPOINT FLAME_RESREQ FLAME_POLICIES FLAME_STORAGE FLAME_SHIMS \
+    check_settings prefix FLAME_CLUSTER_NAME FLAME_ENDPOINT FLAME_RESREQ FLAME_POLICIES FLAME_SHIMS \
         FLAME_MAX_EXECUTORS FLAME_SYSTEM_RESOURCE FLAME_CACHE_ENDPOINT FLAME_CACHE_ADVERTISE FLAME_CACHE_STORAGE
     if [ "$systemd" -eq 1 ]; then
         need "$LOGROTATE"

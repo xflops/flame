@@ -19,7 +19,7 @@ use stdng::lock_ptr;
 fn test_context() -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -28,6 +28,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        recoverable: false,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),

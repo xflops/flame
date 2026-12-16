@@ -37,6 +37,7 @@ fn test_create_session_stores_tokens() -> Result<(), FlameError> {
 
     let ssn_id = format!("ssn-tokens-{}", Utc::now().timestamp());
     tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: [("service".into(), "credential".into())].into(),
@@ -70,6 +71,7 @@ fn test_get_task_with_events() -> Result<(), FlameError> {
 
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -228,6 +230,7 @@ fn test_unregister_application() -> Result<(), FlameError> {
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
 
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -579,6 +582,7 @@ fn test_single_session() -> Result<(), FlameError> {
 
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -636,6 +640,7 @@ fn test_multiple_session() -> Result<(), FlameError> {
 
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -674,6 +679,7 @@ fn test_multiple_session() -> Result<(), FlameError> {
 
     let ssn_2_id = format!("ssn-2-{}", Utc::now().timestamp());
     let ssn_2 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -731,6 +737,7 @@ fn test_close_session_with_open_tasks() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -775,6 +782,7 @@ fn test_close_session_with_running_tasks() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -811,6 +819,7 @@ fn test_create_task_for_close_session() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -856,6 +865,7 @@ fn test_delete_session_with_open_tasks() -> Result<(), FlameError> {
     }
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -915,6 +925,7 @@ fn test_delete_session_with_cancelled_tasks() -> Result<(), FlameError> {
         Utc::now().timestamp_nanos_opt().unwrap()
     );
     tokio_test::block_on(storage.create_session(SessionAttributes {
+        recoverable: true,
         id: session_id.clone(),
         application: "flmexec".to_string(),
         ..Default::default()
