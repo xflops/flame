@@ -138,13 +138,15 @@ Top-level `flamepy` exports:
 - `ObjectKey`
 - `WILDCARD_SESSION`
 - `patch_object(ref, delta)`
-- `upload_package(app_name, file_path, filename=None)`
-- `download_package(app_name, filename, dest_path)`
+- `upload_package(app_name, file_path, filename=None, endpoint=None)`
+- `download_package(app_name, filename, dest_path, endpoint=None)`
 
 `flamepy.cache` exposes object helpers without a deletion API. Objects remain
 until server garbage collection removes data whose owning session is gone.
-Packages use `<app>/pkg/<filename>` and remain tied to application lifetime;
-uploading the same filename again appends another part. Package downloads
+Packages use `<app>/pkg/<filename>` and remain tied to application lifetime.
+Use `endpoint=ref.endpoint` from the uploaded package's `ObjectRef` for reads
+and appends so a cache proxy can route them to the owning replica.
+Uploading the same filename there appends another part. Package downloads
 require one part, so choose a new filename for each package.
 Downloads validate the returned key and encoded size before atomically replacing
 the destination. A failed or cancelled download preserves an existing file.
