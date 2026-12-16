@@ -180,10 +180,7 @@ class TestSandboxCommands:
         assert result.stdout_text().strip() == "42"
 
     def test_run_code_python(self, make_sandbox):
-        image = python_sandbox_image()
-        sandbox = make_sandbox(image=image)
-        if image is None and _run(sandbox, "command -v python3").exit_code != 0:
-            pytest.skip("the sandbox image has no python3")
+        sandbox = make_sandbox(image=python_sandbox_image())
         result = _run_code(sandbox, "print(6 * 7)", language="python")
         assert result.exit_code == 0, result.stderr_text()
         assert result.stdout_text().strip() == "42"

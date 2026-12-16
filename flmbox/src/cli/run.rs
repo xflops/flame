@@ -17,15 +17,14 @@ use flame_rs::apis::FlameError;
 use sha2::{Digest, Sha256};
 
 use crate::api::SandboxConfig;
-use crate::sandbox::{Sandbox, DEFAULT_IMAGE};
+use crate::sandbox::Sandbox;
 
 #[derive(clap::Args)]
 pub struct Args {
     /// Sandbox id; generated when absent
     #[arg(long)]
     name: Option<String>,
-    /// Image reference
-    #[arg(default_value = DEFAULT_IMAGE)]
+    /// OCI image reference to run
     image: String,
 }
 
@@ -33,8 +32,8 @@ pub struct Args {
 pub async fn run(sandbox: &Sandbox, args: Args) -> Result<(), FlameError> {
     let id = args.name.unwrap_or_else(generated_id);
     let config = SandboxConfig {
-        image: Some(args.image),
-        ..Default::default()
+        image: args.image,
+        mounts: Vec::new(),
     };
     sandbox.create(&id, &config).await?;
     println!("{id}");

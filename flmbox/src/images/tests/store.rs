@@ -463,6 +463,117 @@ async fn flattens_layers() {
     std::fs::set_permissions(fs.join("ro"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[test]
+fn default_policy_uses_the_effective_image_tag_or_digest() {
+    let pin = digest(b"manifest");
+    for name in ["ubuntu", "ubuntu:latest", "registry.example:5000/team/app"] {
+        assert_eq!(
+            PullPolicy::for_image(&parse_reference(name).unwrap()),
+            PullPolicy::Always
+        );
+    }
+    for name in [
+        "ubuntu:26.04",
+        "app:Latest",
+        &format!("app@{pin}"),
+        &format!("app:latest@{pin}"),
+    ] {
+        assert_eq!(
+            PullPolicy::for_image(&parse_reference(name).unwrap()),
+            PullPolicy::IfNotPresent
+        );
+    }
+}
+
+#[tokio::test]
+async fn sandbox_uses_the_effective_image_policy_on_each_creation() {
+    use crate::api::SandboxConfig;
+    use crate::sandbox::Sandbox;
+    use crate::testutil::{runsc_runtime, FakeRunner};
+
+    let mock = Mock::start(Duration::ZERO).await;
+    let manifest = add_image(&mock, &base_layers());
+    add_index(&mock, "latest", &manifest);
+    let state = tempfile::tempdir().unwrap();
+    let cache = Arc::new(store(state.path(), None));
+    let latest = mock.reference(":latest");
+    let versioned = mock.reference(":v1");
+    cache.pull_image(&latest, PullPolicy::Always).await.unwrap();
+    add_index(&mock, "v1", &manifest);
+    cache
+        .pull_image(&versioned, PullPolicy::IfNotPresent)
+        .await
+        .unwrap();
+    let blobs = mock.requests("/blobs/");
+
+    for (image, policy, expected_manifests) in [
+        (versioned.clone(), None, 0),
+        (latest.clone(), None, 2),
+        (mock.reference(""), None, 2),
+        (latest, Some(PullPolicy::IfNotPresent), 0),
+        (versioned, Some(PullPolicy::Never), 0),
+    ] {
+        let mut cfg = FlameSandbox::from_map(&HashMap::from([(
+            "FLMBOX_STATE_DIR".into(),
+            state.path().display().to_string(),
+        )]))
+        .unwrap();
+        cfg.images.pull_policy = policy;
+        let runtime = runsc_runtime(&cfg, Arc::new(FakeRunner::default()));
+        let sandbox = Sandbox::with_runtime(cfg, cache.clone(), runtime);
+        let config = SandboxConfig {
+            image,
+            mounts: Vec::new(),
+        };
+        let before = mock.total();
+        let manifests = mock.requests("/manifests/");
+        sandbox.create("box", &config).await.unwrap();
+        if expected_manifests == 0 {
+            assert_eq!(mock.total(), before);
+        }
+        assert_eq!(mock.requests("/manifests/"), manifests + expected_manifests);
+        assert_eq!(mock.requests("/blobs/"), blobs);
+    }
+}
+
+#[tokio::test]
+async fn preloaded_tag_matches_only_the_same_registry_repository_and_tag_after_restart() {
+    let mock = Mock::start(Duration::ZERO).await;
+    let manifest = add_image(&mock, &base_layers());
+    add_index(&mock, "v1", &manifest);
+    let state = tempfile::tempdir().unwrap();
+    let cache = configured(
+        state.path(),
+        "docker.io",
+        vec![mirror(format!("http://{}", mock.addr))],
+    );
+    let tag = format!("{REPO}:v1");
+    let image = cache
+        .pull_image(&tag, PullPolicy::IfNotPresent)
+        .await
+        .unwrap();
+    let before = mock.total();
+
+    let restarted = store(state.path(), None);
+    for name in [&tag, &format!("docker.io/{tag}")] {
+        for policy in [PullPolicy::IfNotPresent, PullPolicy::Never] {
+            assert_eq!(restarted.pull_image(name, policy).await.unwrap(), image);
+        }
+    }
+    for name in [
+        mock.reference(":v1"),
+        "docker.io/team/img:v1".to_owned(),
+        format!("{REPO}:v2"),
+        format!("{tag}@{}", digest(b"other")),
+    ] {
+        assert!(restarted
+            .pull_image(&name, PullPolicy::Never)
+            .await
+            .is_err());
+    }
+    assert_eq!(mock.total(), before);
+}
+
 #[tokio::test]
 async fn second_call_hits_the_cache() {
     let mock = Mock::start(Duration::ZERO).await;
@@ -511,6 +622,70 @@ async fn second_call_hits_the_cache() {
         .unwrap();
     assert_eq!(first, third);
     assert_eq!(mock.total(), before);
+}
+
+#[tokio::test]
+async fn cache_only_reuses_preloaded_digests_and_resolved_tags_across_restarts() {
+    let local = Mock::start(Duration::ZERO).await;
+    let upstream = Mock::start(Duration::ZERO).await;
+    let layers = base_layers();
+    let manifest = add_image(&local, &layers);
+    assert_eq!(add_image(&upstream, &layers), manifest);
+    add_index(&upstream, "v1", &manifest);
+    let pinned = local.reference(&format!("@{manifest}"));
+    let tag = upstream.reference(":v1");
+    let missing = upstream.reference(&format!("@{}", digest(b"absent")));
+    let state = tempfile::tempdir().unwrap();
+    let image = store(state.path(), None)
+        .pull_image(&pinned, PullPolicy::Always)
+        .await
+        .unwrap();
+    assert_eq!(local.requests("/manifests/"), 1);
+    for layer in &layers {
+        assert_eq!(local.requests(&format!("/blobs/{}", digest(layer))), 1);
+    }
+    let preloaded = local.total();
+
+    // A digest alone cannot tell us which tag the registry currently points at.
+    for _ in 0..2 {
+        let cache = store(state.path(), None);
+        assert_eq!(
+            cache.pull_image(&pinned, PullPolicy::Never).await.unwrap(),
+            image
+        );
+        for reference in [&tag, &missing] {
+            let err = cache
+                .pull_image(reference, PullPolicy::Never)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, FlameError::InvalidConfig(msg) if msg.contains(reference)));
+        }
+    }
+    assert_eq!(upstream.total(), 0);
+
+    // Explicit resolution of the tag needs the index and manifest, but no blobs.
+    let online = store(state.path(), None);
+    assert_eq!(
+        online.pull_image(&tag, PullPolicy::Always).await.unwrap(),
+        image
+    );
+    assert_eq!(upstream.requests("/manifests/"), 2);
+    assert_eq!(upstream.requests("/blobs/"), 0);
+    let refreshed = upstream.total();
+
+    let restarted = store(state.path(), None);
+    assert_eq!(
+        restarted.pull_image(&tag, PullPolicy::Never).await.unwrap(),
+        image
+    );
+    assert!(matches!(
+        restarted
+            .pull_image(&local.reference(":v1"), PullPolicy::Never)
+            .await,
+        Err(FlameError::InvalidConfig(_))
+    ));
+    assert_eq!(local.total(), preloaded);
+    assert_eq!(upstream.total(), refreshed);
 }
 
 /// A cached image pulled by the digest of a multi-platform index costs no registry request,
@@ -576,6 +751,11 @@ async fn a_bad_alias_falls_back_to_the_registry_and_is_corrected() {
         )
         .unwrap();
         let before = mock.total();
+        assert!(matches!(
+            store.pull_image(&by_index, PullPolicy::Never).await,
+            Err(FlameError::InvalidConfig(_))
+        ));
+        assert_eq!(mock.total(), before);
         assert_eq!(
             store
                 .pull_image(&by_index, PullPolicy::IfNotPresent)
@@ -646,7 +826,7 @@ async fn a_moved_tag_is_followed_by_the_always_policy_only() {
         moved
     );
 
-    // Another tag of the same repository has its own alias, and a digest is not resolved again.
+    // Another tag of the same repository has its own alias.
     add_index(&mock, "v2", &old);
     assert_eq!(
         store
@@ -655,8 +835,10 @@ async fn a_moved_tag_is_followed_by_the_always_policy_only() {
             .unwrap(),
         first
     );
+    // An explicit Always checks even a pinned manifest, without fetching its blobs again.
     let by_digest = format!("{}@{old}", mock.reference(""));
-    let before = mock.total();
+    let manifests = mock.requests("/manifests/");
+    let blobs = mock.requests("/blobs/");
     assert_eq!(
         store
             .pull_image(&by_digest, PullPolicy::Always)
@@ -664,7 +846,8 @@ async fn a_moved_tag_is_followed_by_the_always_policy_only() {
             .unwrap(),
         first
     );
-    assert_eq!(mock.total(), before);
+    assert_eq!(mock.requests("/manifests/"), manifests + 1);
+    assert_eq!(mock.requests("/blobs/"), blobs);
 }
 
 /// Aliases are nested by image, and a tag never clashes with a repository below it.

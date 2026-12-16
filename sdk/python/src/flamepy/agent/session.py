@@ -19,7 +19,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Dict, Mapping, Optional
 
-from flamepy.agent.sandbox import CommandResult, _decode_result, _encode_request
+from flamepy.agent.sandbox import CommandResult, _copy_resreq, _decode_result, _encode_request, _require_image
 from flamepy.core.client import create_session as _create_core_session
 from flamepy.core.client import open_session as _open_core_session
 from flamepy.core.types import FlameError, FlameErrorCode, ResourceRequirement, SessionAttributes, VolumeMount, _normalize_volume_mounts
@@ -39,29 +39,6 @@ class _SessionOptions:
     resreq: Optional[ResourceRequirement] = None
 
 
-def _normalize_image(image: Optional[str]) -> Optional[str]:
-    if image is not None and (not isinstance(image, str) or not image.strip()):
-        raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "image must be a non-empty string or None")
-    return image
-
-
-def _copy_resreq(resreq: Optional[ResourceRequirement]) -> Optional[ResourceRequirement]:
-    if resreq is None:
-        return None
-    return ResourceRequirement(cpu=resreq.cpu, memory=resreq.memory, gpu=resreq.gpu)
-
-
-def _normalize_options(options: _SessionOptions) -> _SessionOptions:
-    if not isinstance(options, _SessionOptions):
-        raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "invalid agent session options")
-    return _SessionOptions(
-        image=_normalize_image(options.image),
-        min_instances=options.min_instances,
-        max_instances=options.max_instances,
-        resreq=_copy_resreq(options.resreq),
-    )
-
-
 def _encode_options(options: _SessionOptions) -> bytes:
     resreq = None
     if options.resreq is not None:
@@ -72,7 +49,7 @@ def _encode_options(options: _SessionOptions) -> bytes:
         }
     return json.dumps(
         {
-            "image": options.image,
+            "image": _require_image(options.image),
             "min_instances": options.min_instances,
             "max_instances": options.max_instances,
             "resreq": resreq,
@@ -93,13 +70,13 @@ def _decode_options(raw: Optional[bytes]) -> _SessionOptions:
                 memory=resreq_data.get("memory", 0),
                 gpu=resreq_data.get("gpu", 0),
             )
-        return _normalize_options(
-            _SessionOptions(
-                image=payload.get("image"),
-                min_instances=payload.get("min_instances", 0),
-                max_instances=payload.get("max_instances"),
-                resreq=resreq,
-            )
+        # Sessions created by older clients may have used the worker's default image.
+        image = payload.get("image")
+        return _SessionOptions(
+            image=_require_image(image) if image is not None else None,
+            min_instances=payload.get("min_instances", 0),
+            max_instances=payload.get("max_instances"),
+            resreq=resreq,
         )
     except FlameError:
         raise
@@ -184,27 +161,23 @@ def open_session(
 ) -> Session:
     """Create an agent session, or open or create the one named ``ssn_id``.
 
-    With ``ssn_id`` an existing session is reopened and a missing one is created with that id. The
-    creation options only apply when the session is created; an existing session keeps its own.
-    ``image`` is the sandbox container image; the ``flmbox`` service default applies when it is ``None``.
+    New sessions require an explicit container ``image``, including when ``ssn_id`` names
+    a missing session. Reopening an existing session by id uses its stored options.
     """
     if ssn_id is not None and (not isinstance(ssn_id, str) or not ssn_id):
         raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "ssn_id must be a non-empty string")
-    normalized_options = _normalize_options(
-        _SessionOptions(
-            image=image,
-            min_instances=min_instances,
-            max_instances=max_instances,
-            resreq=resreq,
-        )
+    normalized_options = _SessionOptions(
+        image=image,
+        min_instances=min_instances,
+        max_instances=max_instances,
+        resreq=_copy_resreq(resreq),
     )
     mounts = _normalize_volume_mounts(volumes or {})
-    common_data = _encode_options(normalized_options)
     if ssn_id is None:
         logger.debug("Creating agent session image=%s", normalized_options.image)
         core_session = _create_core_session(
             _FLMBOX_APP,
-            common_data=common_data,
+            common_data=_encode_options(normalized_options),
             min_instances=normalized_options.min_instances,
             max_instances=normalized_options.max_instances,
             resreq=normalized_options.resreq,
@@ -221,7 +194,7 @@ def open_session(
                 SessionAttributes(
                     application=_FLMBOX_APP,
                     id=ssn_id,
-                    common_data=common_data,
+                    common_data=_encode_options(normalized_options),
                     min_instances=normalized_options.min_instances,
                     max_instances=normalized_options.max_instances,
                     resreq=normalized_options.resreq,

@@ -57,6 +57,27 @@ fn unknown_network_mode_is_rejected() {
 }
 
 #[test]
+fn pull_policy_follows_the_file_and_environment() {
+    let yaml = "sandbox:\n  images:\n    pull_policy: Never";
+    let images = FlameSandbox::from_yaml(yaml, &HashMap::new())
+        .unwrap()
+        .images;
+    assert_eq!(images.pull_policy, Some(PullPolicy::Never));
+
+    let env = map(&[(ENV_IMAGE_PULL_POLICY, "always")]);
+    let images = FlameSandbox::from_yaml(yaml, &env).unwrap().images;
+    assert_eq!(images.pull_policy, Some(PullPolicy::Always));
+}
+
+#[test]
+fn invalid_pull_policy_is_rejected() {
+    assert!(matches!(
+        FlameSandbox::from_map(&map(&[(ENV_IMAGE_PULL_POLICY, "sometimes")])),
+        Err(FlameError::InvalidConfig(_))
+    ));
+}
+
+#[test]
 fn registry_mirrors_are_loaded_and_allow_direct_upstream() {
     let c = FlameSandbox::from_yaml(
             "sandbox:\n  images:\n    registries:\n      docker.io:\n        mirrors:\n          - endpoint: https://192.168.1.2:5000/hub\n            ca_file: /etc/flame/registry-ca.pem\n            username_env: REGISTRY_USER\n            password_env: REGISTRY_PASSWORD\n",
@@ -103,6 +124,7 @@ fn defaults() {
     assert_eq!(runsc(&c).path, "runsc");
     assert_eq!(runsc(&c).overlay, "root:memory");
     assert_eq!(runsc(&c).platform, None);
+    assert_eq!(c.images.pull_policy, None);
     assert_eq!(c.images.max_bytes, 4 << 30);
 
     let c = FlameSandbox::from_map(&map(&[(ENV_FLAME_HOME, "/opt/flame")])).unwrap();

@@ -68,11 +68,10 @@ pub struct CommandResult {
 }
 
 /// Session common data. Unknown fields are ignored so the SDK can evolve.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, FlameMessage)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FlameMessage)]
 pub struct SandboxConfig {
-    /// Image reference; the service default applies when absent.
-    #[serde(default)]
-    pub image: Option<String>,
+    /// Required OCI image reference for the sandbox.
+    pub image: String,
     /// Validated sources supplied by the worker's session context.
     #[serde(skip)]
     pub mounts: Vec<crate::runtime::SandboxMount>,
@@ -133,12 +132,12 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_config_defaults_and_unknown_fields() {
-        let cfg = SandboxConfig::decode(b"{}").unwrap();
-        assert_eq!(cfg, SandboxConfig::default());
+    fn sandbox_config_requires_image_and_ignores_unknown_fields() {
+        assert!(SandboxConfig::decode(b"{}").is_err());
+        assert!(SandboxConfig::decode(br#"{"image":null}"#).is_err());
 
         let cfg = SandboxConfig::decode(br#"{"image":"ubuntu:26.04","future":{"x":1}}"#).unwrap();
-        assert_eq!(cfg.image.as_deref(), Some("ubuntu:26.04"));
+        assert_eq!(cfg.image, "ubuntu:26.04");
     }
 
     #[test]

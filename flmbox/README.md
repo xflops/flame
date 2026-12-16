@@ -16,14 +16,14 @@ is removed when its session leaves.
 ## Requirements
 
 - Linux with `runsc` installed, and root. `pull`, `images`, `--help` and the configuration work anywhere.
-- Access to the image registry. Registries are reached over HTTPS and honor `https_proxy`; use an `http://` proxy URL.
+- Access to the image registry when pulling uncached images or refreshing tags. Registries use HTTPS and honor `https_proxy`.
 
 ## Command line
 
 ```bash
-flmbox pull ubuntu:26.04                 # download into the node cache, print the digest
+flmbox pull python:3.12-slim             # download into the node cache, print the digest
 flmbox images                            # list the cache
-flmbox run --name dev ubuntu:26.04       # create and start a sandbox, print its id
+flmbox run --name dev python:3.12-slim   # create and start a sandbox, print its id
 flmbox ps                                # list sandboxes
 flmbox exec dev -- ls -la /              # several words are an argument vector
 flmbox exec dev 'echo hi | wc -c'        # one word is a shell command line
@@ -32,8 +32,9 @@ flmbox exec dev -w /tmp -e A=1 -t 10 -i -- cat   # cwd, env, timeout in seconds,
 flmbox kill dev                          # kill and remove
 ```
 
-`exec` writes the command's stdout and stderr and exits with its exit code (`124` on a timeout). `run` without an
-image uses `ubuntu:26.04`; without `--name` it generates `box-<hex>`. Sandboxes live in `runsc`'s own state directory, so
+`exec` writes the command's stdout and stderr and exits with its exit code (`124` on a timeout). `run` requires
+an image argument and generates `box-<hex>` when `--name` is omitted.
+Sandboxes live in `runsc`'s own state directory, so
 separate invocations (and the service) see the same ones.
 
 ## Service
@@ -46,7 +47,7 @@ leaves. Tasks are JSON, `{"code": "...", "language": "shell|python", "cwd": ...,
 ```python
 from flamepy.agent import Sandbox
 
-with Sandbox.create(image="ubuntu:26.04") as box:
+with Sandbox.create(image="python:3.12-slim") as box:
     print(box.run("echo hello").stdout_text())
 ```
 
@@ -73,6 +74,7 @@ sandbox:
     overlay: root:memory        # runsc --overlay2: writes stay in sandbox memory
   network: none                 # none (default) or host, see Network
   images:
+    # pull_policy: IfNotPresent  # optional, defaults by image reference
     max_size: 4G                # largest image, packed and unpacked
 ```
 
@@ -87,7 +89,47 @@ file overrides the defaults:
 | `FLMBOX_PLATFORM` | `sandbox.runtime.platform` |
 | `FLMBOX_OVERLAY` | `sandbox.runtime.overlay` |
 | `FLMBOX_NETWORK` | `sandbox.network` (the `--network` option overrides both) |
+| `FLMBOX_IMAGE_PULL_POLICY` | `sandbox.images.pull_policy` |
 | `FLMBOX_MAX_IMAGE_BYTES` | `sandbox.images.max_size` |
+
+## Using preloaded images offline
+
+Every new sandbox requires a nonempty image reference. The service reads `image` from session
+common data, for example `{"image":"python:3.12-slim"}`. Missing, null or blank images fail
+validation before the worker pulls an image or replaces an active sandbox.
+
+When upgrading, update clients to pass `image` before rolling out workers. Reconnecting by ID
+uses the existing session. A legacy session without a stored image cannot start a replacement
+sandbox on an upgraded worker. Recreate that session with an explicit image.
+
+If `pull_policy` is omitted, each new sandbox follows the
+[Kubernetes image pull defaults](https://kubernetes.io/docs/concepts/containers/images/#default-image-pull-policy)
+for the selected image. Untagged images and `:latest` use `Always`. Other tags and digest pins
+use `IfNotPresent`. A digest takes precedence when a reference includes both a tag and a digest.
+
+| Policy | Behavior on sandbox creation |
+| --- | --- |
+| `IfNotPresent` | Check the exact local tag or digest first. Contact a registry only on a miss. |
+| `Always` | Check the registry on every creation, including for a digest. Reuse the unpacked image if the resolved digest is cached. |
+| `Never` | Use only the local cache. A miss reports the requested reference without contacting a mirror or registry. |
+
+Policy names are case-insensitive. An explicit `flmbox pull` defaults to `--policy Always` so
+operators can refresh tags even when sandbox creation is cache-only.
+
+On each eligible worker, use the service's state directory to preload the tag clients request.
+
+```sh
+flmbox pull --policy IfNotPresent python:3.12-slim
+flmbox pull --policy Never python:3.12-slim
+```
+
+`python:3.12-slim` expands to `docker.io/library/python:3.12-slim`. Pulling only a digest
+or a tag from a different registry leaves that name unresolved. To preload from a local registry,
+configure a [mirror](#registry-mirrors) for `docker.io` and pull the same tag the client requests.
+
+For disconnected workers, set `sandbox.images.pull_policy` to `Never` and preload each requested image.
+The cache and tag mappings persist across restarts when the state directory is retained.
+See [sandbox tests](../testing/README.md#python-sandbox-and-helm-checks) for test image overrides.
 
 ## Registry mirrors
 
@@ -134,9 +176,7 @@ Routing changes do not change cache identity: aliases use the original reference
 use the verified platform-manifest digest. OCI index selection still chooses Linux and the node's
 architecture; manifest and blob digests are verified through mirrors. A mirror cannot substitute a
 different image for a digest-pinned reference. Tag references still trust the configured registry to
-resolve the tag. The existing pull policy applies before network access: `ifnotpresent` reuses cached
-tag aliases, `always` re-resolves tags, and cached digest references remain immutable. Changing a mirror
-does not itself invalidate cached images.
+resolve the tag. Changing a mirror does not invalidate cached images or tag mappings.
 
 `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` (and their lowercase equivalents) control the OCI client's
 outbound HTTP transport, including requests to mirrors. They do not map image repositories or select a
@@ -222,5 +262,5 @@ For a direct CLI check against one shared image cache, run the following as root
 cargo test -p flmbox --test rootfs -- --ignored --nocapture
 ```
 
-This test creates isolated temporary state and removes its sandboxes afterwards. It uses `ubuntu:26.04` by default;
+This test creates isolated temporary state and removes its sandboxes afterwards. It uses `ubuntu:26.04` by default.
 `FLMBOX_TEST_IMAGE` can select another root-user image containing `/bin/sh`, standard file utilities and `/etc/os-release`.

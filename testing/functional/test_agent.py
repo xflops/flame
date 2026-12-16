@@ -23,11 +23,7 @@ pytestmark = pytest.mark.usefixtures("flmbox_env")
 
 @pytest.fixture
 def python_session():
-    """A configured Python image must work. The default image may omit Python."""
-    image = python_sandbox_image()
-    with open_session(image=image) as ssn:
-        if image is None and ssn.run_code("command -v python3").exit_code != 0:
-            pytest.skip("the sandbox image has no python3")
+    with open_session(image=python_sandbox_image()) as ssn:
         yield ssn
 
 
@@ -46,8 +42,6 @@ def test_session_shell_run_code():
 def test_session_image_runs_python():
     """Reopening a session preserves its configured Python image."""
     image = python_sandbox_image()
-    if not image:
-        pytest.skip("no explicit Python sandbox image configured")
     with open_session(image=image) as ssn:
         reopened = open_session(ssn_id=ssn.id)
         assert reopened.attr.image == image

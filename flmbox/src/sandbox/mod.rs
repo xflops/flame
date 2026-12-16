@@ -31,9 +31,6 @@ use crate::config::FlameSandbox;
 use crate::images::{parse_reference, ImageInfo, ImageRoot, Images, PullPolicy};
 use crate::runtime::{runtime_for, ExecOptions, Runtime, SandboxInfo, SandboxSpec};
 
-/// Image used when none is named.
-pub const DEFAULT_IMAGE: &str = "ubuntu:26.04";
-
 /// Longest sandbox id; ids name directories and `runsc` containers.
 pub const MAX_ID_LEN: usize = 64;
 /// Output cap per stream of one command.
@@ -100,12 +97,16 @@ impl Sandbox {
     /// sandbox is replaced only after cleanup succeeds. Failed rollback keeps
     /// its metadata available for a later cleanup attempt.
     pub async fn create(&self, id: &str, config: &SandboxConfig) -> Result<(), FlameError> {
-        let reference = config.image.as_deref().unwrap_or(DEFAULT_IMAGE);
         validate_id(id)?;
         crate::runtime::validate_mounts(&config.mounts)?;
-        parse_reference(reference)?;
+        let image = parse_reference(&config.image)?;
+        let policy = self
+            .cfg
+            .images
+            .pull_policy
+            .unwrap_or_else(|| PullPolicy::for_image(&image));
         self.kill(id).await?;
-        match self.start(id, config).await {
+        match self.start(id, config, policy).await {
             Ok(()) => Ok(()),
             Err(e) => {
                 if let Err(cleanup) = self.kill(id).await {
@@ -116,12 +117,14 @@ impl Sandbox {
         }
     }
 
-    async fn start(&self, id: &str, config: &SandboxConfig) -> Result<(), FlameError> {
-        let reference = config.image.as_deref().unwrap_or(DEFAULT_IMAGE);
-        let image = self
-            .images
-            .pull_image(reference, PullPolicy::IfNotPresent)
-            .await?;
+    async fn start(
+        &self,
+        id: &str,
+        config: &SandboxConfig,
+        policy: PullPolicy,
+    ) -> Result<(), FlameError> {
+        let reference = &config.image;
+        let image = self.images.pull_image(reference, policy).await?;
         let dir = self.sandboxes_dir().join(id);
         fs::create_dir_all(&dir)
             .map_err(|e| FlameError::Internal(format!("create {}: {e}", dir.display())))?;
@@ -380,11 +383,12 @@ mod tests {
     }
 
     const ID: &str = "box1";
+    const TEST_IMAGE: &str = "ubuntu:26.04";
 
     fn config(image: &str) -> SandboxConfig {
         SandboxConfig {
-            image: Some(image.into()),
-            ..Default::default()
+            image: image.into(),
+            mounts: Vec::new(),
         }
     }
 
@@ -423,8 +427,8 @@ mod tests {
     #[tokio::test]
     async fn create_exec_kill_run_the_expected_runsc_calls() {
         let f = fixture();
-        f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap();
-        assert_eq!(f.images.calls(), vec![DEFAULT_IMAGE]);
+        f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap();
+        assert_eq!(f.images.calls(), vec![TEST_IMAGE]);
 
         let bundle = sandbox_dir(&f, ID).join("bundle");
         assert!(bundle.join("config.json").is_file());
@@ -459,27 +463,29 @@ mod tests {
     #[tokio::test]
     async fn create_replaces_an_existing_sandbox_of_the_same_id() {
         let f = fixture();
-        f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap();
+        f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap();
         f.runner.clear();
         f.sb.create(ID, &config("alpine:3")).await.unwrap();
         let subs = f.runner.subcommands();
         assert_eq!(subs[0], format!("kill {ID} SIGKILL"));
         assert_eq!(subs.iter().filter(|s| s.starts_with("create")).count(), 1);
         assert!(subs.last().unwrap().starts_with("start"));
-        assert_eq!(f.images.calls(), vec![DEFAULT_IMAGE, "alpine:3"]);
+        assert_eq!(f.images.calls(), vec![TEST_IMAGE, "alpine:3"]);
     }
 
     #[tokio::test]
     async fn invalid_id_or_image_has_no_side_effects() {
         let f = fixture();
         assert!(matches!(
-            f.sb.create("a/b", &config(DEFAULT_IMAGE)).await,
+            f.sb.create("a/b", &config(TEST_IMAGE)).await,
             Err(FlameError::InvalidConfig(_))
         ));
-        assert!(matches!(
-            f.sb.create(ID, &config("not a ref!")).await,
-            Err(FlameError::InvalidConfig(_))
-        ));
+        for image in ["", "   ", "not a ref!"] {
+            assert!(matches!(
+                f.sb.create(ID, &config(image)).await,
+                Err(FlameError::InvalidConfig(_))
+            ));
+        }
         assert!(matches!(
             f.sb.pull("not a ref!", PullPolicy::Always).await,
             Err(FlameError::InvalidConfig(_))
@@ -516,7 +522,7 @@ mod tests {
                 Ok(CommandOutput::default())
             }
         });
-        let err = f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap_err();
+        let err = f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap_err();
         assert!(err.to_string().contains("bad bundle"));
         let subs = f.runner.subcommands();
         let n = subs.len();
@@ -535,7 +541,7 @@ mod tests {
                 Ok(CommandOutput::default())
             }
         });
-        assert!(f.sb.create(ID, &config(DEFAULT_IMAGE)).await.is_err());
+        assert!(f.sb.create(ID, &config(TEST_IMAGE)).await.is_err());
         assert!(!sandbox_dir(&f, ID).exists());
     }
 
@@ -543,7 +549,7 @@ mod tests {
     async fn an_image_failure_rolls_back_before_runsc_create() {
         let f = fixture();
         *f.images.fail.lock().unwrap() = Some("registry down".to_string());
-        let err = f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap_err();
+        let err = f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap_err();
         assert!(err.to_string().contains("registry down"));
         assert!(!f
             .runner
@@ -556,7 +562,7 @@ mod tests {
     #[tokio::test]
     async fn kill_retains_metadata_on_failure_and_retries_idempotently() {
         let f = fixture();
-        f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap();
+        f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap();
         f.runner.respond(|_| Ok(out(1, "", "permission denied")));
         f.runner.clear();
         assert!(f.sb.kill(ID).await.is_err());
@@ -574,7 +580,7 @@ mod tests {
     #[tokio::test]
     async fn delete_failure_retains_bundle_until_successful_retry() {
         let f = fixture();
-        f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap();
+        f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap();
         let dir = sandbox_dir(&f, ID);
         let observed = dir.clone();
         f.runner.respond(move |spec| {
@@ -596,12 +602,12 @@ mod tests {
     #[tokio::test]
     async fn create_does_not_replace_a_sandbox_that_failed_to_stop() {
         let f = fixture();
-        f.sb.create(ID, &config(DEFAULT_IMAGE)).await.unwrap();
+        f.sb.create(ID, &config(TEST_IMAGE)).await.unwrap();
         f.runner.clear();
         f.runner.respond(|_| Ok(out(1, "", "permission denied")));
         assert!(f.sb.create(ID, &config("alpine:latest")).await.is_err());
         assert_eq!(f.runner.subcommands(), vec![format!("kill {ID} SIGKILL")]);
-        assert_eq!(f.images.calls(), vec![DEFAULT_IMAGE]);
+        assert_eq!(f.images.calls(), vec![TEST_IMAGE]);
         assert!(sandbox_dir(&f, ID).exists());
     }
 
@@ -620,7 +626,7 @@ mod tests {
                 Ok(out(0, "", ""))
             }
         });
-        assert!(f.sb.create(ID, &config(DEFAULT_IMAGE)).await.is_err());
+        assert!(f.sb.create(ID, &config(TEST_IMAGE)).await.is_err());
         assert!(dir.join("bundle/config.json").exists());
         f.runner.respond(|_| Ok(out(0, "", "")));
         f.sb.kill(ID).await.unwrap();

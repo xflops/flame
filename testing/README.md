@@ -181,17 +181,13 @@ case also checks removal of the old device assignment.
 
 ## Python sandbox and Helm checks
 
-Host CI sets `FLAME_E2E_REQUIRE_SANDBOX=1` and
-`FLAME_E2E_AGENT_IMAGE=docker.io/library/python:3.12-slim`. That image
-applies only to Python cases. Other cases use the flmbox service default.
+Host CI sets `FLAME_E2E_REQUIRE_SANDBOX=1`. Every sandbox creation requires
+an image. The agent and sandbox suites and [agent benchmarks](system/perf/README.md)
+pass `python:3.12-slim` unless `FLAME_TEST_SANDBOX_IMAGE` selects another image.
+`FLAME_E2E_AGENT_IMAGE` overrides this setting for Python E2E cases only.
 
-To run the agent and sandbox suites offline, set `FLAME_TEST_SANDBOX_IMAGE`
-to the exact image reference preloaded on every eligible worker. Prefer a
-platform manifest digest, since an uncached tag requires registry access.
-The same setting applies to the [agent benchmarks](system/perf/README.md).
-Choose an image with a shell and Python 3. For Python E2E cases,
-`FLAME_E2E_AGENT_IMAGE` takes precedence if set. Without either setting,
-Python cases can skip when the service default lacks Python.
+For offline runs, [preload each selected tag](../flmbox/README.md#using-preloaded-images-offline)
+on every eligible worker.
 
 Kubernetes CI installs the chart with `sessionManager.persistence.enabled=true`.
 After the smoke tests, `ci/k8s/e2e.sh run-upgrade-test` changes the session

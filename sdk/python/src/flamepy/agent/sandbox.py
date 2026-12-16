@@ -65,6 +65,12 @@ class CommandResult:
         return self.exit_code == 0
 
 
+def _require_image(image: Optional[str]) -> str:
+    if not isinstance(image, str) or not image.strip():
+        raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "image must be a non-empty string")
+    return image
+
+
 def _copy_resreq(resreq: Optional[ResourceRequirement]) -> Optional[ResourceRequirement]:
     if resreq is None:
         return None
@@ -138,21 +144,19 @@ class Sandbox:
     def create(
         cls,
         *,
+        image: str,
         sandbox_id: Optional[str] = None,
-        image: Optional[str] = None,
         resreq: Optional[ResourceRequirement] = None,
         volumes: Optional[Mapping[str, VolumeMount]] = None,
     ) -> "Sandbox":
-        """Create a new sandbox.
+        """Create a new sandbox with the specified container image.
 
-        ``sandbox_id`` names the sandbox; a ``sandbox-<random>`` id is generated when it is ``None``. Creating a
-        sandbox whose id already exists fails; use :meth:`connect` to attach to an existing one. ``image`` defaults
-        to the service default image.
+        If ``sandbox_id`` is omitted, the SDK generates a ``sandbox-<random>`` id.
+        Creating a sandbox whose id already exists fails. Use :meth:`connect` to attach to it.
         """
         if sandbox_id is not None and (not isinstance(sandbox_id, str) or not sandbox_id.strip()):
             raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "sandbox_id must be a non-empty string or None")
-        if image is not None and (not isinstance(image, str) or not image):
-            raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "image must be a non-empty string or None")
+        image = _require_image(image)
         mounts = _normalize_volume_mounts(volumes or {})
         if any(not isinstance(mount, VolumeMount) or mount.source is not None for mount in mounts.values()):
             raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "sandbox mounts require VolumeMount without a source")

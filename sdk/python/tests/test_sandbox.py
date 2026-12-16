@@ -106,11 +106,11 @@ def test_create_session_args(core):
     assert box.id == "sandbox-1"
 
 
-def test_create_without_image_and_resreq_not_in_common_data(core):
+def test_create_keeps_resreq_out_of_common_data(core):
     resreq = ResourceRequirement(cpu=2, memory=1024, gpu=0)
-    Sandbox.create(resreq=resreq)
+    Sandbox.create(image="alpine:3", resreq=resreq)
     kw = core.create_kwargs
-    assert json.loads(kw["common_data"].decode("utf-8")) == {"image": None}
+    assert json.loads(kw["common_data"].decode("utf-8")) == {"image": "alpine:3"}
     assert kw["resreq"].cpu == 2 and kw["resreq"] is not resreq
     resreq.cpu = 9
     assert kw["resreq"].cpu == 2
@@ -124,15 +124,23 @@ def test_create_uses_the_given_sandbox_id(core):
 @pytest.mark.parametrize("sandbox_id", ["", "   ", 5])
 def test_create_rejects_bad_sandbox_id(core, sandbox_id):
     with pytest.raises(FlameError) as exc:
-        Sandbox.create(sandbox_id=sandbox_id)
+        Sandbox.create(sandbox_id=sandbox_id, image="alpine:3")
     assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
     assert core.create_kwargs is None
 
 
-def test_create_rejects_bad_image(core):
-    with pytest.raises(FlameError) as exc:
-        Sandbox.create(image="")
+def test_create_requires_image(core):
+    with pytest.raises(TypeError, match="image"):
+        Sandbox.create()
+    assert core.create_kwargs is None
+
+
+@pytest.mark.parametrize("image", [None, "", "  ", 5])
+def test_create_rejects_bad_image(core, image):
+    with pytest.raises(FlameError, match="image") as exc:
+        Sandbox.create(image=image)
     assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
+    assert core.create_kwargs is None
 
 
 def test_connect_checks_application(core):
@@ -145,7 +153,7 @@ def test_connect_checks_application(core):
 
 
 def test_run_request_and_result(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.session.result = ok_output(3, b"out\xff", b"err")
     result = box.run("ls", cwd="/tmp", envs={"A": "1"}, timeout=5)
     assert sent(core) == {"code": "ls", "language": "shell", "cwd": "/tmp", "envs": {"A": "1"}, "input": None, "timeout": 5}
@@ -156,14 +164,14 @@ def test_run_request_and_result(core):
 
 
 def test_run_defaults_and_zero_exit(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     result = box.run("true")
     assert sent(core) == {"code": "true", "language": "shell", "cwd": None, "envs": None, "input": None, "timeout": None}
     assert result.ok
 
 
 def test_run_code_request_and_input(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     box.run_code("echo hi", language="shell", input=b"in", timeout=2.5)
     assert sent(core) == {"code": "echo hi", "language": "shell", "cwd": None, "envs": None, "input": [105, 110], "timeout": 2.5}
     box.run_code("print(1)")
@@ -171,7 +179,7 @@ def test_run_code_request_and_input(core):
 
 
 def test_validation_errors(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     for call in (
         lambda: box.run_code("x", language="javascript"),
         lambda: box.run_code("x", input="str"),
@@ -185,13 +193,13 @@ def test_validation_errors(core):
 
 
 def test_submit_futures(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     assert box.submit("ls").result() == CommandResult(0, b"ok\n", b"")
     assert box.submit_code("print(1)").result().stdout_text() == "ok\n"
 
 
 def test_submit_propagates_errors(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.session.error = FlameError(FlameErrorCode.INTERNAL, "boom")
     with pytest.raises(FlameError) as exc:
         box.submit("ls").result()
@@ -200,7 +208,7 @@ def test_submit_propagates_errors(core):
 
 @pytest.mark.parametrize("state", [SessionState.OPEN, SessionState.SUSPENDING, SessionState.SUSPENDED, SessionState.CLOSED])
 def test_commands_are_sent_without_asking_for_the_state(core, state):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.state = state
     for call in (lambda: box.run("ls"), lambda: box.submit("ls").result(), lambda: box.run_code("1"), lambda: box.submit_code("1").result()):
         assert call().ok
@@ -210,7 +218,7 @@ def test_commands_are_sent_without_asking_for_the_state(core, state):
 
 
 def test_server_rejection_of_a_closed_sandbox_is_propagated(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.session.error = FlameError(FlameErrorCode.INVALID_ARGUMENT, "failed to create task: Session <sandbox-1> is closed")
     with pytest.raises(FlameError) as exc:
         box.run("ls")
@@ -222,7 +230,7 @@ def test_server_rejection_of_a_closed_sandbox_is_propagated(core):
 
 
 def test_state_mapping(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     for state, name in [
         (SessionState.OPEN, "open"),
         (SessionState.SUSPENDING, "suspending"),
@@ -234,7 +242,7 @@ def test_state_mapping(core):
 
 
 def test_suspend_polls_until_suspended(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     with patch.object(sandbox_mod.time, "sleep") as sleep:
         box.suspend()
     assert core.suspended == 1
@@ -243,7 +251,7 @@ def test_suspend_polls_until_suspended(core):
 
 
 def test_suspend_times_out(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.after_suspend = [SessionState.SUSPENDING] * 100
     clock = iter(range(0, 1000, 10))
     with patch.object(sandbox_mod.time, "sleep"), patch.object(sandbox_mod.time, "monotonic", lambda: next(clock)):
@@ -253,7 +261,7 @@ def test_suspend_times_out(core):
 
 
 def test_resume(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.state = SessionState.SUSPENDED
     with patch.object(sandbox_mod.time, "sleep"):
         box.resume()
@@ -263,7 +271,7 @@ def test_resume(core):
 
 
 def test_close_idempotent_and_blocks_use(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     box.close()
     box.close()
     assert core.session.closed is True
@@ -273,7 +281,7 @@ def test_close_idempotent_and_blocks_use(core):
 
 
 def test_close_can_retry_after_rpc_failure(core):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     error = FlameError(FlameErrorCode.INTERNAL, "response lost")
     with patch.object(core.session, "close", side_effect=[error, None]) as core_close:
         with pytest.raises(FlameError) as exc:
@@ -289,14 +297,14 @@ def test_close_can_retry_after_rpc_failure(core):
 
 
 def test_context_manager_closes(core):
-    with Sandbox.create() as box:
+    with Sandbox.create(image="alpine:3") as box:
         assert box.id == "sandbox-1"
     assert core.session.closed is True
 
 
 @pytest.mark.parametrize("raw", [b"not-json", b'{"exit_code": 0}', b"\xff"])
 def test_invalid_output_json(core, raw):
-    box = Sandbox.create()
+    box = Sandbox.create(image="alpine:3")
     core.session.result = raw
     with pytest.raises(FlameError) as exc:
         box.run("ls")
@@ -310,7 +318,7 @@ def test_sandbox_copies_mount_requests_and_restores_independent_file_handles(cor
 
     mounts = {"WorkSPACE": VolumeMount("/workspace", read_only=True)}
     core.session.volumes = {"workspace": mounts["WorkSPACE"]}
-    box = Sandbox.create(volumes=mounts)
+    box = Sandbox.create(image="alpine:3", volumes=mounts)
     assert core.create_kwargs["volumes"] == core.session.volumes
     mounts.clear()
     assert list(box.volumes) == ["workspace"]
@@ -333,5 +341,5 @@ def test_sandbox_rejects_worker_source_in_client_mount_request(core):
     from flamepy import VolumeMount
 
     with pytest.raises(FlameError):
-        Sandbox.create(volumes={"workspace": VolumeMount("/workspace", source="/host/private")})
+        Sandbox.create(image="alpine:3", volumes={"workspace": VolumeMount("/workspace", source="/host/private")})
     assert core.create_kwargs is None

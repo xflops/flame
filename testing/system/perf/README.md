@@ -48,9 +48,8 @@ host shim, so the benchmark cluster config lists both shims
 (`executors.shims: [cri, host]`) and its executor manager runs both. The report
 goes to the Actions summary.
 
-By default `agent.py` uses the pinned linux/amd64 Ubuntu 26.04 digest and
-`first_use.py` uses `python:3.12-slim`. Set `FLAME_TEST_SANDBOX_IMAGE` to a
-preloaded image reference to override either default. The first-use probe
+Both `agent.py` and `first_use.py` use `python:3.12-slim` by default.
+Set `FLAME_TEST_SANDBOX_IMAGE` to select another preloaded image. The first-use probe
 requires Python 3.
 
 ```sh

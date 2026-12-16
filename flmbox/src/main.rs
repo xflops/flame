@@ -40,7 +40,7 @@ mod testutil;
 use crate::cli::Cli;
 use crate::config::FlameSandbox;
 use crate::images::{parse_reference, ImageStore};
-use crate::sandbox::{Sandbox, DEFAULT_IMAGE};
+use crate::sandbox::Sandbox;
 use crate::service::{executor_id_from_env, FlmboxService};
 use flame_rs as flame;
 use flame_rs::perf_log;
@@ -52,7 +52,7 @@ use flame_rs::perf_log;
 /// overlaps the service's startup and the wait for the first session.
 fn warm_up_reference_parser() {
     std::thread::spawn(|| {
-        let _ = parse_reference(DEFAULT_IMAGE);
+        let _ = parse_reference("warmup:1");
     });
 }
 

@@ -25,6 +25,7 @@ limitations under the License.
 //!   network: none                # none (default) or host, see `FlameNetwork`;
 //!                                #   `--network` and $FLMBOX_NETWORK override it
 //!   images:
+//!     # pull_policy: IfNotPresent   # optional, defaults by image reference
 //!     max_size: 4G                # largest image, packed and unpacked
 //! ```
 //!
@@ -35,8 +36,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use clap::ValueEnum;
 use flame_rs::apis::FlameError;
 use serde_derive::{Deserialize, Serialize};
+
+use crate::images::PullPolicy;
 
 /// Path of the configuration file; an explicit path must exist.
 pub const ENV_CONF: &str = "FLMBOX_CONF";
@@ -50,6 +54,8 @@ pub const ENV_OVERLAY: &str = "FLMBOX_OVERLAY";
 pub const ENV_PLATFORM: &str = "FLMBOX_PLATFORM";
 /// Sandbox network mode: `none` (default) or `host`.
 pub const ENV_NETWORK: &str = "FLMBOX_NETWORK";
+/// Pull policy for sandbox creation.
+pub const ENV_IMAGE_PULL_POLICY: &str = "FLMBOX_IMAGE_PULL_POLICY";
 /// Maximum size of an image in bytes.
 pub const ENV_MAX_IMAGE_BYTES: &str = "FLMBOX_MAX_IMAGE_BYTES";
 /// Flame home directory, used for the default state directory and file.
@@ -96,9 +102,10 @@ struct FlameRuntimeYaml {
     overlay: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FlameImagesYaml {
+    pull_policy: Option<String>,
     /// Size with units: `4G`, `512M`.
     max_size: Option<String>,
     #[serde(default)]
@@ -118,7 +125,7 @@ pub struct FlameSandbox {
     pub runtime: FlameRuntime,
     /// The network of the sandboxes.
     pub network: FlameNetwork,
-    /// Image limits.
+    /// Image pull policy, registry access and limits.
     pub images: FlameImages,
 }
 
@@ -176,9 +183,11 @@ pub struct FlameRunsc {
     pub overlay: String,
 }
 
-/// Image limits.
+/// Image pull policy, registry access and limits.
 #[derive(Debug, Clone)]
 pub struct FlameImages {
+    /// If omitted, choose the policy from the image of each new sandbox.
+    pub pull_policy: Option<PullPolicy>,
     /// Maximum image size in bytes.
     pub max_bytes: u64,
     /// Ordered transport mirrors keyed by the canonical upstream registry.
@@ -219,6 +228,7 @@ impl FlameSandbox {
             ENV_OVERLAY,
             ENV_PLATFORM,
             ENV_NETWORK,
+            ENV_IMAGE_PULL_POLICY,
             ENV_MAX_IMAGE_BYTES,
             ENV_FLAME_HOME,
             ENV_HOME,
@@ -318,16 +328,17 @@ impl FlameSandbox {
             }
         };
 
-        let images = yaml.images;
-        let registries = images
-            .as_ref()
-            .map(|i| i.registries.clone())
-            .unwrap_or_default();
+        let images = yaml.images.unwrap_or_default();
+        let pull_policy = get(ENV_IMAGE_PULL_POLICY)
+            .map(|v| (ENV_IMAGE_PULL_POLICY, v.to_owned()))
+            .or(filled(images.pull_policy).map(|v| ("sandbox.images.pull_policy", v)))
+            .map(|(key, value)| {
+                PullPolicy::from_str(&value, true).map_err(|why| invalid(format!("{key}: {why}")))
+            })
+            .transpose()?;
         let max_bytes = match (get(ENV_MAX_IMAGE_BYTES)
             .map(|v| (ENV_MAX_IMAGE_BYTES, v.to_string())))
-        .or(images
-            .and_then(|i| filled(i.max_size))
-            .map(|v| ("sandbox.images.max_size", v)))
+        .or(filled(images.max_size).map(|v| ("sandbox.images.max_size", v)))
         {
             Some((key, v)) => parse_size(&v).map_err(|why| invalid(format!("{key}: {why}")))?,
             None => DEFAULT_MAX_IMAGE_BYTES,
@@ -345,8 +356,9 @@ impl FlameSandbox {
             runtime,
             network,
             images: FlameImages {
+                pull_policy,
                 max_bytes,
-                registries,
+                registries: images.registries,
             },
         })
     }
