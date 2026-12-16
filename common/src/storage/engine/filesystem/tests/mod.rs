@@ -15,6 +15,7 @@ use super::*;
 use crate::storage::engine::tests::task_snapshot;
 
 mod filesystem;
+mod memory;
 mod metadata;
 mod payload;
 mod record_size;

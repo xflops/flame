@@ -421,7 +421,7 @@ async fn bound_executors(
 ) -> (crate::controller::ControllerPtr, Vec<String>) {
     let config = FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".into(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()
@@ -442,6 +442,7 @@ async fn bound_executors(
         .unwrap();
     controller
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "session".into(),
             application: "app".into(),
             min_instances: minimum,
@@ -461,7 +462,7 @@ async fn bound_executors(
 async fn shuffle_does_not_treat_disabled_application_as_absent() {
     let config = FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()
@@ -482,6 +483,7 @@ async fn shuffle_does_not_treat_disabled_application_as_absent() {
         .unwrap();
     controller
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "session".to_string(),
             application: "app".to_string(),
             resreq: Some(ResourceRequirement::default()),

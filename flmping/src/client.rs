@@ -38,6 +38,9 @@ use flame_rs::{self as flame};
 #[command(version)]
 #[command(about = "Flame Ping", long_about = None)]
 struct Cli {
+    /// Persist sessions across session-manager restarts
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    recoverable: bool,
     /// The number of tasks to run
     #[arg(short, long, default_value = "10")]
     task_num: i32,
@@ -82,7 +85,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let ssn_creation_start_time = Instant::now();
-    let mut options = SessionOptions::new(DEFAULT_APP).priority(cli.priority);
+    let mut options = SessionOptions::new(DEFAULT_APP)
+        .priority(cli.priority)
+        .recoverable(cli.recoverable);
     if let Some(resreq) = cli.resreq.as_deref() {
         options = options.resreq(resreq);
     }

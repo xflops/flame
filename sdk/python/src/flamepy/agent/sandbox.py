@@ -148,6 +148,7 @@ class Sandbox:
         sandbox_id: Optional[str] = None,
         resreq: Optional[ResourceRequirement] = None,
         volumes: Optional[Mapping[str, VolumeMount]] = None,
+        recoverable: bool = True,
     ) -> "Sandbox":
         """Create a new sandbox with the specified container image.
 
@@ -163,6 +164,7 @@ class Sandbox:
         common_data = json.dumps({"image": image}).encode("utf-8")
         session = _create_core_session(
             _FLMBOX_APP,
+            recoverable=recoverable,
             common_data=common_data,
             session_id=sandbox_id if sandbox_id is not None else _generate_id(),
             min_instances=1,

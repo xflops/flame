@@ -342,7 +342,7 @@ pub(super) fn fail_after_volume_delete(inner: EnginePtr) -> EnginePtr {
 async fn storage() -> Storage {
     let context = FlameClusterContext {
         cluster: crate::ctx::FlameCluster {
-            storage: "none".into(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -787,7 +787,7 @@ fn executor_mounts() -> HashMap<String, crate::apis::VolumeMount> {
 async fn executor_cache_keeps_newer_engine_update_when_older_finishes_late() {
     let directory = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        crate::storage::tests::filesystem_url(),
         format!("fs://{}", directory.path().display()),
     ] {
         let context = FlameClusterContext {
@@ -838,7 +838,7 @@ async fn executor_delete_serializes_with_new_mount_use_without_resurrection() {
     // accepts an executor update without checking whether it still exists.
     let directory = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        crate::storage::tests::filesystem_url(),
         format!("fs://{}", directory.path().display()),
     ] {
         let context = FlameClusterContext {

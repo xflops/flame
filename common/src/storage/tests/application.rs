@@ -18,7 +18,7 @@ use crate::storage;
 fn test_context() -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -191,6 +191,7 @@ mod application_lifecycle {
 
     fn create_session_attr(id: &str, app: &str) -> SessionAttributes {
         SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             tokens: Default::default(),

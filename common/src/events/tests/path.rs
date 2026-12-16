@@ -21,7 +21,7 @@ fn test_flame_test_dir_set() {
     let expected = format!("{}/events", temp_path);
 
     std::env::set_var("FLAME_TEST_DIR", &temp_path);
-    assert_eq!(derive_events_path("any"), expected);
+    assert_eq!(derive_events_path(), expected);
     std::env::remove_var("FLAME_TEST_DIR");
 }
 
@@ -30,5 +30,5 @@ fn test_default_events_dir() {
     if std::env::var("FLAME_TEST_DIR").is_ok() {
         return;
     }
-    assert_eq!(derive_events_path("any"), "events");
+    assert_eq!(derive_events_path(), "events");
 }

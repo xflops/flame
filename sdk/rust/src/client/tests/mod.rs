@@ -200,6 +200,7 @@ async fn watch_registration_error_reaches_informer() {
         cache_channel: None,
     };
     let session = Session {
+        recoverable: true,
         volumes: Default::default(),
         client: Some(FlameClient::new(channel)),
         connection: Some(connection.clone()),
@@ -480,6 +481,7 @@ async fn failed_suspend_and_resume_keep_shared_watch_open() {
 #[tokio::test]
 async fn session_suspend_without_connection_is_an_error() {
     let session = Session {
+        recoverable: true,
         volumes: Default::default(),
         client: None,
         connection: None,
@@ -510,6 +512,7 @@ async fn failed_session_close_keeps_shared_watch_open() {
         cache_channel: None,
     };
     let session = Session {
+        recoverable: true,
         volumes: Default::default(),
         client: Some(FlameClient::new(channel)),
         connection: Some(connection.clone()),
@@ -719,6 +722,7 @@ fn session_try_from_parses_creation_time_as_millis() {
             version: None,
         }),
         spec: Some(rpc::SessionSpec {
+            recoverable: Some(true),
             volumes: Default::default(),
             batch_size: 1,
             application: "app".to_string(),
@@ -756,6 +760,7 @@ fn session_try_from_extracts_events() {
             version: None,
         }),
         spec: Some(rpc::SessionSpec {
+            recoverable: Some(true),
             volumes: Default::default(),
             batch_size: 1,
             application: "app".to_string(),
@@ -844,6 +849,7 @@ fn session_try_from_extracts_resreq() {
             version: None,
         }),
         spec: Some(rpc::SessionSpec {
+            recoverable: Some(true),
             volumes: Default::default(),
             batch_size: 1,
             application: "app".to_string(),
@@ -1055,4 +1061,36 @@ fn session_response_canonicalizes_volume_names_and_rejects_aliases() {
     assert!(
         matches!(Session::try_from(&response), Err(FlameError::InvalidConfig(message)) if message.contains("duplicate volume name"))
     );
+}
+
+#[test]
+fn recovery_mode_defaults_and_explicit_false_roundtrip() {
+    let attrs = SessionAttributes::from(SessionOptions::new("app"));
+    assert!(attrs.recoverable);
+    let attrs = SessionAttributes::from(SessionOptions::new("app").recoverable(false));
+    assert_eq!(
+        super::session_spec(&attrs).unwrap().recoverable,
+        Some(false)
+    );
+    let mut encoded = serde_json::to_value(&attrs).unwrap();
+    assert!(
+        !serde_json::from_value::<SessionAttributes>(encoded.clone())
+            .unwrap()
+            .recoverable
+    );
+    encoded.as_object_mut().unwrap().remove("recoverable");
+    assert!(
+        serde_json::from_value::<SessionAttributes>(encoded)
+            .unwrap()
+            .recoverable
+    );
+    let mut response = rpc::Session {
+        spec: Some(rpc::SessionSpec::default()),
+        ..Default::default()
+    };
+    assert!(super::verify_recovery(&response, false).is_err());
+    response.spec.as_mut().unwrap().recoverable = Some(true);
+    assert!(super::verify_recovery(&response, false).is_err());
+    response.spec.as_mut().unwrap().recoverable = Some(false);
+    assert!(super::verify_recovery(&response, false).is_ok());
 }

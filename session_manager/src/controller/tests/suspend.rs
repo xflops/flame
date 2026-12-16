@@ -19,7 +19,7 @@ const NODE: &str = "suspend-node";
 async fn memory_controller() -> ControllerPtr {
     let config = FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".into(),
+            storage: format!("fs://{}", tempfile::tempdir().unwrap().keep().display()),
             ..Default::default()
         },
         ..Default::default()

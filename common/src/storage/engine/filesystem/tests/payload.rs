@@ -11,39 +11,121 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use super::super::payload::PayloadFile;
-use std::os::unix::fs::FileExt;
+use super::super::payload::{connect, Part};
+use super::super::types::SessionMetadata;
 use std::sync::Arc;
 use tempfile::TempDir;
 
 #[test]
 fn test_concurrent_payload_appends_reserve_distinct_ranges() {
     let dir = TempDir::new().unwrap();
-    let file = Arc::new(PayloadFile::open(&dir.path().join("payload.bin"), true).unwrap());
+    for recoverable in [false, true] {
+        let storage = connect(dir.path().join(recoverable.to_string()), recoverable);
+        storage
+            .initialize(
+                &SessionMetadata {
+                    recoverable,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let file = storage.part(Part::Inputs, false).unwrap();
+        let mut threads = vec![];
+        for tag in 0..8u8 {
+            let file = file.clone();
+            threads.push(std::thread::spawn(move || {
+                (0..25)
+                    .map(|_| (tag, file.append("payload.bin", &[tag; 8]).unwrap()))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut written: Vec<_> = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap())
+            .collect();
+        written.sort_by_key(|(_, offset)| *offset);
 
-    let mut threads = vec![];
-    for tag in 0..8u8 {
-        let file = file.clone();
-        threads.push(std::thread::spawn(move || {
-            (0..25)
-                .map(|_| (tag, file.append("payload.bin", &[tag; 8]).unwrap()))
-                .collect::<Vec<_>>()
-        }));
+        for (index, (tag, offset)) in written.iter().enumerate() {
+            assert_eq!(
+                *offset,
+                index as u64 * 8,
+                "ranges are unique and contiguous"
+            );
+            let mut buffer = [0u8; 8];
+            file.read_exact_at(&mut buffer, *offset).unwrap();
+            assert_eq!(buffer, [*tag; 8]);
+        }
     }
-    let mut written: Vec<_> = threads
-        .into_iter()
-        .flat_map(|thread| thread.join().unwrap())
-        .collect();
-    written.sort_by_key(|(_, offset)| *offset);
+}
 
-    for (index, (tag, offset)) in written.iter().enumerate() {
+#[test]
+fn payload_ranges_and_truncation_match_for_both_backings() {
+    let dir = TempDir::new().unwrap();
+    for recoverable in [false, true] {
+        let storage = connect(dir.path().join(recoverable.to_string()), recoverable);
+        storage
+            .initialize(
+                &SessionMetadata {
+                    recoverable,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let payload = storage.part(Part::Inputs, false).unwrap();
+        payload.write_all_at(b"data", 3).unwrap();
+        assert_eq!(payload.len().unwrap(), 7);
+        let mut bytes = [0; 7];
+        payload.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes, b"\0\0\0data");
+        payload.set_len(4).unwrap();
         assert_eq!(
-            *offset,
-            index as u64 * 8,
-            "ranges are unique and contiguous"
+            payload.read_exact_at(&mut bytes, 0).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
         );
-        let mut buffer = [0u8; 8];
-        file.file.read_exact_at(&mut buffer, *offset).unwrap();
-        assert_eq!(buffer, [*tag; 8]);
+        assert!(payload.write_all_at(b"x", u64::MAX).is_err());
+        assert_eq!(payload.len().unwrap(), 4);
+        payload.set_len(7).unwrap();
+        payload.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes, b"\0\0\0d\0\0\0");
     }
+}
+
+#[test]
+fn memory_session_payload_is_released_only_on_close() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("session");
+    let payload = connect(path.clone(), false);
+    let metadata = SessionMetadata {
+        recoverable: false,
+        id: "memory".into(),
+        common_data_len: 6,
+        ..Default::default()
+    };
+    payload
+        .initialize(&metadata, Some(bytes::Bytes::from_static(b"common")))
+        .unwrap();
+    let part = payload.part(Part::Inputs, false).unwrap();
+    part.append("input", b"input").unwrap();
+    let weak = Arc::downgrade(&part);
+    {
+        let _held = part;
+        payload.release(false);
+        assert_eq!(payload.part_len(Part::Inputs).unwrap(), 5);
+        assert!(payload.common_data(&metadata).unwrap().is_some());
+    }
+    payload.release(true);
+    assert!(weak.upgrade().is_none());
+    assert!(payload.common_data(&metadata).unwrap().is_none());
+    assert!(matches!(
+        payload.part(Part::Inputs, true),
+        Err(crate::FlameError::NotFound(_))
+    ));
+    assert!(payload.part_len(Part::Tasks).is_err());
+    payload.write_metadata(&metadata).unwrap();
+    payload.stale(&directory.path().join("history")).unwrap();
+    payload.delete().unwrap();
+    assert!(!path.exists());
+    assert!(!directory.path().join("history").exists());
 }

@@ -22,6 +22,7 @@ pub async fn run(
     app: &str,
     priority: &u32,
     resreq_str: &Option<String>,
+    recoverable: bool,
 ) -> Result<(), Box<dyn Error>> {
     let current_ctx = ctx.get_current_context()?;
     let conn = flame::client::connect_with_tls(
@@ -38,6 +39,7 @@ pub async fn run(
         .transpose()?;
 
     let attr = SessionAttributes {
+        recoverable,
         volumes: Default::default(),
         batch_size: 1,
         id: format!("{app}-{}", stdng::rand::short_name()),

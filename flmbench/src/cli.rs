@@ -23,6 +23,9 @@ pub const APPLICATION: &str = "flmping";
 #[command(version)]
 #[command(about = "Flame benchmark: burst workloads over multiple sessions")]
 pub struct Cli {
+    /// Persist sessions across session-manager restarts
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub recoverable: bool,
     /// Sessions created and run concurrently in each round
     #[arg(short = 's', long, default_value_t = 1)]
     pub sessions: usize,
@@ -81,6 +84,7 @@ mod tests {
     fn defaults_run_one_session_of_one_thousand_tasks() {
         let cli = Cli::try_parse_from(["flmbench"]).unwrap();
         assert_eq!((cli.sessions, cli.tasks, cli.rounds), (1, 1000, 1));
+        assert!(cli.recoverable);
         assert_eq!(cli.health_interval, 3);
         assert_eq!(cli.timeout, 600);
         cli.validate().unwrap();

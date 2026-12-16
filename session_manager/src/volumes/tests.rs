@@ -85,7 +85,7 @@ async fn configured_drivers_are_cached_per_manager_without_contacting_backend() 
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut context = FlameClusterContext::default();
-    context.cluster.storage = "none".into();
+    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
     context
         .cluster
         .volumes
@@ -126,7 +126,7 @@ async fn configured_drivers_are_cached_per_manager_without_contacting_backend() 
 #[tokio::test]
 async fn driver_lookup_rejects_missing_and_invalid_configuration() {
     let mut context = FlameClusterContext::default();
-    context.cluster.storage = "none".into();
+    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
     context
         .cluster
         .volumes
@@ -152,7 +152,7 @@ async fn driver_lookup_rejects_missing_and_invalid_configuration() {
 async fn injected_driver_overrides_configured_factory_and_is_reused() {
     let backend = Arc::new(Backend::default());
     let expected: Arc<dyn Controller> = backend.clone();
-    let manager = setup_none(backend).await;
+    let manager = setup_storage(backend).await;
     let volume = Volume::new(attrs("data"));
     assert!(Arc::ptr_eq(
         &expected,
@@ -207,6 +207,7 @@ fn mounts() -> HashMap<String, VolumeMount> {
 
 fn session(id: &str) -> SessionAttributes {
     SessionAttributes {
+        recoverable: true,
         id: id.into(),
         application: "app".into(),
         volumes: mounts(),
@@ -434,9 +435,9 @@ async fn concurrent_aliases_reserve_one_pointer_without_calling_csi() {
     );
 }
 
-async fn setup_none(backend: Arc<Backend>) -> VolumeManager {
+async fn setup_storage(backend: Arc<Backend>) -> VolumeManager {
     let mut context = FlameClusterContext::default();
-    context.cluster.storage = "none".into();
+    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
     context
         .cluster
         .volumes
@@ -451,9 +452,9 @@ async fn setup_none(backend: Arc<Backend>) -> VolumeManager {
 }
 
 #[tokio::test]
-async fn none_storage_accepts_intent_and_reconciles_backend_lifecycle() {
+async fn filesystem_storage_accepts_intent_and_reconciles_backend_lifecycle() {
     let backend = Arc::new(Backend::default());
-    let manager = setup_none(backend.clone()).await;
+    let manager = setup_storage(backend.clone()).await;
     let accepted = create_intent(&manager, attrs("DATA")).await.unwrap();
     assert_eq!(accepted.state, VolumeState::Provisioning);
     assert_eq!(get_volume(&manager, "Data").await.unwrap().id, accepted.id);
@@ -505,10 +506,11 @@ async fn none_storage_accepts_intent_and_reconciles_backend_lifecycle() {
 }
 
 #[tokio::test]
-async fn none_storage_restart_loses_metadata_without_deleting_backend_resource() {
+async fn filesystem_storage_restart_preserves_metadata_and_backend_ownership() {
+    let directory = tempfile::tempdir().unwrap();
     let backend = Arc::new(Backend::default());
     let original = {
-        let manager = setup_none(backend.clone()).await;
+        let manager = setup(directory.path(), backend.clone()).await;
         let accepted = create_intent(&manager, attrs("data")).await.unwrap();
         manager.reconcile_once().await.unwrap();
         assert_eq!(
@@ -517,27 +519,21 @@ async fn none_storage_restart_loses_metadata_without_deleting_backend_resource()
         );
         accepted
     };
-    let restarted = setup_none(backend.clone()).await;
-    assert!(matches!(
-        get_volume(&restarted, "data").await,
-        Err(FlameError::NotFound(_))
-    ));
-    assert!(restarted
-        .controller
-        .list_volumes(None)
-        .await
-        .unwrap()
-        .is_empty());
-    restarted.reconcile_once().await.unwrap();
-    request_delete(&restarted, "data").await.unwrap();
+    let restarted = setup(directory.path(), backend.clone()).await;
+    let recovered = get_volume(&restarted, "data").await.unwrap();
+    assert_eq!(recovered.id, original.id);
+    assert_eq!(recovered.state, VolumeState::Ready);
+    assert_eq!(
+        restarted.controller.list_volumes(None).await.unwrap().len(),
+        1
+    );
     restarted.reconcile_once().await.unwrap();
     assert_eq!(backend.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(backend.deletes.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        backend.handles.lock().unwrap().get(&original.id),
-        Some(&format!("handle-{}", original.id))
-    );
     assert_eq!(backend.handles.lock().unwrap().len(), 1);
+    request_delete(&restarted, "data").await.unwrap();
+    restarted.reconcile_once().await.unwrap();
+    assert_eq!(backend.deletes.load(Ordering::SeqCst), 1);
+    assert!(backend.handles.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -965,7 +961,7 @@ async fn slow_first_page_allows_same_page_progress_but_blocks_later_pages() {
         tokio::spawn(async move { manager.reconcile_once().await })
     };
     driver.started.notified().await;
-    let progress = tokio::time::timeout(Duration::from_secs(5), async {
+    let progress = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if get_volume(
                 &manager,
@@ -978,7 +974,8 @@ async fn slow_first_page_allows_same_page_progress_but_blocks_later_pages() {
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            // Avoid letting repeated filesystem reads starve reconciliation.
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;

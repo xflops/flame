@@ -87,7 +87,8 @@ impl BindingState {
         };
 
         if crossed_retry_limit {
-            self.record_retry_limit_reached(&ssn_id, retry_count, retry_limit)
+            let event_scope = EventScope::from(&*lock_ptr!(ssn_ptr)?);
+            self.record_retry_limit_reached(event_scope, retry_count, retry_limit)
                 .await?;
         }
 
@@ -124,13 +125,13 @@ impl BindingState {
 
     async fn record_retry_limit_reached(
         &self,
-        ssn_id: &str,
+        event_scope: EventScope,
         retry_count: u32,
         retry_limit: u32,
     ) -> Result<(), FlameError> {
         self.storage
             .record_event(
-                EventScope::session(ssn_id.to_string()),
+                event_scope,
                 Event {
                     code: SESSION_RETRY_LIMIT_REACHED,
                     message: Some(format!(

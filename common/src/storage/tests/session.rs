@@ -21,7 +21,7 @@ use chrono::Utc;
 fn test_context() -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -30,6 +30,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        recoverable: false,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -325,7 +326,7 @@ mod close_session {
         let result = storage
             .get_task("close-cancel-pending-ssn".to_string(), task.id)
             .await;
-        assert_eq!(result.unwrap().state, TaskState::Cancelled);
+        assert!(matches!(result, Err(crate::FlameError::NotFound(_))));
         let closed = storage
             .get_session("close-cancel-pending-ssn".to_string())
             .await
@@ -477,8 +478,8 @@ mod list_sessions {
     async fn volume_maps_match_get_and_list_before_and_after_recovery() {
         let directory = tempfile::tempdir().unwrap();
         let filesystem = format!("fs://{}", directory.path().display());
-        for url in ["none", filesystem.as_str()] {
-            let storage = projection_storage(url).await;
+        for recoverable in [false, true] {
+            let storage = projection_storage(&filesystem).await;
             let volumes = HashMap::from([
                 (
                     "workspace".into(),
@@ -498,6 +499,7 @@ mod list_sessions {
                 ),
             ]);
             let mut attr = create_session_attr("volume-projection");
+            attr.recoverable = recoverable;
             attr.volumes = volumes.clone();
             attr.tokens.insert("service".into(), "credential".into());
             storage.create_session(attr).await.unwrap();
@@ -508,8 +510,8 @@ mod list_sessions {
                 .unwrap();
             assert_volume_projection(&storage, &volumes).await;
 
-            if url != "none" {
-                let restarted = projection_storage(url).await;
+            if recoverable {
+                let restarted = projection_storage(&filesystem).await;
                 restarted.load_data().await.unwrap();
                 assert_volume_projection(&restarted, &volumes).await;
             }

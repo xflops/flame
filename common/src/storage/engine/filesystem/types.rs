@@ -11,15 +11,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use super::payload::{Part, PayloadFile};
-use super::poisoned;
+use super::payload::{self, Part, PayloadFile, PayloadStorage};
 use crate::apis::{Executor, Node, SessionState, TaskID, TaskState};
 use crate::FlameError;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use stdng::{read_ptr, write_ptr, RWPtr};
 use tokio::sync::Mutex;
 
@@ -228,8 +227,10 @@ pub(super) struct ExecutorEntry {
 }
 
 /// Session metadata stored as JSON.
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone)]
 pub(super) struct SessionMetadata {
+    #[serde(default = "default_recoverable")]
+    pub(super) recoverable: bool,
     pub(super) id: String,
     pub(super) application: String,
     pub(super) version: u32,
@@ -255,26 +256,57 @@ pub(super) struct SessionMetadata {
     pub(super) resreq_gpu: Option<i32>,
 }
 
+impl Default for SessionMetadata {
+    fn default() -> Self {
+        Self {
+            recoverable: true,
+            id: Default::default(),
+            application: Default::default(),
+            version: Default::default(),
+            state: Default::default(),
+            creation_time: Default::default(),
+            completion_time: Default::default(),
+            min_instances: Default::default(),
+            max_instances: Default::default(),
+            batch_size: Default::default(),
+            priority: Default::default(),
+            common_data_len: Default::default(),
+            tokens: Default::default(),
+            volumes: Default::default(),
+            resreq_cpu: Default::default(),
+            resreq_memory: Default::default(),
+            resreq_gpu: Default::default(),
+        }
+    }
+}
+
 /// Session metadata and the runtime resources shared by its operations.
-#[derive(Default)]
 pub(super) struct SessionEntry {
     pub(super) metadata: SessionMetadata,
-    pub(super) dir: PathBuf,
+    pub(super) payload: Box<dyn PayloadStorage>,
+    pub(super) closed_task_counts: Option<crate::apis::TaskCounts>,
     pub(super) commit: Mutex<()>,
     pub(super) tasks: parking_lot::Mutex<HashMap<TaskID, RWPtr<()>>>,
-    pub(super) files: [StdMutex<Option<Arc<PayloadFile>>>; Part::COUNT],
 }
 
 fn default_batch_size() -> u32 {
     1
 }
 
+impl Default for SessionEntry {
+    fn default() -> Self {
+        Self::new(SessionMetadata::default(), PathBuf::new())
+    }
+}
+
 impl SessionEntry {
     pub(super) fn new(metadata: SessionMetadata, dir: PathBuf) -> Self {
         Self {
+            payload: payload::connect(dir, metadata.recoverable),
             metadata,
-            dir,
-            ..Default::default()
+            closed_task_counts: None,
+            commit: Mutex::default(),
+            tasks: Default::default(),
         }
     }
 
@@ -321,28 +353,15 @@ impl SessionEntry {
         }
     }
 
-    /// The shared handle for one file, opened on first use.
     pub(super) fn part(&self, part: Part) -> Result<Arc<PayloadFile>, FlameError> {
-        let path = self.dir.join(part.file_name());
-        if self.is_closed() {
-            // Closed sessions stay readable but must not retain descriptors.
-            return Ok(Arc::new(PayloadFile::open(&path, false)?));
-        }
-
-        let mut slot = self.files[part as usize].lock().map_err(poisoned)?;
-        if let Some(file) = slot.as_ref() {
-            return Ok(file.clone());
-        }
-        let file = Arc::new(PayloadFile::open(&path, true)?);
-        *slot = Some(file.clone());
-        Ok(file)
+        self.payload.part(part, self.is_closed())
     }
 
     pub(super) fn release_files(&self) {
-        for slot in &self.files {
-            if let Ok(mut slot) = slot.lock() {
-                *slot = None;
-            }
-        }
+        self.payload.release(self.is_closed());
     }
+}
+
+fn default_recoverable() -> bool {
+    true
 }

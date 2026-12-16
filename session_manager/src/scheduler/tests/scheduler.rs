@@ -33,6 +33,7 @@ fn test_allocate_executors() -> Result<(), FlameError> {
     )?;
     let ssn_1_id = format!("ssn-1-{}", Utc::now().timestamp());
     let ssn_1 = tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: ssn_1_id.clone(),
@@ -108,6 +109,7 @@ fn test_allocate_respects_max_executors() -> Result<(), FlameError> {
     for index in 0..2 {
         let session =
             tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+                recoverable: true,
                 id: format!("limited-session-{index}"),
                 application: "flmtest".to_string(),
                 resreq: Some(common::apis::ResourceRequirement {
@@ -219,6 +221,7 @@ fn test_dispatch_preserves_das_affinity_across_scheduler_cycles() -> Result<(), 
     for index in 0..2 {
         let session =
             tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+                recoverable: true,
                 id: format!("das-session-{index}"),
                 application: "flmtest".to_string(),
                 resreq: Some(ResourceRequirement {
@@ -329,6 +332,7 @@ fn test_dispatch_two_gangs_with_supply_for_one() -> Result<(), FlameError> {
     for index in 0..2 {
         let session =
             tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+                recoverable: true,
                 id: format!("gang-{index}"),
                 application: "flmtest".to_string(),
                 batch_size: 2,
@@ -379,6 +383,7 @@ fn test_statement_discard_restores_plugins_and_snapshot() -> Result<(), FlameErr
     )?;
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: "stmt".to_string(),
             application: "flmtest".to_string(),
             batch_size: 2,
@@ -522,6 +527,7 @@ fn test_drf_rebalances_a_session_holding_the_whole_cluster() -> Result<(), Flame
     for _ in 0..2 {
         sessions.push(tokio_test::block_on(controller.create_session(
             common::apis::SessionAttributes {
+                recoverable: true,
                 id: format!("fair-{}", Uuid::new_v4()),
                 application: "flmtest".to_string(),
                 resreq: Some(ResourceRequirement {
@@ -932,6 +938,7 @@ fn test_scheduler_skips_not_ready_session() -> Result<(), FlameError> {
 
     let ssn_id = format!("not-ready-{}", Uuid::new_v4());
     tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         id: ssn_id.clone(),

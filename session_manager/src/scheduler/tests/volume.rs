@@ -47,6 +47,7 @@ async fn persisted_pending_volume_delays_allocation_and_nonready_volume_delays_b
             .await?;
         let session = controller
             .create_session(SessionAttributes {
+                recoverable: true,
                 id: Uuid::new_v4().to_string(),
                 application: "flmtest".into(),
                 volumes: HashMap::from([(
@@ -164,6 +165,7 @@ async fn persisted_pending_volume_delays_allocation_and_nonready_volume_delays_b
             .is_err());
         let different = controller
             .create_session(SessionAttributes {
+                recoverable: true,
                 id: Uuid::new_v4().to_string(),
                 application: "flmtest".into(),
                 resreq: session.resreq.clone(),
@@ -177,6 +179,7 @@ async fn persisted_pending_volume_delays_allocation_and_nonready_volume_delays_b
         controller.close_session(different.id).await?;
         let same = controller
             .create_session(SessionAttributes {
+                recoverable: true,
                 id: Uuid::new_v4().to_string(),
                 application: "flmtest".into(),
                 resreq: session.resreq.clone(),

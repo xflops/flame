@@ -12,6 +12,7 @@ limitations under the License.
 */
 
 use super::*;
+use std::os::unix::fs::FileExt;
 use tempfile::TempDir;
 
 async fn create_test_engine() -> (FilesystemEngine, TempDir) {
@@ -41,6 +42,7 @@ async fn history_and_recovery_reads_reject_corrupt_metadata() {
         .unwrap();
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "corrupt".into(),
             application: "corrupt".into(),
             ..Default::default()
@@ -74,6 +76,7 @@ async fn finished_reads_skip_active_payloads_and_release_task_gates() {
         .unwrap();
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "scan".into(),
             application: "scan".into(),
             ..Default::default()
@@ -369,6 +372,7 @@ async fn test_application_deletion_waits_for_open_sessions() {
         .unwrap();
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "test-session".to_string(),
             application: "test-app".to_string(),
             ..Default::default()
@@ -465,6 +469,7 @@ async fn test_session_lifecycle() {
 
     // Create session
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: [("service".into(), "credential".into())].into(),
@@ -537,6 +542,7 @@ async fn test_task_lifecycle() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -680,6 +686,7 @@ async fn test_create_session_already_exists() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -726,6 +733,7 @@ async fn test_close_session_with_pending_tasks() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -794,6 +802,7 @@ async fn test_close_session_with_running_tasks() {
         .unwrap();
 
     let ssn_attr = SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -1031,6 +1040,7 @@ async fn engine_with_session(id: &str) -> (Arc<FilesystemEngine>, TempDir) {
         .unwrap();
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: id.to_string(),
             application: "test-app".to_string(),
             ..Default::default()
@@ -1183,6 +1193,7 @@ async fn test_create_session_rejects_empty_application() {
     let (engine, dir) = create_test_engine().await;
     let error = engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "empty-app".to_string(),
             application: String::new(),
             ..Default::default()
@@ -1279,6 +1290,7 @@ async fn test_restart_loads_entities_once() {
             .unwrap();
         engine
             .create_session(SessionAttributes {
+                recoverable: true,
                 id: "restart-ssn".to_string(),
                 application: "restart-app".to_string(),
                 ..Default::default()
@@ -1454,8 +1466,8 @@ async fn test_failed_commit_reports_error_and_retry_succeeds() {
         let entry = read_async!(shared);
         let path = dir.path().join("sessions/retry-commit/tasks.bin");
         // A read-only descriptor forces a task-record write failure.
-        *entry.files[Part::Tasks as usize].lock().unwrap() = Some(Arc::new(
-            super::super::payload::PayloadFile::open(&path, false).unwrap(),
+        *entry.payload.files()[Part::Tasks as usize].lock().unwrap() = Some(Arc::new(
+            super::super::payload::PayloadFile::new(std::fs::File::open(&path).unwrap()).unwrap(),
         ));
     }
     let error = engine
@@ -1465,7 +1477,7 @@ async fn test_failed_commit_reports_error_and_retry_succeeds() {
     assert!(matches!(error, FlameError::Storage(_)));
     assert!(error.to_string().contains("Failed to commit task record"));
     // Restore write access as a transient storage failure would recover.
-    *read_async!(shared).files[Part::Tasks as usize]
+    *read_async!(shared).payload.files()[Part::Tasks as usize]
         .lock()
         .unwrap() = None;
     let task = engine
@@ -1491,7 +1503,7 @@ async fn test_closed_session_retains_no_descriptors_and_stays_readable() {
         .await
         .unwrap();
     let shared = engine.session_entry("closing").unwrap();
-    assert!(read_async!(shared).files[Part::Tasks as usize]
+    assert!(read_async!(shared).payload.files()[Part::Tasks as usize]
         .lock()
         .unwrap()
         .is_some());
@@ -1499,7 +1511,8 @@ async fn test_closed_session_retains_no_descriptors_and_stays_readable() {
     engine.close_session("closing".to_string()).await.unwrap();
     let retained = |entry: &SessionEntry| {
         entry
-            .files
+            .payload
+            .files()
             .iter()
             .filter(|slot| slot.lock().unwrap().is_some())
             .count()
@@ -1596,7 +1609,7 @@ async fn test_session_entry_json_and_runtime_recovery() {
     let (_engine, dir) = engine_with_session("entry-json").await;
     let path = dir.path().join("sessions/entry-json/metadata");
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json.as_object().unwrap().len(), 16);
+    assert_eq!(json.as_object().unwrap().len(), 17);
     assert_eq!(json["volumes"], serde_json::json!({}));
     for field in ["dir", "commit", "tasks", "files"] {
         assert!(
@@ -1672,6 +1685,7 @@ async fn test_waiting_reader_rejects_deleted_entry_after_session_id_reuse() {
     deleting.await.unwrap();
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "reuse".into(),
             application: "test-app".into(),
             ..Default::default()
@@ -1758,6 +1772,7 @@ async fn session_lists_skip_entries_deleted_after_the_snapshot() {
     let (engine, _dir) = engine_with_session("deleted").await;
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "retained".into(),
             application: "test-app".into(),
             ..Default::default()
@@ -1806,6 +1821,7 @@ async fn session_metadata_loads_all_persisted_headers() {
     for id in ["older", "newer"] {
         engine
             .create_session(SessionAttributes {
+                recoverable: true,
                 id: id.into(),
                 application: "order".into(),
                 ..Default::default()
@@ -1833,6 +1849,7 @@ async fn task_metadata_filters_exact_ids() {
         .unwrap();
     engine
         .create_session(SessionAttributes {
+            recoverable: true,
             id: "tasks".into(),
             application: "tasks".into(),
             ..Default::default()
@@ -2086,4 +2103,116 @@ async fn concurrent_volume_case_aliases_reserve_one_canonical_name() {
         restarted.get_volume("WORKSPACE").await.unwrap(),
         Some(winner)
     );
+}
+
+#[tokio::test]
+async fn application_changes_do_not_read_unrelated_closed_task_history() {
+    let (engine, _directory) = create_test_engine().await;
+    for name in ["history-owner", "unrelated"] {
+        engine
+            .register_application(name.into(), ApplicationAttributes::default())
+            .await
+            .unwrap();
+    }
+    engine
+        .create_session(SessionAttributes {
+            id: "closed-history".into(),
+            application: "history-owner".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let task = engine
+        .create_task("closed-history".into(), None, None)
+        .await
+        .unwrap();
+    engine.close_session("closed-history".into()).await.unwrap();
+    fs::write(
+        engine.session_path("closed-history").join("tasks.bin"),
+        vec![0; engine.record_size],
+    )
+    .unwrap();
+    assert!(engine.get_task(task.gid()).await.is_err());
+
+    let updated = engine
+        .update_application(
+            "unrelated".into(),
+            ApplicationAttributes {
+                description: Some("updated without reading task history".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.description.as_deref(),
+        Some("updated without reading task history")
+    );
+    engine
+        .update_application_state("unrelated".into(), ApplicationState::Disabled)
+        .await
+        .unwrap();
+    engine.delete_application("unrelated".into()).await.unwrap();
+    assert!(engine.get_application("history-owner".into()).await.is_ok());
+}
+
+#[tokio::test]
+async fn memory_sessions_guard_only_their_own_application_lifecycle() {
+    let (engine, _directory) = create_test_engine().await;
+    for name in ["memory-owner", "unrelated"] {
+        engine
+            .register_application(name.into(), ApplicationAttributes::default())
+            .await
+            .unwrap();
+    }
+    engine
+        .create_session(SessionAttributes {
+            id: "memory-session".into(),
+            application: "memory-owner".into(),
+            recoverable: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(engine
+        .update_application("memory-owner".into(), ApplicationAttributes::default())
+        .await
+        .is_err());
+    engine
+        .update_application("unrelated".into(), ApplicationAttributes::default())
+        .await
+        .unwrap();
+    engine
+        .update_application_state("memory-owner".into(), ApplicationState::Disabled)
+        .await
+        .unwrap();
+    assert!(matches!(
+        engine.delete_application("memory-owner".into()).await,
+        Err(FlameError::InvalidState(_))
+    ));
+    engine.close_session("memory-session".into()).await.unwrap();
+    assert!(matches!(
+        engine.delete_application("memory-owner".into()).await,
+        Err(FlameError::InvalidState(_))
+    ));
+    engine
+        .update_application_state("memory-owner".into(), ApplicationState::Enabled)
+        .await
+        .unwrap();
+    engine
+        .update_application("memory-owner".into(), ApplicationAttributes::default())
+        .await
+        .unwrap();
+    engine
+        .update_application_state("memory-owner".into(), ApplicationState::Disabled)
+        .await
+        .unwrap();
+    engine
+        .delete_session("memory-session".into())
+        .await
+        .unwrap();
+    engine
+        .delete_application("memory-owner".into())
+        .await
+        .unwrap();
 }

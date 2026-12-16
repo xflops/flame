@@ -23,7 +23,7 @@ use stdng::lock_ptr;
 fn test_context() -> FlameClusterContext {
     FlameClusterContext {
         cluster: FlameCluster {
-            storage: "none".to_string(),
+            storage: crate::storage::tests::filesystem_url(),
             ..Default::default()
         },
         ..Default::default()
@@ -32,6 +32,7 @@ fn test_context() -> FlameClusterContext {
 
 fn create_session_attr(id: &str) -> SessionAttributes {
     SessionAttributes {
+        recoverable: true,
         volumes: Default::default(),
         batch_size: 1,
         tokens: Default::default(),
@@ -518,10 +519,16 @@ mod delete_executors {
     use crate::apis::{Executor, TaskState, VolumeMount};
 
     async fn running_executor(storage: &storage::StoragePtr) -> (Executor, i64) {
-        storage
-            .create_session(create_session_attr("cleanup-session"))
-            .await
-            .unwrap();
+        running_executor_with_recoverability(storage, true).await
+    }
+
+    async fn running_executor_with_recoverability(
+        storage: &storage::StoragePtr,
+        recoverable: bool,
+    ) -> (Executor, i64) {
+        let mut attr = create_session_attr("cleanup-session");
+        attr.recoverable = recoverable;
+        storage.create_session(attr).await.unwrap();
         storage
             .register_node(&create_test_node("cleanup-node"))
             .await
@@ -569,12 +576,13 @@ mod delete_executors {
     async fn lost_executor_requeues_running_task_during_suspension() {
         use crate::apis::SessionState;
 
-        let dir = tempfile::tempdir().unwrap();
-        for url in ["none".to_string(), format!("fs://{}", dir.path().display())] {
+        for recoverable in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
             let mut ctx = test_context();
-            ctx.cluster.storage = url;
+            ctx.cluster.storage = format!("fs://{}", dir.path().display());
             let storage = storage::new_ptr(&ctx).await.unwrap();
-            let (executor, task_id) = running_executor(&storage).await;
+            let (executor, task_id) =
+                running_executor_with_recoverability(&storage, recoverable).await;
             let session = "cleanup-session".to_string();
             storage
                 .update_session_state(session.clone(), SessionState::Suspending)
@@ -913,7 +921,7 @@ mod list_executors {
 async fn normalized_volume_maps_reach_executor_cache_and_clear_on_update() {
     let directory = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        crate::storage::tests::filesystem_url(),
         format!("fs://{}", directory.path().display()),
     ] {
         let mut ctx = test_context();

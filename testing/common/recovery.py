@@ -229,7 +229,7 @@ class Managers:
 
 
 @contextmanager
-def start_managers(tmp_path, storage="none"):
+def start_managers(tmp_path, storage="fs://sessions"):
     fsm = Path(os.environ.get("FLAME_E2E_FSM", ROOT / "target/debug/flame-session-manager")).resolve()
     fem = Path(os.environ.get("FLAME_E2E_FEM", ROOT / "target/debug/flame-executor-manager")).resolve()
     assert fsm.is_file() and fem.is_file(), "build FSM and FEM before running this test"

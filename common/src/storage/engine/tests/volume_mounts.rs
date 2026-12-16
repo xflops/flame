@@ -36,7 +36,9 @@ fn duplicate_mounts() -> HashMap<String, VolumeMount> {
 async fn executor_version_overflow_and_delete_are_handled_by_engine() {
     let directory = tempfile::tempdir().unwrap();
     let filesystem = format!("fs://{}", directory.path().display());
-    for url in ["none", filesystem.as_str()] {
+    for recoverable in [false, true] {
+        let filesystem = format!("{}/{}", filesystem, recoverable);
+        let url = filesystem.as_str();
         let engine = connect(url).await.unwrap();
         engine
             .create_node(&Node {
@@ -56,7 +58,7 @@ async fn executor_version_overflow_and_delete_are_handled_by_engine() {
             engine.update_executor(&executor).await,
             Err(FlameError::InvalidState(_))
         ));
-        if url != "none" {
+        if recoverable {
             assert_eq!(
                 engine
                     .get_executor(&executor.id)
@@ -94,10 +96,15 @@ fn session(volumes: HashMap<String, VolumeMount>) -> SessionAttributes {
 async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
     let directory = tempfile::tempdir().unwrap();
     let filesystem = format!("fs://{}", directory.path().display());
-    for url in ["none", filesystem.as_str()] {
+    for recoverable in [false, true] {
+        let filesystem = format!("{}/{}", filesystem, recoverable);
+        let url = filesystem.as_str();
         let engine = connect(url).await.unwrap();
         let created = engine
-            .create_session(session(mounts("WorkSpace")))
+            .create_session(SessionAttributes {
+                recoverable,
+                ..session(mounts("WorkSpace"))
+            })
             .await
             .unwrap();
         assert_eq!(created.id, "SessionCase");
@@ -112,7 +119,13 @@ async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
             created.volumes
         );
         let reopened = engine
-            .open_session("SessionCase".into(), Some(session(mounts("WORKSPACE"))))
+            .open_session(
+                "SessionCase".into(),
+                Some(SessionAttributes {
+                    recoverable,
+                    ..session(mounts("WORKSPACE"))
+                }),
+            )
             .await
             .unwrap();
         assert_eq!(reopened.volumes, created.volumes);
@@ -126,7 +139,13 @@ async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
         changed.get_mut("workspace").unwrap().read_only = false;
         assert!(matches!(
             engine
-                .open_session("SessionCase".into(), Some(session(changed)))
+                .open_session(
+                    "SessionCase".into(),
+                    Some(SessionAttributes {
+                        recoverable,
+                        ..session(changed)
+                    })
+                )
                 .await,
             Err(FlameError::InvalidConfig(_))
         ));
@@ -140,9 +159,15 @@ async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
             engine.get_session("RejectedSession".into()).await,
             Err(FlameError::NotFound(_))
         ));
-        if url != "none" {
+        if recoverable {
             let metadata: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(directory.path().join("sessions/SessionCase/metadata")).unwrap(),
+                &std::fs::read(
+                    directory
+                        .path()
+                        .join(recoverable.to_string())
+                        .join("sessions/SessionCase/metadata"),
+                )
+                .unwrap(),
             )
             .unwrap();
             assert!(metadata["volumes"].get("workspace").is_some());
@@ -164,7 +189,9 @@ async fn session_mount_keys_normalize_before_storage_and_spec_comparison() {
 async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
     let directory = tempfile::tempdir().unwrap();
     let filesystem = format!("fs://{}", directory.path().display());
-    for url in ["none", filesystem.as_str()] {
+    for recoverable in [false, true] {
+        let filesystem = format!("{}/{}", filesystem, recoverable);
+        let url = filesystem.as_str();
         let engine = connect(url).await.unwrap();
         engine
             .create_node(&Node {
@@ -201,11 +228,12 @@ async fn executor_mount_keys_normalize_before_create_update_and_recovery() {
             engine.create_executor(&changing).await,
             Err(FlameError::InvalidConfig(_))
         ));
-        if url != "none" {
+        if recoverable {
             let metadata: serde_json::Value = serde_json::from_slice(
                 &std::fs::read(
                     directory
                         .path()
+                        .join(recoverable.to_string())
                         .join("nodes/NodeCase/executors/ExecutorCase/metadata"),
                 )
                 .unwrap(),

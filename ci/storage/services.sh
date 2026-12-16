@@ -11,7 +11,7 @@ cluster_config() {
     esac
     jq -n --arg state "$STATE" --arg address "$address" --arg socket "$socket" --arg shim "$shim" '
         {cluster: {name: "storage-e2e", endpoint: ("https://" + $address + ":18080"),
-        advertise: $address, storage: ("fs://" + $state + "/metadata"),
+        advertise: $address,
         volumes: {nfs: ("unix://" + $state + "/" + $socket)},
         executors: {shims: [$shim], devices: [], volumes: {nfs: ("unix://" + $state + "/socket/csi.sock")}},
         tls: {cert_file: ($state + "/certs/server.crt"), key_file: ($state + "/certs/server.key"),

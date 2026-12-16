@@ -256,8 +256,7 @@ impl Storage {
                 if let Some(previous) = volumes.remove(name) {
                     let id = { lock_ptr!(previous.ptr)?.id.clone() };
                     event_result(
-                        self.event_manager
-                            .remove_events(EventScope::volume(id.clone())),
+                        self.remove_events(EventScope::volume(id.clone())),
                         "remove",
                         &id,
                     );
@@ -309,8 +308,7 @@ impl Storage {
                         if let Some(previous) = volumes.remove(&name) {
                             let id = { lock_ptr!(previous.ptr)?.id.clone() };
                             event_result(
-                                self.event_manager
-                                    .remove_events(EventScope::volume(id.clone())),
+                                self.remove_events(EventScope::volume(id.clone())),
                                 "remove",
                                 &id,
                             );
@@ -366,8 +364,7 @@ impl Storage {
         if result.is_ok() {
             volumes.remove(&name);
             event_result(
-                self.event_manager
-                    .remove_events(EventScope::volume(id.to_string())),
+                self.remove_events(EventScope::volume(id.to_string())),
                 "remove",
                 id,
             );
@@ -380,8 +377,7 @@ impl Storage {
                     if let Some(previous) = volumes.remove(&name) {
                         let id = { lock_ptr!(previous.ptr)?.id.clone() };
                         event_result(
-                            self.event_manager
-                                .remove_events(EventScope::volume(id.clone())),
+                            self.remove_events(EventScope::volume(id.clone())),
                             "remove",
                             &id,
                         );
@@ -397,11 +393,7 @@ impl Storage {
 
     pub(super) async fn setup_volume_events(&self, volume: &crate::apis::Volume) {
         let scope = EventScope::from(volume);
-        event_result(
-            self.event_manager.setup_events(scope.clone()),
-            "create",
-            &volume.id,
-        );
+        event_result(self.setup_events(scope.clone()), "create", &volume.id);
         // Metadata deletion can win before scope setup. Recheck afterwards so
         // delayed setup cannot leave events for an already deleted resource.
         match self.engine.get_volume(volume.name()).await {
@@ -410,11 +402,7 @@ impl Storage {
                     .as_ref()
                     .is_none_or(|current| current.id != volume.id) =>
             {
-                event_result(
-                    self.event_manager.remove_events(scope),
-                    "remove",
-                    &volume.id,
-                );
+                event_result(self.remove_events(scope), "remove", &volume.id);
             }
             Err(error) => tracing::error!(
                 "Failed to verify event scope for volume <{}>: {error}",
@@ -426,7 +414,7 @@ impl Storage {
 
     fn volume_with_events(&self, mut volume: crate::apis::Volume) -> crate::apis::Volume {
         volume.events = event_result(
-            self.event_manager.find_events(EventScope::from(&volume)),
+            self.find_events(EventScope::from(&volume)),
             "read",
             &volume.id,
         );
@@ -503,7 +491,7 @@ mod tests {
     #[tokio::test]
     async fn unrelated_volume_update_does_not_wait_for_another_entry() {
         let mut context = FlameClusterContext::default();
-        context.cluster.storage = "none".into();
+        context.cluster.storage = crate::storage::tests::filesystem_url();
         let storage = new_ptr(&context).await.unwrap();
         let first = storage.create_volume(&volume("first")).await.unwrap();
         let second = storage.create_volume(&volume("second")).await.unwrap();
@@ -537,7 +525,7 @@ mod tests {
     #[tokio::test]
     async fn delete_waits_for_same_volume_update() {
         let mut context = FlameClusterContext::default();
-        context.cluster.storage = "none".into();
+        context.cluster.storage = crate::storage::tests::filesystem_url();
         let storage = new_ptr(&context).await.unwrap();
         let volume = storage.create_volume(&volume("first")).await.unwrap();
         let entry = storage

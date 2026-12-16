@@ -76,6 +76,11 @@ fn test_load_data_resets_binding_executor_to_idle() -> Result<(), FlameError> {
         creation_time: Default::default(),
     };
     tokio_test::block_on(engine.create_node(&node))?;
+    tokio_test::block_on(engine.create_session(SessionAttributes {
+        id: "incomplete-session".into(),
+        application: "volatile-app".into(),
+        ..Default::default()
+    }))?;
 
     let stale_timestamp = Utc::now() - chrono::Duration::minutes(10);
     let binding_executor = Executor {
@@ -277,4 +282,66 @@ async fn load_data_restores_pending_task_affinity() -> Result<(), FlameError> {
         assert!(lock_ptr!(task)?.affinity.contains(&shared));
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn orphan_binding_preserves_ownership_and_blocks_reuse_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("fs://{}", dir.path().display());
+    let engine = connect(&url).await.unwrap();
+    let node = Node {
+        name: "orphan-node".into(),
+        state: NodeState::Ready,
+        ..Default::default()
+    };
+    engine.create_node(&node).await.unwrap();
+    engine
+        .create_executor(&Executor {
+            id: "orphan-executor".into(),
+            node: node.name.clone(),
+            application: "app".into(),
+            ssn_id: Some("lost-session".into()),
+            state: ExecutorState::Binding,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let storage = crate::storage::new_ptr(&create_test_context(&url))
+        .await
+        .unwrap();
+    storage.load_data().await.unwrap();
+    let executor = storage
+        .list_executors(None)
+        .await
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+    assert_eq!(executor.ssn_id.as_deref(), Some("lost-session"));
+    assert_eq!(executor.state, ExecutorState::Binding);
+    assert_eq!(
+        storage.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+    let spec = SessionAttributes {
+        id: "lost-session".into(),
+        application: "app".into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        storage.create_session(spec.clone()).await,
+        Err(FlameError::InvalidState(_))
+    ));
+    assert!(matches!(
+        storage
+            .open_session(spec.id.clone(), Some(spec.clone()))
+            .await,
+        Err(FlameError::InvalidState(_))
+    ));
+    assert!(matches!(
+        storage.open_session(spec.id.clone(), None).await,
+        Err(FlameError::NotFound(_))
+    ));
+    storage.delete_executor(executor.id).await.unwrap();
+    storage.create_session(spec).await.unwrap();
 }

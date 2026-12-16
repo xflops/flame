@@ -277,7 +277,7 @@ async fn volume_create_accepts_missing_driver_and_reconciliation_records_safe_fa
 #[tokio::test]
 async fn volume_create_accepts_none_storage_intent_without_contacting_csi() {
     let mut context = common::ctx::FlameClusterContext::default();
-    context.cluster.storage = "none".into();
+    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
     context
         .cluster
         .volumes
@@ -412,6 +412,7 @@ async fn volume_handlers_use_existing_frontend_validation_and_status_mapping() {
         .controller
         .storage()
         .create_session(apis::SessionAttributes {
+            recoverable: true,
             id: uuid::Uuid::new_v4().to_string(),
             application: "app".into(),
             volumes: std::collections::HashMap::from([(
@@ -535,6 +536,7 @@ async fn bind_response_requires_current_volume_reservation() {
     let session = flame
         .controller
         .create_session(apis::SessionAttributes {
+            recoverable: true,
             id: uuid::Uuid::new_v4().to_string(),
             application: "volume-app".into(),
             resreq: Some(apis::ResourceRequirement::default()),

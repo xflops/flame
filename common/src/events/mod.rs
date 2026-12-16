@@ -23,8 +23,8 @@ pub use fs::FsEventManager;
 pub use memory::MemoryEventManager;
 
 pub trait EventManager: Send + Sync {
-    /// Prepare the whole resource scope regardless of subject. Idempotent;
-    /// storage lives until `remove_events`.
+    /// Initialize this backend for the whole resource regardless of subject.
+    /// The module factory selects the backend using scope recoverability.
     fn setup_events(&self, scope: EventScope) -> Result<(), FlameError>;
     /// Recording requires setup; missing or retired scopes return NotFound.
     fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError>;
@@ -36,6 +36,38 @@ pub trait EventManager: Send + Sync {
 }
 
 pub type EventManagerPtr = Arc<dyn EventManager>;
+
+/// Construct the durable backend without opening resource history or creating files.
+pub fn new() -> Result<Arc<FsEventManager>, FlameError> {
+    Ok(Arc::new(FsEventManager::new(&derive_events_path())?))
+}
+
+fn derive_events_path() -> String {
+    if let Ok(test_dir) = std::env::var("FLAME_TEST_DIR") {
+        return std::path::Path::new(&test_dir)
+            .join("events")
+            .to_string_lossy()
+            .into_owned();
+    }
+    "events".to_string()
+}
+
+/// Select an unopened backend. The caller initializes history separately and
+/// retains the selected manager for the resource lifetime.
+pub fn connect(
+    durable: &FsEventManager,
+    scope: &EventScope,
+) -> Result<EventManagerPtr, FlameError> {
+    if scope.recoverable {
+        Ok(Arc::new(durable.unopened()?))
+    } else {
+        Ok(Arc::new(MemoryEventManager::new()))
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/path.rs"]
+mod path_tests;
 
 #[cfg(test)]
 mod tests {
@@ -613,5 +645,162 @@ mod tests {
         check_resource_lifecycle_requires_setup(
             &FsEventManager::new(directory.path().to_str().unwrap()).unwrap(),
         );
+    }
+
+    fn setup_events(path: &str, scope: EventScope) -> Result<EventManagerPtr, FlameError> {
+        let durable = Arc::new(FsEventManager::new(path)?);
+        let manager = connect(&durable, &scope)?;
+        manager.setup_events(scope)?;
+        Ok(manager)
+    }
+
+    fn remove_events(path: &str, scope: EventScope) -> Result<(), FlameError> {
+        let durable = Arc::new(FsEventManager::new(path)?);
+        connect(&durable, &scope)?.remove_events(scope)
+    }
+
+    #[test]
+    fn factory_returns_unopened_managers_and_cleanup_survives_corrupt_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events");
+        let scope = EventScope::session("unopened".into());
+        {
+            let durable = Arc::new(FsEventManager::new(path.to_str().unwrap()).unwrap());
+            let manager = connect(&durable, &scope).unwrap();
+            assert!(!path.exists());
+            assert!(matches!(
+                manager.record_event(scope.clone(), factory_event()),
+                Err(FlameError::NotFound(_))
+            ));
+            manager.setup_events(scope.clone()).unwrap();
+            manager
+                .record_event(scope.clone(), factory_event())
+                .unwrap();
+        }
+        let resource = path.join("session/unopened");
+        std::fs::write(resource.join("events.json"), b"{broken").unwrap();
+        let durable = Arc::new(FsEventManager::new(path.to_str().unwrap()).unwrap());
+        let manager = connect(&durable, &scope).unwrap();
+        assert!(manager.setup_events(scope.clone()).is_err());
+        manager.remove_events(scope.clone()).unwrap();
+        assert!(!resource.exists());
+        manager.setup_events(scope.clone()).unwrap();
+        assert!(manager.find_events(scope).unwrap().is_empty());
+    }
+
+    fn factory_event() -> Event {
+        Event {
+            code: 42,
+            message: Some("factory event".into()),
+            creation_time: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn unopened_cleanup_removes_corrupt_history_and_allows_fresh_setup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events");
+        let path = path.to_str().unwrap();
+        for scope in [
+            EventScope::session("closed".into()),
+            EventScope::volume("closed".into()),
+        ] {
+            {
+                let manager = setup_events(path, scope.clone()).unwrap();
+                manager
+                    .record_event(scope.clone(), factory_event())
+                    .unwrap();
+            }
+            let resource = std::path::Path::new(path)
+                .join(scope.kind.to_string())
+                .join(&scope.name);
+            std::fs::write(resource.join("events.json"), b"{broken").unwrap();
+            assert!(setup_events(path, scope.clone()).is_err());
+            remove_events(path, scope.clone()).unwrap();
+            assert!(!resource.exists());
+            remove_events(path, scope.clone()).unwrap();
+            let manager = setup_events(path, scope.clone()).unwrap();
+            assert!(manager.find_events(scope).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn unopened_cleanup_does_not_create_storage() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("absent");
+        for recoverable in [false, true] {
+            remove_events(
+                path.to_str().unwrap(),
+                EventScope::session("missing".into()).with_recoverable(recoverable),
+            )
+            .unwrap();
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn factory_initializes_ephemeral_events_without_filesystem_io() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events");
+        let scope = EventScope::session("ephemeral".into())
+            .with_recoverable(false)
+            .with_subject(7);
+        let manager = setup_events(path.to_str().unwrap(), scope.clone()).unwrap();
+        manager
+            .record_event(scope.clone(), factory_event())
+            .unwrap();
+        assert_eq!(manager.find_events(scope.root()).unwrap().len(), 1);
+        assert!(!path.exists());
+        manager.remove_events(scope.clone()).unwrap();
+        assert!(manager.find_events(scope.clone()).unwrap().is_empty());
+        assert!(matches!(
+            manager.record_event(scope, factory_event()),
+            Err(FlameError::NotFound(_))
+        ));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn factory_keeps_mixed_resource_events_in_the_selected_storage() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events");
+        let path = path.to_str().unwrap();
+        let memory = EventScope::session("ephemeral".into()).with_recoverable(false);
+        let durable = EventScope::session("durable".into()).with_subject(2);
+        let volume = EventScope::volume("ephemeral".into());
+        for scope in [&memory, &durable, &volume] {
+            let manager = setup_events(path, scope.clone()).unwrap();
+            manager
+                .record_event(scope.clone(), factory_event())
+                .unwrap();
+            assert_eq!(manager.find_events(scope.clone()).unwrap().len(), 1);
+        }
+        assert!(!directory.path().join("events/session/ephemeral").exists());
+        assert!(setup_events(path, memory.clone())
+            .unwrap()
+            .find_events(memory)
+            .unwrap()
+            .is_empty());
+        for scope in [durable, volume] {
+            let manager = setup_events(path, scope.clone()).unwrap();
+            assert_eq!(manager.find_events(scope).unwrap().len(), 1);
+        }
+    }
+    #[test]
+    fn factory_honors_nonrecoverable_volume_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events");
+        let scope = EventScope::volume("ephemeral-volume".into()).with_recoverable(false);
+        {
+            let manager = setup_events(path.to_str().unwrap(), scope.clone()).unwrap();
+            manager
+                .record_event(scope.clone(), factory_event())
+                .unwrap();
+            assert_eq!(manager.find_events(scope.clone()).unwrap().len(), 1);
+            assert!(!path.exists());
+        }
+        let restarted = setup_events(path.to_str().unwrap(), scope.clone()).unwrap();
+        assert!(restarted.find_events(scope).unwrap().is_empty());
+        assert!(!path.exists());
     }
 }

@@ -1126,3 +1126,56 @@ async fn mismatch_retains_executor_if_task_retry_fails() {
         TaskState::Pending
     );
 }
+
+#[tokio::test]
+async fn matching_inventory_with_missing_session_requires_cleanup() {
+    let storage = create_test_storage().await;
+    let controller = new_ptr(storage.clone());
+    let id = create_binding_executor(&controller, "lost-session-original").await;
+    let mut executor = controller.get_executor(id.clone()).unwrap();
+    executor.ssn_id = Some("lost-session".into());
+    executor.volumes.insert(
+        "data".into(),
+        common::apis::VolumeMount {
+            source: None,
+            mount_path: "/data".into(),
+            read_only: false,
+        },
+    );
+    storage.update_executor(&executor).await.unwrap();
+    let node = create_test_node("bind-node");
+    assert_eq!(
+        controller
+            .register_node(&node, std::slice::from_ref(&executor))
+            .await
+            .unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    controller.update_node(&node).await.unwrap();
+    let retained = controller.get_executor(id.clone()).unwrap();
+    assert_eq!(retained.ssn_id, executor.ssn_id);
+    assert_eq!(retained.volumes, executor.volumes);
+    assert_eq!(
+        storage.get_node(&node.name).unwrap().unwrap().state,
+        NodeState::NotReady
+    );
+    assert_eq!(
+        controller
+            .register_node(&node, std::slice::from_ref(&retained))
+            .await
+            .unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::InventoryMismatch
+    );
+    assert!(matches!(
+        controller.get_executor(id),
+        Err(FlameError::NotFound(_))
+    ));
+    assert_eq!(
+        controller.register_node(&node, &[]).await.unwrap(),
+        RegisterNodeResult::Ok
+    );
+}

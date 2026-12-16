@@ -18,10 +18,11 @@ use bytes::Bytes;
 #[tokio::test]
 async fn metadata_reads_preserve_full_history_and_closed_counters() {
     let directory = tempfile::tempdir().unwrap();
-    for url in [
-        "none".to_string(),
-        format!("fs://{}", directory.path().display()),
-    ] {
+    for recoverable in [false, true] {
+        let url = format!(
+            "fs://{}",
+            directory.path().join(recoverable.to_string()).display()
+        );
         let engine = connect(&url).await.unwrap();
         engine
             .register_application("app".into(), ApplicationAttributes::default())
@@ -29,6 +30,7 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
             .unwrap();
         engine
             .create_session(SessionAttributes {
+                recoverable,
                 id: "session".into(),
                 application: "app".into(),
                 common_data: Some(Bytes::from_static(b"common payload")),
@@ -70,6 +72,25 @@ async fn metadata_reads_preserve_full_history_and_closed_counters() {
         assert!(
             session.tasks.is_empty() && session.tasks_index.is_empty() && session.events.is_empty()
         );
+        if !recoverable {
+            assert!(matches!(
+                engine
+                    .find_task_metadata(&TaskFilter::by_session("session"))
+                    .await,
+                Err(FlameError::NotFound(_))
+            ));
+            assert!(matches!(
+                engine
+                    .get_task(TaskGID {
+                        ssn_id: "session".into(),
+                        task_id: 1
+                    })
+                    .await,
+                Err(FlameError::NotFound(_))
+            ));
+            engine.delete_session("session".into()).await.unwrap();
+            continue;
+        }
         let mut filter = TaskFilter::by_session_states("session", vec![TaskState::Succeed]);
         filter.ids = Some(vec![1, 3]);
         let tasks = engine.find_task_metadata(&filter).await.unwrap();

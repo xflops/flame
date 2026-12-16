@@ -19,7 +19,7 @@ use bytes::Bytes;
 async fn storage(url: &str, max: Option<usize>) -> Storage {
     let context = FlameClusterContext {
         cluster: crate::ctx::FlameCluster {
-            storage: "none".into(),
+            storage: crate::storage::tests::filesystem_url(),
             limits: crate::ctx::FlameLimits {
                 max_sessions: max,
                 ..Default::default()
@@ -43,7 +43,7 @@ fn attributes(id: &str) -> SessionAttributes {
 
 #[tokio::test]
 async fn close_retains_the_same_session_pointer_without_task_indexes() {
-    let storage = storage("none", Some(1)).await;
+    let storage = storage(&crate::storage::tests::filesystem_url(), Some(1)).await;
     storage
         .create_session(SessionAttributes {
             common_data: Some(Bytes::from_static(b"common")),
@@ -98,7 +98,7 @@ async fn close_retains_the_same_session_pointer_without_task_indexes() {
 
 #[tokio::test]
 async fn open_admission_is_atomic_for_creation_resume_and_close() {
-    let storage = Arc::new(storage("none", Some(1)).await);
+    let storage = Arc::new(storage(&crate::storage::tests::filesystem_url(), Some(1)).await);
     let barrier = Arc::new(tokio::sync::Barrier::new(3));
     let mut jobs = Vec::new();
     for id in ["first", "second"] {
@@ -223,7 +223,7 @@ async fn recovery_keeps_all_sessions_and_skips_closed_task_payloads() {
 
 #[tokio::test]
 async fn lists_project_metadata_and_internal_queries_are_complete() {
-    let storage = storage("none", None).await;
+    let storage = storage(&crate::storage::tests::filesystem_url(), None).await;
     for i in 0..105 {
         storage
             .create_session(attributes(&format!("s-{i:03}")))
@@ -275,7 +275,7 @@ async fn lists_project_metadata_and_internal_queries_are_complete() {
 
 #[tokio::test]
 async fn resource_pages_preserve_state_priority_and_creation_order() {
-    let storage = storage("none", None).await;
+    let storage = storage(&crate::storage::tests::filesystem_url(), None).await;
     let old = chrono::DateTime::from_timestamp(10, 0).unwrap();
     let new = chrono::DateTime::from_timestamp(20, 0).unwrap();
     for name in ["old-enabled", "new-disabled"] {
@@ -411,7 +411,10 @@ async fn resource_pages_preserve_state_priority_and_creation_order() {
 #[tokio::test]
 async fn node_first_registration_time_survives_reregistration() {
     let dir = tempfile::tempdir().unwrap();
-    for url in ["none".to_string(), format!("fs://{}", dir.path().display())] {
+    for url in [
+        crate::storage::tests::filesystem_url(),
+        format!("fs://{}", dir.path().display()),
+    ] {
         let storage = storage(&url, None).await;
         let mut node = Node {
             name: "registration-time".into(),

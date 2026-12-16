@@ -61,13 +61,15 @@ environment and from a `.env` file in the current directory (the environment win
 | `FLAME_ENDPOINT` | `http://127.0.0.1:8080` |
 | `FLAME_RESREQ` | `cpu=1,mem=2g` |
 | `FLAME_POLICIES` | `priority drf das` |
-| `FLAME_STORAGE` | `fs://<prefix>/data` |
 | `FLAME_SHIMS` | `host` |
 | `FLAME_MAX_EXECUTORS` | `128` |
 | `FLAME_SYSTEM_RESOURCE` | unset; e.g. `cpu=2,mem=4g` holds that much back from executors for system daemons |
 | `FLAME_CACHE_ENDPOINT` | `grpc://127.0.0.1:9090` |
 | `FLAME_CACHE_ADVERTISE` | `lo` |
 | `FLAME_CACHE_STORAGE` | `<prefix>/data/cache` |
+
+The generated config omits `cluster.storage`, using `$FLAME_HOME/data/`
+(`<prefix>/data/`). Set `cluster.storage` in that file to use a custom directory.
 
 For a real cluster set at least `FLAME_ENDPOINT` (the head's address), `FLAME_CACHE_ENDPOINT` and
 `FLAME_CACHE_ADVERTISE` (the worker's interface), or edit the file afterwards; the site administrator owns

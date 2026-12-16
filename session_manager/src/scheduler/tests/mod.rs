@@ -140,6 +140,7 @@ fn assert_dispatch_reuses_idle_executors(task_counts: &[usize]) -> Result<(), Fl
     for task_count in task_counts {
         let ssn_id = format!("reuse-idle-{}", Uuid::new_v4());
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             volumes: Default::default(),
             batch_size: 1,
             id: ssn_id.clone(),
@@ -216,6 +217,7 @@ fn dispatch_binds_the_emptier_executor(both_hold_wanted: bool) -> Result<bool, F
     )?;
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: "das-empty-cache".to_string(),
             application: "flmtest".to_string(),
             resreq: Some(ResourceRequirement {
@@ -285,6 +287,7 @@ fn dispatch_binds_the_executor_idle_longest() -> Result<bool, FlameError> {
     )?;
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: "das-idle-longest".to_string(),
             application: "flmtest".to_string(),
             resreq: Some(ResourceRequirement {
@@ -342,6 +345,7 @@ fn gang_dispatch(batch_size: u32, idle: usize) -> Result<usize, FlameError> {
     )?;
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: format!("gang-{}", Uuid::new_v4()),
             application: "flmtest".to_string(),
             batch_size,
@@ -386,6 +390,7 @@ fn gang_cycles(batch_size: u32, idle: usize, cycles: usize) -> Result<(usize, us
     )?;
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: format!("gang-{}", Uuid::new_v4()),
             application: "flmtest".to_string(),
             batch_size,
@@ -442,6 +447,7 @@ fn competing_gangs(policies: &[&str], size: u32, cycles: usize) -> Result<Vec<us
     for _ in 0..2 {
         let session =
             tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+                recoverable: true,
                 id: format!("gang-{}", Uuid::new_v4()),
                 application: "flmtest".to_string(),
                 batch_size: size,
@@ -508,6 +514,7 @@ fn executors_held(
     tokio_test::block_on(controller.storage().register_node(&node))?;
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: format!("kept-warm-{}", Uuid::new_v4()),
             application: "flmtest".to_string(),
             batch_size,
@@ -561,6 +568,7 @@ fn cycle(controller: &ControllerPtr, options: &PluginsOptions) -> Result<(), Fla
 fn session_with_task(controller: &ControllerPtr) -> Result<common::apis::Session, FlameError> {
     let session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: format!("ready-nodes-{}", Uuid::new_v4()),
             application: "flmtest".to_string(),
             resreq: Some(ResourceRequirement {
@@ -590,6 +598,7 @@ fn instance_limit_env(
     )?;
     let session_id = format!("instance-limit-{}", Uuid::new_v4());
     tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+        recoverable: true,
         id: session_id.clone(),
         application: "flmtest".to_string(),
         max_instances: session_max,
@@ -683,6 +692,7 @@ fn assert_application_limit_spans_sessions(
     tokio_test::block_on(controller.create_task(session_id.clone(), None, None))?;
     let second_session =
         tokio_test::block_on(controller.create_session(common::apis::SessionAttributes {
+            recoverable: true,
             id: format!("instance-limit-second-{}", Uuid::new_v4()),
             application: "flmtest".to_string(),
             max_instances: None,

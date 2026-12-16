@@ -5,7 +5,6 @@ cluster:
   resreq: "cpu=1,mem=1g"
   policies:
     - priority
-  storage: none
   schedule_interval: 100
   executors:
     # flmbox is a host shim application: this manager runs both shims; the first is the default.

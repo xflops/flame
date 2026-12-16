@@ -21,6 +21,7 @@ impl Session {
     /// Project list metadata without copying task maps, payloads, credentials or events.
     pub fn metadata(&self) -> Self {
         Self {
+            recoverable: self.recoverable,
             id: self.id.clone(),
             application: self.application.clone(),
             volumes: self.volumes.clone(),
@@ -116,6 +117,11 @@ impl Session {
     }
 
     pub fn validate_spec(&self, attr: &SessionAttributes) -> Result<(), FlameError> {
+        if self.recoverable != attr.recoverable {
+            return Err(FlameError::InvalidConfig(
+                "session spec mismatch: recoverable differs".into(),
+            ));
+        }
         if self.application != attr.application {
             return Err(FlameError::InvalidConfig(format!(
                 "session <{}> spec mismatch: application differs (expected '{}', got '{}')",

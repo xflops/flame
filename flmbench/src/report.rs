@@ -22,6 +22,7 @@ use crate::workload::Burst;
 
 #[derive(Debug, Serialize)]
 pub struct Config {
+    pub recoverable: bool,
     pub sessions: usize,
     pub tasks_per_session: usize,
     pub rounds: usize,
@@ -35,6 +36,7 @@ pub struct Config {
 impl From<&Cli> for Config {
     fn from(cli: &Cli) -> Self {
         Self {
+            recoverable: cli.recoverable,
             sessions: cli.sessions,
             tasks_per_session: cli.tasks,
             rounds: cli.rounds,
@@ -271,6 +273,7 @@ mod tests {
         let cli = Cli::try_parse_from(["flmbench", "-s", "2", "-t", "50"]).unwrap();
         let report = Report::new(&cli, vec![round(1, 100, 500)]);
         let value: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+        assert_eq!(value["config"]["recoverable"], true);
         assert_eq!(value["config"]["sessions"], 2);
         assert_eq!(value["config"]["tasks_per_session"], 50);
         assert_eq!(value["rounds"][0]["kind"], "cold");

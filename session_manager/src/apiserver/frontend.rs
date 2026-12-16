@@ -614,6 +614,7 @@ impl Frontend for Flame {
         let attr = SessionAttributes {
             id: ssn_id,
             application: ssn_spec.application,
+            recoverable: ssn_spec.recoverable.unwrap_or(true),
             common_data: ssn_spec.common_data.map(apis::CommonData::from),
             tokens: ssn_spec.tokens,
             volumes: ssn_spec
@@ -687,6 +688,7 @@ impl Frontend for Flame {
                 Some(SessionAttributes {
                     id: ssn_id.clone(),
                     application: ssn_spec.application,
+                    recoverable: ssn_spec.recoverable.unwrap_or(true),
                     common_data: ssn_spec.common_data.map(apis::CommonData::from),
                     tokens: ssn_spec.tokens,
                     volumes: ssn_spec

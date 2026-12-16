@@ -16,11 +16,7 @@ use bytes::Bytes;
 
 async fn engine(kind: &str) -> (EnginePtr, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let url = if kind == "none" {
-        "none".to_string()
-    } else {
-        format!("fs://{}", dir.path().display())
-    };
+    let url = format!("fs://{}", dir.path().display());
     let engine = connect(&url).await.unwrap();
     engine
         .register_application("history".into(), ApplicationAttributes::default())
@@ -29,6 +25,7 @@ async fn engine(kind: &str) -> (EnginePtr, tempfile::TempDir) {
     engine
         .create_session(SessionAttributes {
             id: "history".into(),
+            recoverable: kind != "memory",
             application: "history".into(),
             ..Default::default()
         })
@@ -39,7 +36,7 @@ async fn engine(kind: &str) -> (EnginePtr, tempfile::TempDir) {
 
 #[tokio::test]
 async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks() {
-    for kind in ["fs", "none"] {
+    for kind in ["fs", "memory"] {
         let (engine, _dir) = engine(kind).await;
         for state in [TaskState::Succeed, TaskState::Failed, TaskState::Cancelled] {
             let task = engine
@@ -141,8 +138,8 @@ async fn finished_reads_return_all_terminal_tasks_and_recovery_reads_all_tasks()
 }
 
 #[tokio::test]
-async fn none_retains_task_records_and_payloads_after_completion() {
-    let (engine, _dir) = engine("none").await;
+async fn nonrecoverable_retains_task_records_and_payloads_after_completion() {
+    let (engine, _dir) = engine("memory").await;
     assert!(matches!(
         engine.create_task("missing".into(), None, None).await,
         Err(FlameError::NotFound(_))
@@ -208,8 +205,16 @@ async fn none_retains_task_records_and_payloads_after_completion() {
         2
     );
     let metadata = engine.get_session("history".into()).await.unwrap();
-    assert_eq!(metadata.task_counts.failed, 1);
-    assert_eq!(metadata.task_counts.cancelled, 1);
+    // Both modes return session headers while open; authoritative history is
+    // available through task records and final counters are rebuilt on close.
+    assert_eq!(
+        engine.get_task(finished.gid()).await.unwrap().state,
+        TaskState::Failed
+    );
+    assert_eq!(
+        engine.get_task(terminal_state.gid()).await.unwrap().state,
+        TaskState::Cancelled
+    );
     assert!(metadata.tasks.is_empty());
     assert!(metadata.tasks_index.is_empty());
 
@@ -258,7 +263,7 @@ async fn none_retains_task_records_and_payloads_after_completion() {
 
 #[tokio::test]
 async fn updates_use_engine_records_instead_of_cached_fields() {
-    for kind in ["fs", "none"] {
+    for kind in ["fs", "memory"] {
         let (engine, _dir) = engine(kind).await;
         let created = engine
             .create_task(
@@ -306,7 +311,7 @@ async fn updates_use_engine_records_instead_of_cached_fields() {
 
 #[tokio::test]
 async fn close_returns_final_counts_and_repeated_close_keeps_them() {
-    for kind in ["fs", "none"] {
+    for kind in ["fs", "memory"] {
         let (engine, _dir) = engine(kind).await;
         let mut running = None;
         for state in [
@@ -330,7 +335,7 @@ async fn close_returns_final_counts_and_repeated_close_keeps_them() {
             engine.close_session("history".into()).await.is_err(),
             "{kind}"
         );
-        if kind != "none" {
+        if kind != "memory" {
             assert!(
                 !engine
                     .get_session("history".into())
@@ -358,13 +363,17 @@ async fn close_returns_final_counts_and_repeated_close_keeps_them() {
             "{kind}"
         );
         for task_id in [1, 2] {
-            let task = engine
+            let result = engine
                 .get_task(TaskGID {
                     ssn_id: "history".into(),
                     task_id,
                 })
-                .await
-                .unwrap();
+                .await;
+            if kind == "memory" {
+                assert!(matches!(result, Err(FlameError::NotFound(_))));
+                continue;
+            }
+            let task = result.unwrap();
             assert_eq!(task.state, TaskState::Cancelled, "{kind}");
             assert_eq!(task.version, 3, "{kind}");
             assert!(task.completion_time.is_some(), "{kind}");
@@ -378,7 +387,7 @@ async fn close_returns_final_counts_and_repeated_close_keeps_them() {
 
 #[tokio::test]
 async fn close_and_running_transition_are_serialized() {
-    for kind in ["fs", "none"] {
+    for kind in ["fs", "memory"] {
         let (engine, _dir) = engine(kind).await;
         let task = engine
             .create_task("history".into(), None, None)
@@ -389,15 +398,20 @@ async fn close_and_running_transition_are_serialized() {
             engine.update_task_state(task.clone(), TaskState::Running, None)
         );
         assert_ne!(close.is_ok(), launch.is_ok(), "{kind}");
-        let stored = engine.get_task(task.gid()).await.unwrap();
+        let stored = engine.get_task(task.gid()).await;
         if close.is_ok() {
-            assert_eq!(stored.state, TaskState::Cancelled);
+            if kind == "memory" {
+                assert!(matches!(stored, Err(FlameError::NotFound(_))));
+                assert_eq!(close.unwrap().task_counts.cancelled, 1);
+            } else {
+                assert_eq!(stored.unwrap().state, TaskState::Cancelled);
+            }
             assert!(engine
                 .create_task("history".into(), None, None)
                 .await
                 .is_err());
         } else {
-            assert_eq!(stored.state, TaskState::Running);
+            assert_eq!(stored.unwrap().state, TaskState::Running);
             assert!(!engine
                 .get_session("history".into())
                 .await

@@ -501,6 +501,7 @@ async fn warmup_without_pending_tasks_works_with_each_demand_policy() {
                 .unwrap();
             let session = controller
                 .create_session(SessionAttributes {
+                    recoverable: true,
                     id: "warmup".into(),
                     application: "app".into(),
                     min_instances: 3,

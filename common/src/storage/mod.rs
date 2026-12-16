@@ -43,7 +43,9 @@ use crate::apis::{
     SessionFilter, TaskFilter,
 };
 
-use crate::events::{EventManagerPtr, FsEventManager, MemoryEventManager};
+#[cfg(test)]
+use crate::events::MemoryEventManager;
+use crate::events::{self, EventManagerPtr, FsEventManager};
 use crate::storage::engine::EnginePtr;
 
 mod engine;
@@ -102,18 +104,14 @@ pub struct Storage {
     nodes: MutexPtr<HashMap<String, NodePtr>>,
     applications: MutexPtr<HashMap<String, ApplicationPtr>>,
     volumes: AsyncPtr<HashMap<String, Arc<VolumeEntry>>>,
-    event_manager: EventManagerPtr,
+    durable_event_manager: Arc<FsEventManager>,
+    event_managers: MutexPtr<HashMap<EventScope, EventManagerPtr>>,
+    #[cfg(test)]
+    event_manager: Option<EventManagerPtr>,
     max_sessions: Option<AsyncPtr<usize>>,
 }
 
 pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameError> {
-    let event_manager: EventManagerPtr = if config.cluster.storage == "none" {
-        Arc::new(MemoryEventManager::new())
-    } else {
-        let events_path = derive_events_path(&config.cluster.storage);
-        Arc::new(FsEventManager::new(&events_path)?)
-    };
-
     Ok(Arc::new(Storage {
         context: config.clone(),
         engine: engine::connect(&config.cluster.storage).await?,
@@ -122,23 +120,82 @@ pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameEr
         nodes: stdng::new_ptr(HashMap::new()),
         applications: stdng::new_ptr(HashMap::new()),
         volumes: stdng::async_ptr(HashMap::new()),
-        event_manager,
+        durable_event_manager: events::new()?,
+        event_managers: stdng::new_ptr(HashMap::new()),
+        #[cfg(test)]
+        event_manager: None,
         max_sessions: config.cluster.limits.max_sessions.map(stdng::async_ptr),
     }))
 }
 
-fn derive_events_path(_storage_url: &str) -> String {
-    if let Ok(test_dir) = std::env::var("FLAME_TEST_DIR") {
-        return std::path::Path::new(&test_dir)
-            .join("events")
-            .to_string_lossy()
-            .to_string();
+impl Storage {
+    /// Retain the module-selected manager for the lifetime of this resource.
+    /// Resource lifecycle gates serialize setup/removal; registry guards never
+    /// span backend initialization or filesystem I/O.
+    fn setup_events(&self, scope: EventScope) -> Result<(), FlameError> {
+        #[cfg(test)]
+        if let Some(manager) = &self.event_manager {
+            manager.setup_events(scope.clone())?;
+            lock_ptr!(self.event_managers)?.insert(scope.root(), manager.clone());
+            return Ok(());
+        }
+        let scope = scope.root();
+        {
+            let managers = lock_ptr!(self.event_managers)?;
+            if let Some((existing, _)) = managers.get_key_value(&scope) {
+                ensure!(
+                    existing.recoverable == scope.recoverable,
+                    FlameError::InvalidConfig("event scope recoverability cannot change".into())
+                )?;
+                return Ok(());
+            }
+        }
+        let manager = events::connect(&self.durable_event_manager, &scope)?;
+        manager.setup_events(scope.clone())?;
+        let mut managers = lock_ptr!(self.event_managers)?;
+        if let Some((existing, _)) = managers.get_key_value(&scope) {
+            ensure!(
+                existing.recoverable == scope.recoverable,
+                FlameError::InvalidConfig("event scope recoverability cannot change".into())
+            )?;
+        } else {
+            managers.insert(scope, manager);
+        }
+        Ok(())
     }
 
-    "events".to_string()
-}
+    fn event_manager(&self, scope: &EventScope) -> Result<Option<EventManagerPtr>, FlameError> {
+        #[cfg(test)]
+        if let Some(manager) = &self.event_manager {
+            return Ok(Some(manager.clone()));
+        }
+        Ok(lock_ptr!(self.event_managers)?.get(&scope.root()).cloned())
+    }
 
-impl Storage {
+    fn find_events(&self, scope: EventScope) -> Result<Vec<Event>, FlameError> {
+        match self.event_manager(&scope)? {
+            Some(manager) => manager.find_events(scope),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn remove_events(&self, scope: EventScope) -> Result<(), FlameError> {
+        let Some(manager) = self.event_manager(&scope)? else {
+            return events::connect(&self.durable_event_manager, &scope)?.remove_events(scope);
+        };
+        // A backend retires reads/writes even when unlinking fails. Keep its
+        // pointer on failure so a later removal retries the physical cleanup.
+        manager.remove_events(scope.clone())?;
+        let mut managers = lock_ptr!(self.event_managers)?;
+        if managers
+            .get(&scope.root())
+            .is_some_and(|current| Arc::ptr_eq(current, &manager))
+        {
+            managers.remove(&scope.root());
+        }
+        Ok(())
+    }
+
     /// Find volume metadata without events, preserving filtering and paging.
     pub async fn find_volume_metadata(
         &self,
@@ -237,13 +294,13 @@ impl Storage {
             let mut session = self.engine.get_session(metadata.id.clone()).await?;
             if session.is_closed() {
                 event_result(
-                    self.event_manager.remove_events(EventScope::from(&session)),
+                    self.remove_events(EventScope::from(&session)),
                     "remove",
                     &session.id,
                 );
             } else {
                 event_result(
-                    self.event_manager.setup_events(EventScope::from(&session)),
+                    self.setup_events(EventScope::from(&session)),
                     "create",
                     &session.id,
                 );
@@ -289,23 +346,33 @@ impl Storage {
 
         let executor_list = self.engine.find_executors(None).await?;
         for executor in executor_list {
+            let orphan = match executor.ssn_id.as_ref() {
+                Some(id) => !self.sessions.lock().await.contains_key(id),
+                None => false,
+            };
+            if orphan {
+                self.update_node_state(&executor.node, NodeState::NotReady)
+                    .await?;
+            }
             // Reset executors stuck in Binding state back to Idle.
             // Binding is a transitional state during the binding handshake.
             // If session manager restarted mid-binding, the binding was never completed,
             // so the executor should return to Idle for re-scheduling.
-            let executor =
-                if executor.state == ExecutorState::Binding && executor.volumes.is_empty() {
-                    tracing::warn!(
-                        "Executor <{}> was in Binding state during recovery, resetting to Idle",
-                        executor.id
-                    );
-                    let mut recovered = executor.clone();
-                    recovered.set_state(ExecutorState::Idle);
-                    recovered.ssn_id = None;
-                    self.engine.update_executor(&recovered).await?
-                } else {
-                    executor
-                };
+            let executor = if !orphan
+                && executor.state == ExecutorState::Binding
+                && executor.volumes.is_empty()
+            {
+                tracing::warn!(
+                    "Executor <{}> was in Binding state during recovery, resetting to Idle",
+                    executor.id
+                );
+                let mut recovered = executor.clone();
+                recovered.set_state(ExecutorState::Idle);
+                recovered.ssn_id = None;
+                self.engine.update_executor(&recovered).await?
+            } else {
+                executor
+            };
 
             let mut exe_map = lock_ptr!(self.executors)?;
             exe_map.insert(
@@ -565,12 +632,10 @@ impl Storage {
         Ok(deleted_executor_ids)
     }
 
-    /// A closed session may be deleted before its executors finish unbinding.
-    /// Hold the session directory during admission so old bindings cannot
-    /// resolve to a new session with the same ID.
+    /// An absent session cannot reuse an ID still owned by an old executor.
     fn ensure_session_id_available(&self, id: &str) -> Result<(), FlameError> {
-        let executors = lock_ptr!(self.executors)?;
-        for entry in executors.values() {
+        let entries: Vec<_> = lock_ptr!(self.executors)?.values().cloned().collect();
+        for entry in entries {
             ensure!(
                 lock_ptr!(entry.ptr)?.ssn_id.as_deref() != Some(id),
                 FlameError::InvalidState(format!("session <{id}> still has an executor binding"))
@@ -590,11 +655,11 @@ impl Storage {
             !directory.contains_key(&attr.id),
             FlameError::AlreadyExist(format!("session <{}>", attr.id))
         )?;
-        Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
         self.ensure_session_id_available(&attr.id)?;
+        Self::ensure_open_capacity(limit.as_deref(), directory.values())?;
         let session = self.engine.create_session(attr).await?;
         event_result(
-            self.event_manager.setup_events(EventScope::from(&session)),
+            self.setup_events(EventScope::from(&session)),
             "create",
             &session.id,
         );
@@ -650,12 +715,13 @@ impl Storage {
         session.version = persisted.version;
         session.completion_time = persisted.completion_time;
         session.task_counts = persisted.task_counts;
+        session.common_data = persisted.common_data.clone();
+        session.tokens = persisted.tokens.clone();
         session.tasks.clear();
         session.tasks_index.clear();
         session.events.clear();
         event_result(
-            self.event_manager
-                .remove_events(EventScope::session(id.to_string())),
+            self.remove_events(EventScope::from(&*session)),
             "remove",
             id,
         );
@@ -728,12 +794,7 @@ impl Storage {
         let guard = self.lock_session(&id).await?;
         let shared = guard.clone();
         let mut session = lock_ptr!(shared)?.clone();
-        session.events = event_result(
-            self.event_manager
-                .find_events(EventScope::session(id.clone())),
-            "load",
-            &id,
-        );
+        session.events = event_result(self.find_events(EventScope::from(&session)), "load", &id);
         Ok(session)
     }
 
@@ -841,11 +902,7 @@ impl Storage {
         if let Some(attr) = spec {
             ssn.validate_spec(attr)?;
         }
-        event_result(
-            self.event_manager.setup_events(EventScope::from(ssn)),
-            "create",
-            &ssn.id,
-        );
+        event_result(self.setup_events(EventScope::from(ssn)), "create", &ssn.id);
         Ok(ssn.clone())
     }
 
@@ -869,8 +926,7 @@ impl Storage {
             FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
         )?;
         let previous = self.session_for_removal(shared)?;
-        self.event_manager
-            .remove_events(EventScope::from(&previous))?;
+        self.remove_events(EventScope::from(&previous))?;
         let removed = match self.engine.delete_session(previous.id.clone()).await {
             Ok(session) => session,
             Err(FlameError::NotFound(_)) => previous,
@@ -895,8 +951,7 @@ impl Storage {
             FlameError::NotFound(format!("Session <{id}> was removed or replaced"))
         )?;
         let previous = self.session_for_removal(shared)?;
-        self.event_manager
-            .remove_events(EventScope::from(&previous))?;
+        self.remove_events(EventScope::from(&previous))?;
         match self.engine.stale_session(previous.id.clone()).await {
             Ok(()) | Err(FlameError::NotFound(_)) => {}
             Err(error) => return Err(error),
@@ -1082,8 +1137,9 @@ impl Storage {
             ssn.update_task(&task)?;
         }
 
+        let event_scope = EventScope::from(&*lock_ptr!(ssn)?).with_subject(task.id);
         self.record_event(
-            EventScope::from(&task),
+            event_scope,
             Event {
                 code: task.state.into(),
                 message: Some(format!("Task was created with state <{:?}>", task.state)),
@@ -1097,11 +1153,14 @@ impl Storage {
 
     pub async fn get_task(&self, ssn_id: SessionID, id: TaskID) -> Result<Task, FlameError> {
         let mut task = self.get_task_metadata(ssn_id, id).await?;
-        task.events = event_result(
-            self.event_manager.find_events(EventScope::from(task.gid())),
-            "load",
-            &task.ssn_id,
-        );
+        let event_scope = {
+            let sessions = self.sessions.lock().await;
+            match sessions.get(&task.ssn_id) {
+                Some(entry) => EventScope::from(&*lock_ptr!(entry.ptr)?).with_subject(task.id),
+                None => EventScope::from(task.gid()),
+            }
+        };
+        task.events = event_result(self.find_events(event_scope), "load", &task.ssn_id);
         Ok(task)
     }
 
@@ -1306,8 +1365,9 @@ impl Storage {
             }
         };
 
+        let event_scope = EventScope::from(&*lock_ptr!(ssn)?).with_subject(updated_task.id);
         self.record_event(
-            EventScope::from(updated_task.gid()),
+            event_scope,
             Event {
                 code: task_state.into(),
                 message: Some(format!("Task state was updated to <{:?}>", task_state)),
@@ -1363,8 +1423,9 @@ impl Storage {
             _ => format!("Task was completed with state <{:?}>", task_state),
         };
 
+        let event_scope = EventScope::from(&*lock_ptr!(ssn)?).with_subject(updated_task.id);
         self.record_event(
-            EventScope::from(updated_task.gid()),
+            event_scope,
             Event {
                 code: updated_task.state.into(),
                 message: Some(event_message),
@@ -1610,7 +1671,13 @@ impl Storage {
     pub async fn record_event(&self, scope: EventScope, event: Event) -> Result<(), FlameError> {
         trace_fn!("Storage::record_event");
         let scope_name = scope.name.clone();
-        match self.event_manager.record_event(scope, event) {
+        let result = match self.event_manager(&scope)? {
+            Some(manager) => manager.record_event(scope, event),
+            None => Err(FlameError::NotFound(
+                "Event scope is not initialized".into(),
+            )),
+        };
+        match result {
             // A late diagnostic must not recreate a removed scope.
             Err(FlameError::NotFound(_)) => {}
             result => event_result(result, "record", &scope_name),

@@ -32,7 +32,7 @@ async fn registration_preserves_live_inventory_for_all_storage_engines() {
     use crate::ctx::{FlameCluster, FlameClusterContext};
     let dir = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        crate::storage::tests::filesystem_url(),
         format!("fs://{}", dir.path().join("inventory-fs").display()),
     ] {
         let config = FlameClusterContext {
@@ -79,7 +79,7 @@ async fn release_node_enforces_safety_without_a_controller() {
 
     let dir = tempfile::tempdir().unwrap();
     for url in [
-        "none".to_string(),
+        crate::storage::tests::filesystem_url(),
         format!("fs://{}", dir.path().join("fs").display()),
     ] {
         let config = FlameClusterContext {

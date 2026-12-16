@@ -20,9 +20,10 @@ from flamepy.core.types import SessionAttributes
 
 
 class FakeSession:
-    def __init__(self, session_id="ssn-1", application="flmbox", common_data=None):
+    def __init__(self, session_id="ssn-1", application="flmbox", common_data=None, recoverable=True):
         self.id = session_id
         self.application = application
+        self.recoverable = recoverable
         self._common_data = common_data
         self.closed = False
         self.invoked = []
@@ -47,6 +48,21 @@ class FakeSession:
 
 def create_from_options(application, common_data=None, **kwargs):
     return FakeSession(common_data=common_data)
+
+
+@pytest.mark.parametrize("recoverable", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+def test_recovery_mode_exposes_effective_core_value(recoverable, existing):
+    core = FakeSession(common_data=_encode_options(_SessionOptions(image="python:3.12-slim")), recoverable=recoverable)
+    with patch("flamepy.agent.session._create_core_session", return_value=core), patch("flamepy.agent.session._open_core_session", return_value=core):
+        session = open_session(ssn_id="ssn-1", recoverable=not recoverable) if existing else open_session(image="python:3.12-slim", recoverable=recoverable)
+    assert session.recoverable is recoverable
+    with pytest.raises(AttributeError):
+        session.recoverable = not recoverable
+    session.close()
+    with pytest.raises(FlameError) as error:
+        _ = session.recoverable
+    assert error.value.code == FlameErrorCode.INVALID_STATE
 
 
 def test_agent_public_exports():
@@ -82,7 +98,8 @@ def test_private_session_options_are_frozen():
 def test_open_without_id_creates_normalized_session():
     created = {}
 
-    def fake_create_session(application, common_data=None, min_instances=0, max_instances=None, resreq=None):
+    def fake_create_session(application, common_data=None, min_instances=0, max_instances=None, resreq=None, recoverable=True):
+        created["recoverable"] = recoverable
         created["application"] = application
         created["common_data"] = common_data
         created["min_instances"] = min_instances
@@ -91,8 +108,9 @@ def test_open_without_id_creates_normalized_session():
         return FakeSession(common_data=common_data)
 
     with patch("flamepy.agent.session._create_core_session", fake_create_session):
-        agent_session = open_session(image="python:3.12-slim", min_instances=1)
+        agent_session = open_session(image="python:3.12-slim", min_instances=1, recoverable=False)
 
+    assert created["recoverable"] is False
     assert created["application"] == "flmbox"
     assert created["max_instances"] is None
     assert created["min_instances"] == 1

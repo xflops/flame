@@ -151,3 +151,19 @@ async fn submission_or_watch_errors_are_returned() {
         .unwrap_err();
     assert!(error.to_string().contains("watch failed"));
 }
+
+#[test]
+fn cli_recovery_default_and_explicit_modes() {
+    assert!(Cli::try_parse_from(["flmping"]).unwrap().recoverable);
+    assert!(
+        !Cli::try_parse_from(["flmping", "--recoverable", "false"])
+            .unwrap()
+            .recoverable
+    );
+    assert!(
+        Cli::try_parse_from(["flmping", "--recoverable", "true"])
+            .unwrap()
+            .recoverable
+    );
+    assert!(Cli::try_parse_from(["flmping", "--recoverable", "invalid"]).is_err());
+}

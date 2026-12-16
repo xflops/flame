@@ -29,7 +29,7 @@ APP_NAME = f"flamepy-app-benchmark-{uuid.uuid4().hex[:8]}"
 app.init(APP_NAME)
 
 
-@app.service(autoscale=True, warmup=0)
+@app.service(autoscale=True, warmup=0, recoverable=False)
 def echo(payload: bytes, index: int) -> tuple[bytes, int]:
     return payload, index
 

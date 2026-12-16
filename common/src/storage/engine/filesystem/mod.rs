@@ -40,7 +40,6 @@ limitations under the License.
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::SystemTime;
@@ -338,6 +337,35 @@ impl FilesystemEngine {
             .ok_or_else(|| FlameError::NotFound(format!("Session lock not found: {id}")))
     }
 
+    /// Application admission needs only session ownership and lifecycle state,
+    /// never task counters or payload history. The application gate prevents
+    /// concurrent creation for this application while callers inspect entries.
+    async fn has_application_session(
+        &self,
+        application: &str,
+        include_closed: bool,
+    ) -> Result<bool, FlameError> {
+        let entries = self
+            .sessions
+            .read()
+            .map_err(poisoned)?
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.clone()))
+            .collect::<Vec<_>>();
+        for (id, shared) in entries {
+            let entry = read_async!(shared);
+            match validate_entry(&self.sessions, &id, &shared) {
+                Ok(()) => {}
+                Err(FlameError::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            }
+            if entry.metadata.application == application && (include_closed || !entry.is_closed()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn application_entry(&self, name: &str) -> Result<AsyncRWPtr<ApplicationEntry>, FlameError> {
         lookup_entry(&self.applications, name, "Application")
     }
@@ -428,38 +456,13 @@ impl FilesystemEngine {
         Ok(sessions)
     }
 
-    /// Write session metadata to disk atomically.
-    fn write_session_metadata(
-        &self,
-        session_id: &str,
-        meta: &SessionMetadata,
-    ) -> Result<(), FlameError> {
-        let session_dir = self.session_path(session_id);
-        let path = session_dir.join("metadata");
-        let tmp_path = session_dir.join("metadata.tmp");
-
-        let content = serde_json::to_string_pretty(meta).map_err(|e| {
-            FlameError::Storage(format!("Failed to serialize session metadata: {e}"))
-        })?;
-
-        // Write to temp file first
-        fs::write(&tmp_path, &content)
-            .map_err(|e| FlameError::Storage(format!("Failed to write session metadata: {e}")))?;
-
-        // Atomic rename
-        fs::rename(&tmp_path, &path)
-            .map_err(|e| FlameError::Storage(format!("Failed to rename session metadata: {e}")))?;
-
-        Ok(())
-    }
-
     /// Persist `metadata` and make it the entry's current one.
     fn commit_session_metadata(
         &self,
         entry: &mut SessionEntry,
         metadata: SessionMetadata,
     ) -> Result<(), FlameError> {
-        self.write_session_metadata(&metadata.id, &metadata)?;
+        entry.payload.write_metadata(&metadata)?;
         entry.metadata = metadata;
         if entry.is_closed() {
             entry.metadata.tokens.clear();
@@ -624,7 +627,7 @@ impl FilesystemEngine {
                 FlameError::NotFound(format!("Task {task_id} is outside the record range"))
             })?;
         let mut buffer = vec![0u8; self.record_size];
-        tasks.file.read_exact_at(&mut buffer, offset).map_err(|e| {
+        tasks.read_exact_at(&mut buffer, offset).map_err(|e| {
             if e.kind() == std::io::ErrorKind::UnexpectedEof {
                 FlameError::NotFound(format!("Task {task_id} not found: {e}"))
             } else {
@@ -658,7 +661,6 @@ impl FilesystemEngine {
             .map_err(|e| FlameError::Storage(format!("Failed to serialize task metadata: {e}")))?;
 
         tasks
-            .file
             .write_all_at(&buffer, offset)
             .map_err(|e| FlameError::Storage(format!("Failed to write task metadata: {e}")))?;
 
@@ -680,13 +682,11 @@ impl FilesystemEngine {
         let record_size = self.record_size as u64;
 
         let mut len = tasks
-            .file
-            .metadata()
-            .map_err(|e| FlameError::Storage(format!("Failed to stat tasks.bin: {e}")))?
-            .len();
+            .len()
+            .map_err(|e| FlameError::Storage(format!("Failed to stat task records: {e}")))?;
         if len % record_size != 0 {
             len -= len % record_size;
-            tasks.file.set_len(len).map_err(|e| {
+            tasks.set_len(len).map_err(|e| {
                 FlameError::Storage(format!("Failed to discard incomplete task record: {e}"))
             })?;
         }
@@ -697,7 +697,7 @@ impl FilesystemEngine {
             .map_err(|e| FlameError::Storage(format!("Failed to serialize task metadata: {e}")))?;
 
         // Readers of the new ID (a scan up to the file length) wait for the write.
-        let written = entry.with_task(meta.id as TaskID, || tasks.file.write_all_at(&buffer, len));
+        let written = entry.with_task(meta.id as TaskID, || tasks.write_all_at(&buffer, len));
         if let Err(e) = written {
             return Err(FlameError::Storage(format!(
                 "Failed to commit task record: {e}"
@@ -731,7 +731,7 @@ impl FilesystemEngine {
 
         let file = entry.part(part)?;
         let mut buffer = vec![0u8; len as usize];
-        file.file.read_exact_at(&mut buffer, offset).map_err(|e| {
+        file.read_exact_at(&mut buffer, offset).map_err(|e| {
             FlameError::Storage(format!("Failed to read from {}: {e}", part.file_name()))
         })?;
 
@@ -740,11 +740,7 @@ impl FilesystemEngine {
 
     /// Count tasks matching the filter.
     fn _count_task(&self, entry: &SessionEntry, filter: &TaskFilter) -> Result<u64, FlameError> {
-        let path = self.session_path(&filter.session).join("tasks.bin");
-
-        let length = fs::metadata(&path)
-            .map_err(|e| FlameError::Storage(format!("Cannot stat task records: {e}")))?
-            .len();
+        let length = entry.payload.part_len(Part::Tasks)?;
         if length % self.record_size as u64 != 0 {
             return Err(FlameError::Storage(
                 "Partial task record in tasks.bin".into(),
@@ -764,27 +760,6 @@ impl FilesystemEngine {
             }
         }
         Ok(count)
-    }
-
-    /// Read common data for a session.
-    fn read_common_data(&self, session_id: &str, len: u64) -> Result<Option<Bytes>, FlameError> {
-        if len == 0 {
-            return Ok(None);
-        }
-
-        let path = self.session_path(session_id).join("common_data.bin");
-        match fs::read(&path) {
-            Ok(data) => Ok(Some(Bytes::from(data))),
-            Err(_) => Ok(None),
-        }
-    }
-
-    /// Write common data for a session.
-    fn write_common_data(&self, session_id: &str, data: &[u8]) -> Result<(), FlameError> {
-        let path = self.session_path(session_id).join("common_data.bin");
-        fs::write(&path, data)
-            .map_err(|e| FlameError::Storage(format!("Failed to write common data: {e}")))?;
-        Ok(())
     }
 
     /// Convert TaskMetadata to Task, reading its immutable payloads.
@@ -855,16 +830,11 @@ impl FilesystemEngine {
     }
 
     /// Read execution-only session data for lifecycle and detailed getters.
-    fn session_from_metadata(&self, meta: &SessionMetadata) -> Result<Session, FlameError> {
+    fn session_from_metadata(&self, entry: &SessionEntry) -> Result<Session, FlameError> {
+        let meta = &entry.metadata;
         let mut session = Self::session_header(meta)?;
-        session.common_data = self.read_common_data(&meta.id, meta.common_data_len)?;
-        session.tokens = if session.is_closed() {
-            // Closed entries do not retain credentials. Explicit detailed reads
-            // hydrate them from the persisted record only for this response.
-            self.read_session_metadata(&meta.id)?.tokens
-        } else {
-            meta.tokens.clone()
-        };
+        session.common_data = entry.payload.common_data(meta)?;
+        session.tokens = entry.payload.tokens(meta)?;
         Ok(session)
     }
 
@@ -872,6 +842,10 @@ impl FilesystemEngine {
     async fn session_metadata(&self, entry: &SessionEntry) -> Result<Session, FlameError> {
         let mut session = Self::session_header(&entry.metadata)?;
         if session.is_closed() {
+            if let Some(counts) = entry.closed_task_counts {
+                session.task_counts = counts;
+                return Ok(session);
+            }
             let count = {
                 let _commit = entry.commit.lock().await;
                 self._count_task(entry, &TaskFilter::by_session(&entry.metadata.id))?
@@ -903,6 +877,7 @@ impl FilesystemEngine {
         };
 
         Ok(Session {
+            recoverable: meta.recoverable,
             id: meta.id.clone(),
             application: meta.application.clone(),
             volumes: meta.volumes.clone(),
@@ -1202,8 +1177,9 @@ impl Engine for FilesystemEngine {
             application: Some(name.clone()),
             ..SessionFilter::default()
         };
-        let sessions = self._list_sessions_metadata(Some(&filter))?;
-        if !sessions.is_empty() {
+        let persisted = self._list_sessions_metadata(Some(&filter))?;
+        let has_sessions = self.has_application_session(&name, true).await?;
+        if !persisted.is_empty() || has_sessions {
             return Err(FlameError::InvalidState(format!(
                 "application <{name}> still has sessions"
             )));
@@ -1233,12 +1209,12 @@ impl Engine for FilesystemEngine {
             )));
         }
 
-        let filter = SessionFilter::by_application(name.clone());
-        let live = self
-            ._list_sessions_metadata(Some(&filter))?
+        let persisted_live = self
+            ._list_sessions_metadata(Some(&SessionFilter::by_application(name.clone())))?
             .iter()
             .any(|(_, session)| session.state != SessionState::Closed as i32);
-        if live {
+        let live = self.has_application_session(&name, false).await?;
+        if persisted_live || live {
             return Err(FlameError::Storage(format!(
                 "Cannot update application '{}': has open sessions",
                 name
@@ -1331,25 +1307,20 @@ impl Engine for FilesystemEngine {
             None => None,
         };
 
-        if self.read_session_metadata(&attr.id).is_ok() {
+        if self
+            .sessions
+            .read()
+            .map_err(poisoned)?
+            .contains_key(&attr.id)
+        {
             return Err(FlameError::AlreadyExist(format!(
                 "Session '{}' already exists",
                 attr.id
             )));
         }
-
         let session_dir = self.session_path(&attr.id);
-        fs::create_dir_all(&session_dir)
-            .map_err(|e| FlameError::Storage(format!("Failed to create session directory: {e}")))?;
-
-        let common_data_len = if let Some(ref data) = attr.common_data {
-            self.write_common_data(&attr.id, data)?;
-            data.len() as u64
-        } else {
-            0
-        };
-
         let meta = SessionMetadata {
+            recoverable: attr.recoverable,
             id: attr.id.clone(),
             application: attr.application.clone(),
             version: 1,
@@ -1360,7 +1331,10 @@ impl Engine for FilesystemEngine {
             max_instances: attr.max_instances,
             batch_size: attr.batch_size,
             priority: attr.priority,
-            common_data_len,
+            common_data_len: attr
+                .common_data
+                .as_ref()
+                .map_or(0, |data| data.len() as u64),
             tokens: attr.tokens,
             volumes: attr.volumes,
             resreq_cpu: attr.resreq.as_ref().map(|r| r.cpu),
@@ -1368,26 +1342,26 @@ impl Engine for FilesystemEngine {
             resreq_gpu: attr.resreq.as_ref().map(|r| r.gpu),
         };
 
-        let tasks_path = session_dir.join("tasks.bin");
-        let inputs_path = session_dir.join("inputs.bin");
-        let outputs_path = session_dir.join("outputs.bin");
-
-        fs::write(&tasks_path, [])
-            .map_err(|e| FlameError::Storage(format!("Failed to create tasks.bin: {e}")))?;
-        fs::write(&inputs_path, [])
-            .map_err(|e| FlameError::Storage(format!("Failed to create inputs.bin: {e}")))?;
-        fs::write(&outputs_path, [])
-            .map_err(|e| FlameError::Storage(format!("Failed to create outputs.bin: {e}")))?;
-
-        self.write_session_metadata(&attr.id, &meta)?;
-        let session = self.session_from_metadata(&meta)?;
-        self.sessions
-            .write()
-            .map_err(|e| FlameError::Storage(format!("Session registry poisoned: {e}")))?
-            .entry(attr.id.clone())
-            .or_insert_with(|| async_rw_ptr(SessionEntry::new(meta, session_dir)));
-
-        Ok(session)
+        // Reserve the shared namespace before I/O. Waiters see this entry only
+        // after creation commits, and memory sessions cannot claim its ID.
+        let entry = new_entry(
+            &self.sessions,
+            &attr.id,
+            "Session",
+            SessionEntry::new(meta.clone(), session_dir),
+        )?;
+        let result = (|| {
+            entry.payload.initialize(&meta, attr.common_data.clone())?;
+            self.session_from_metadata(&entry)
+        })();
+        if result.is_err() {
+            remove_entry(
+                &self.sessions,
+                &attr.id,
+                tokio::sync::OwnedRwLockWriteGuard::rwlock(&entry),
+            )?;
+        }
+        result
     }
 
     async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
@@ -1396,7 +1370,7 @@ impl Engine for FilesystemEngine {
             .map_err(|_| FlameError::NotFound(format!("Session {id} not found")))?;
         let meta = read_async!(entry);
         validate_entry(&self.sessions, &id, &entry)?;
-        self.session_from_metadata(&meta.metadata)
+        self.session_from_metadata(&meta)
     }
 
     async fn open_session(
@@ -1429,6 +1403,12 @@ impl Engine for FilesystemEngine {
         let mut entry = write_async!(shared);
         validate_entry(&self.sessions, &id, &shared)?;
         let already_closed = entry.is_closed();
+        if already_closed {
+            let counts = self.session_metadata(&entry).await?.task_counts;
+            let mut session = self.session_from_metadata(&entry)?;
+            session.task_counts = counts;
+            return Ok(session);
+        }
         let task_count = self._count_task(&entry, &TaskFilter::by_session(&id))?;
         let mut pending_tasks = Vec::new();
         let mut counts = TaskCounts::default();
@@ -1458,8 +1438,9 @@ impl Engine for FilesystemEngine {
             metadata.version += 1;
             self.commit_session_metadata(&mut entry, metadata)?;
         }
+        entry.closed_task_counts = entry.payload.closed_counts(counts);
         entry.release_files();
-        let mut session = self.session_from_metadata(&entry.metadata)?;
+        let mut session = self.session_from_metadata(&entry)?;
         session.task_counts = counts;
         Ok(session)
     }
@@ -1483,7 +1464,7 @@ impl Engine for FilesystemEngine {
         if state == SessionState::Suspended {
             entry.release_files();
         }
-        self.session_from_metadata(&entry.metadata)
+        self.session_from_metadata(&entry)
     }
 
     async fn delete_session(&self, id: SessionID) -> Result<Session, FlameError> {
@@ -1496,8 +1477,7 @@ impl Engine for FilesystemEngine {
             ));
         }
         let session = Self::session_header(&entry.metadata)?;
-        fs::remove_dir_all(&entry.dir)
-            .map_err(|error| FlameError::Storage(format!("Failed to delete session: {error}")))?;
+        entry.payload.delete()?;
         entry.release_files();
         self.sessions.write().map_err(poisoned)?.remove(&id);
         Ok(session)
@@ -1512,24 +1492,8 @@ impl Engine for FilesystemEngine {
                 "Cannot delete open session".to_string(),
             ));
         }
-        let history = self.base_path.join(".history");
-        fs::create_dir_all(&history).map_err(|error| {
-            FlameError::Storage(format!("Failed to create history directory: {error}"))
-        })?;
-        ensure!(
-            fs::symlink_metadata(&history)
-                .map_err(|error| FlameError::Storage(format!(
-                    "Cannot inspect history directory: {error}"
-                )))?
-                .file_type()
-                .is_dir(),
-            FlameError::Storage("History path is not a directory".into())
-        )?;
-        let detached = history.join(uuid::Uuid::new_v4().to_string());
-        fs::rename(&entry.dir, &detached).map_err(|error| {
-            FlameError::Storage(format!("Failed to move session to history: {error}"))
-        })?;
-        // Rename committed removal from the live namespace. Publish absence
+        entry.payload.stale(&self.base_path.join(".history"))?;
+        // Payload retirement committed removal from the live namespace. Publish absence
         // synchronously even if a registry lock was previously poisoned.
         entry.release_files();
         self.sessions

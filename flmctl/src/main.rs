@@ -111,6 +111,9 @@ enum Commands {
     },
     /// Create a session in Flame
     Create {
+        /// Persist this session across session-manager restarts.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        recoverable: bool,
         /// The name of Application
         #[arg(short, long)]
         app: String,
@@ -176,10 +179,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(Commands::Suspend { session }) => suspend::run(&ctx, session).await?,
         Some(Commands::Resume { session }) => resume::run(&ctx, session).await?,
         Some(Commands::Create {
+            recoverable,
             app,
             priority,
             resreq,
-        }) => create::run(&ctx, app, priority, resreq).await?,
+        }) => create::run(&ctx, app, priority, resreq, *recoverable).await?,
         Some(Commands::View {
             application,
             session,

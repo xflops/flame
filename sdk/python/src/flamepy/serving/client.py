@@ -38,6 +38,7 @@ class Session:
         ctx: Optional[Any] = None,
         session_id: Optional[str] = None,
         resreq: Optional[Union[ResourceRequirement, Dict[str, Any]]] = None,
+        recoverable: bool = True,
     ):
         """Initialize a service session.
 
@@ -96,10 +97,16 @@ class Session:
 
             self._session = create_session(
                 application=name,
+                recoverable=recoverable,
                 common_data=common_data_bytes,
                 session_id=temp_session_id,
                 resreq=resreq,
             )
+
+    @property
+    def recoverable(self) -> Optional[bool]:
+        """Effective recovery mode, or None after the session is closed."""
+        return self._session.recoverable if self._session is not None else None
 
     def run(self, req: Any, option: Optional[TaskOptions] = None) -> Any:
         """Run a request and return its result when the task completes.
@@ -210,6 +217,7 @@ def open_session(
     ctx: Optional[Any] = None,
     session_id: Optional[str] = None,
     resreq: Optional[Union[ResourceRequirement, Dict[str, Any]]] = None,
+    recoverable: bool = True,
 ) -> Session:
     """Create a serving session by application name, or reopen one by session ID."""
-    return Session(name=name, ctx=ctx, session_id=session_id, resreq=resreq)
+    return Session(name=name, ctx=ctx, session_id=session_id, resreq=resreq, recoverable=recoverable)

@@ -68,7 +68,7 @@ def check(result: "agent.CommandResult") -> None:
 
 
 def run_sandbox(tasks: int) -> None:
-    sandbox = agent.Sandbox.create(image=IMAGE)
+    sandbox = agent.Sandbox.create(image=IMAGE, recoverable=False)
     try:
         futures = [sandbox.submit(COMMAND) for _ in range(tasks)]
         for future in futures:
@@ -78,7 +78,7 @@ def run_sandbox(tasks: int) -> None:
 
 
 def run_session(tasks: int) -> None:
-    session = agent.open_session(image=IMAGE)
+    session = agent.open_session(image=IMAGE, recoverable=False)
     try:
         futures = [session.submit_code(COMMAND) for _ in range(tasks)]
         for future in futures:

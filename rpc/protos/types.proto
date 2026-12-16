@@ -50,6 +50,8 @@ message VolumeMount {
 }
 
 message SessionSpec {
+  // Omitted means true; false keeps session/task data in memory only.
+  optional bool recoverable = 12;
   string application = 2;
   // Field number 3 (slots) reserved — removed in slots-cleanup refactor; do not reuse.
   reserved 3;

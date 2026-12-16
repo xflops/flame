@@ -77,11 +77,33 @@ pub struct FsEventManager {
     events: MutexPtr<HashMap<EventScope, HashMap<i64, Vec<EventDao>>>>,
 }
 
+fn event_path(path: &str, scope: &EventScope) -> Result<std::path::PathBuf, FlameError> {
+    let name = std::path::Path::new(&scope.name);
+    if name.file_name() != Some(std::ffi::OsStr::new(&scope.name)) {
+        return Err(FlameError::InvalidConfig(
+            "event scope name must be a single path component".into(),
+        ));
+    }
+    Ok(std::path::Path::new(path)
+        .join(scope.kind.to_string())
+        .join(name))
+}
+
+/// Cleanup must remain possible when event history cannot be opened or decoded.
+pub(super) fn remove_events(path: &str, scope: &EventScope) -> Result<(), FlameError> {
+    match fs::remove_dir_all(event_path(path, scope)?) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(FlameError::Storage(format!(
+            "Failed to remove event storage directory: {error}"
+        ))),
+    }
+}
+
 impl FsEventManager {
-    /// Open resources lazily when Storage sets them up, without touching files
+    /// Retain configuration without filesystem I/O. Open resources at setup, without touching files
     /// owned by other managers sharing the same event root.
     pub fn new(path: &str) -> Result<Self, FlameError> {
-        fs::create_dir_all(path)?;
         Ok(Self {
             storage_path: path.to_string(),
             event_storage: new_ptr(HashMap::new()),
@@ -89,16 +111,12 @@ impl FsEventManager {
         })
     }
 
+    pub(super) fn unopened(&self) -> Result<Self, FlameError> {
+        Self::new(&self.storage_path)
+    }
+
     fn event_path(&self, scope: &EventScope) -> Result<std::path::PathBuf, FlameError> {
-        let name = std::path::Path::new(&scope.name);
-        if name.file_name() != Some(std::ffi::OsStr::new(&scope.name)) {
-            return Err(FlameError::InvalidConfig(
-                "event scope name must be a single path component".into(),
-            ));
-        }
-        Ok(std::path::Path::new(&self.storage_path)
-            .join(scope.kind.to_string())
-            .join(name))
+        event_path(&self.storage_path, scope)
     }
 
     fn event_entry(&self, scope: &EventScope) -> Result<MutexPtr<EventStorage>, FlameError> {
@@ -230,16 +248,7 @@ impl EventManager for FsEventManager {
             Some(entry) => Some(lock_ptr!(entry)?),
             None => None,
         };
-        let cleanup_result = (|| {
-            let dir_path = self.event_path(&resource_scope)?;
-            match fs::remove_dir_all(&dir_path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(FlameError::Storage(format!(
-                    "Failed to remove event storage directory: {error}"
-                ))),
-            }
-        })();
+        let cleanup_result = remove_events(&self.storage_path, &resource_scope);
         lock_ptr!(self.events)?.remove(&resource_scope);
         // Unregister while holding the resource entry: a captured writer checks
         // this after waiting and cannot recreate history after removal.

@@ -60,6 +60,7 @@ class SetupTests(ScriptCase):
         unit = (self.unit_dir / "flame-session-manager.service").read_text()
         self.assertIn(f"ExecStart={self.prefix}/bin/flame-session-manager --config {self.prefix}/conf/flame-cluster.yaml", unit)
         self.assertIn(f"StandardOutput=append:{self.prefix}/logs/fsm.log", unit)
+        self.assertIn(f'Environment="FLAME_HOME={self.prefix}"', unit)
         self.assertNotIn("FLAME_PYTHON_VERSION", unit)
         self.assertEqual(
             [c for c in self.calls() if c.startswith("systemctl")],
@@ -137,7 +138,7 @@ class SetupTests(ScriptCase):
         self.assertIn('endpoint: "http://127.0.0.1:8080"', conf)
         self.assertIn('resreq: "cpu=1,mem=2g"', conf)
         self.assertIn("    - priority\n    - drf\n    - das\n", conf)
-        self.assertIn(f'storage: "fs://{self.prefix}/data"', conf)
+        self.assertNotIn("\n  storage:", conf.split("\ncache:", 1)[0])
         self.assertIn("shims: [host]", conf)
         self.assertIn("max_executors: 128", conf)
         self.assertIn('endpoint: "grpc://127.0.0.1:9090"', conf)
