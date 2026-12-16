@@ -23,6 +23,7 @@ its sandboxes or sessions, so the first task of a sample includes binding an exe
 and starting the sandbox (`runsc create`). Incorrect results fail the benchmark.
 
 Environment:
+    FLAME_TEST_SANDBOX_IMAGE          sandbox image (defaults to pinned Ubuntu 26.04 on linux/amd64)
     FLAME_AGENT_BENCHMARK_HEAVY_TASKS  tasks per session in the large cases (default: 100)
 """
 
@@ -33,12 +34,8 @@ from dataclasses import dataclass
 
 from flamepy import agent
 
-# The linux/amd64 manifest of ubuntu:26.04. The image is pinned by digest because every creation
-# resolves a tag with the registry, the benchmark creates more than 200 sandboxes, and Docker Hub
-# answers an unauthenticated address with "reached your unauthenticated pull rate limit" after 100
-# pulls; a digest costs no registry request once the image is cached. Use the digest of your
-# platform on another architecture.
-IMAGE = "docker.io/library/ubuntu@sha256:157dc3d6e4a3e4f2c68d12df9df9ed6e808b59af6d4c3757b432b4f519916725"
+# Pin the linux/amd64 Ubuntu 26.04 manifest unless the runner selects a worker image.
+IMAGE = os.environ.get("FLAME_TEST_SANDBOX_IMAGE", "").strip() or "docker.io/library/ubuntu@sha256:157dc3d6e4a3e4f2c68d12df9df9ed6e808b59af6d4c3757b432b4f519916725"
 HEAVY_TASKS = int(os.environ.get("FLAME_AGENT_BENCHMARK_HEAVY_TASKS", "100"))
 COMMAND = "echo ok"
 EXPECTED = b"ok\n"

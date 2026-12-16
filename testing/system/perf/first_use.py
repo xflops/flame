@@ -17,6 +17,7 @@ manager, and put the same variable in the ``environments`` of the application fo
 """
 
 import json
+import os
 import random
 import string
 import sys
@@ -28,7 +29,7 @@ from flamepy.core import ApplicationAttributes, Shim, register_application, unre
 pairs = int(sys.argv[1]) if len(sys.argv) > 1 else 12
 name = "flmbox-fu-" + "".join(random.choices(string.ascii_lowercase, k=6))
 CMD = 'python3 -c "print(1)"'
-IMG = "python:3.12-slim"
+IMG = os.environ.get("FLAME_TEST_SANDBOX_IMAGE", "").strip() or "python:3.12-slim"
 WARM = int(sys.argv[2]) if len(sys.argv) > 2 else 24
 ms = lambda a, b: round((b - a) * 1e3, 1)
 

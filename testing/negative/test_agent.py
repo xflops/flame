@@ -15,11 +15,13 @@ import pytest
 from flamepy import FlameError, FlameErrorCode
 from flamepy.agent import open_session
 
+from common.sandbox import sandbox_image
+
 pytestmark = pytest.mark.usefixtures("flmbox_env")
 
 
 def test_session_failing_script_is_a_result():
-    with open_session() as ssn:
+    with open_session(image=sandbox_image()) as ssn:
         result = ssn.run_code("echo oops >&2; exit 3")
     assert result.exit_code == 3
     assert not result.ok
@@ -27,7 +29,7 @@ def test_session_failing_script_is_a_result():
 
 
 def test_session_close_prevents_reopen():
-    ssn = open_session()
+    ssn = open_session(image=sandbox_image())
     ssn_id = ssn.id
     ssn.close()
 
