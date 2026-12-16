@@ -138,20 +138,23 @@ def test_package_upload_download_and_repeated_name_appends_a_part(tmp_path):
     assert ref.key == f"{app_name}/pkg/{filename}"
     assert ref.version == 1
 
+    # The proxy can choose any replica for a new package. Follow its owner for this key.
     downloaded = tmp_path / "downloaded.tar.gz"
-    download_package(app_name, filename, str(downloaded))
+    download_package(app_name, filename, str(downloaded), endpoint=ref.endpoint)
     assert downloaded.read_bytes() == source.read_bytes()
 
     source.write_bytes(b"second package" * 1000)
-    appended = upload_package(app_name, str(source))
+    appended = upload_package(app_name, str(source), endpoint=ref.endpoint)
     assert appended.key == ref.key and appended.version == 2
     # Package download requires one part; repeated names retain both uploads.
+    rejected = tmp_path / "repeated.tar.gz"
     with pytest.raises(ValueError, match="first version"):
-        download_package(app_name, filename, str(tmp_path / "repeated.tar.gz"))
+        download_package(app_name, filename, str(rejected), endpoint=appended.endpoint)
+    assert not rejected.exists()
 
     renamed = upload_package(app_name, str(source), "other.tar.gz")
     assert renamed.key == f"{app_name}/pkg/other.tar.gz"
-    download_package(app_name, "other.tar.gz", str(downloaded))
+    download_package(app_name, "other.tar.gz", str(downloaded), endpoint=renamed.endpoint)
     assert downloaded.read_bytes() == source.read_bytes()
 
 
@@ -165,8 +168,8 @@ def test_package_with_appended_data_cannot_be_downloaded(tmp_path):
     _remote_write("Patch", ref, "raw", b"appended")
     assert _remote_metadata(ref).version == 2
 
-    with pytest.raises(Exception):
-        download_package(app_name, "app.tar.gz", str(tmp_path / "out.tar.gz"))
+    with pytest.raises(ValueError, match="first version"):
+        download_package(app_name, "app.tar.gz", str(tmp_path / "out.tar.gz"), endpoint=ref.endpoint)
     assert not (tmp_path / "out.tar.gz").exists()
 
 

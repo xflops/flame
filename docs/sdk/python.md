@@ -392,9 +392,13 @@ payload. A truncated or oversized stream is rejected without committing a part.
 Object references are versioned: an object's version is its number of data parts, so a new object is version 1. `version=0` forces a fresh download. Nonzero versions allow the client to reuse cached state and request only the data after that version. Objects are never replaced; `patch_object()` appends data.
 
 Lower-level helpers under `flamepy.core` expose `ObjectKey`, `upload_package()`,
-and `download_package()`. Packages use `<app>/pkg/<filename>` keys. Reusing a
-filename appends another part, while package downloads require one part; use a
-new name for each package. The `flamepy.cache` namespace provides object operations and
+and `download_package()`. Packages use `<app>/pkg/<filename>` keys. Each upload
+returns an `ObjectRef`. Pass `endpoint=ref.endpoint` when downloading or
+appending to that package so a cache proxy routes the request to its owning
+replica. Reusing a filename on that replica appends a part. Downloads require
+a single part, so use a new filename for each package revision.
+
+The `flamepy.cache` namespace provides object operations and
 reference types without a deletion API. Server garbage collection removes data
 after its owning session is gone; packages follow application lifetime.
 
