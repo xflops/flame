@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import flamepy.core.cache as cache_module
 import grpc
 from flamepy.core import ObjectRef
+from flamepy.core.tls import channel_credentials
 from flamepy.proto import cache_pb2, cache_pb2_grpc
 
 
@@ -29,17 +30,7 @@ def _remote_cache_client(ref: ObjectRef):
     metadata = (("x-flame-object-cache", target),) if target else ()
     if parsed.scheme in ("grpcs", "grpc+tls", "grpcs-proxy"):
         tls = cache_module._get_cache_tls_config()
-        roots = None
-        cert = key = None
-        if tls and tls.ca_file:
-            with open(tls.ca_file, "rb") as roots_file:
-                roots = roots_file.read()
-        if tls and tls.cert_file and tls.key_file:
-            with open(tls.cert_file, "rb") as cert_file:
-                cert = cert_file.read()
-            with open(tls.key_file, "rb") as key_file:
-                key = key_file.read()
-        channel = grpc.secure_channel(parsed.netloc, grpc.ssl_channel_credentials(root_certificates=roots, private_key=key, certificate_chain=cert), options=options)
+        channel = grpc.secure_channel(parsed.netloc, channel_credentials(tls), options=options)
     else:
         channel = grpc.insecure_channel(parsed.netloc, options=options)
     with channel:
