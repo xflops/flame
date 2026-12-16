@@ -73,6 +73,17 @@ is functional. A test of failed requests belongs in negative. Workloads that
 measure saturation, throughput or sustained operation belong in
 [system](system/).
 
+### Timeouts and cleanup
+
+On platforms with `SIGALRM`, pytest-timeout can interrupt a stalled case,
+run fixture teardown and continue with the next case. Platforms without
+signal support can still terminate the test process on timeout.
+
+When an flmexec test fails, the error includes its session ID and application
+name. The test allows up to 15 seconds to close pending child sessions, close
+the parent once its task stops and unregister the test application. If tasks
+are still running, use those identifiers to check the remaining work.
+
 ## Scheduling policies
 
 Run [the scheduling cases](functional/test_scheduling.py) on an idle Compose
