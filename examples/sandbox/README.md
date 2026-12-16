@@ -6,7 +6,7 @@ This example uses `flamepy.agent.Sandbox` to run shell commands and Python code 
 
 - The `flmbox` application is registered. `setup.sh` registers it on the head node.
 - `runsc` is installed on the worker nodes, and `flmbox` runs as root.
-- The worker can reach the image registry. The default image is `ubuntu:26.04`.
+- The worker has the requested image cached or can pull it. Select an image with Python 3 and a shell.
 
 ## Run
 
@@ -14,8 +14,7 @@ From the Flame console:
 
 ```bash
 cd /opt/examples/sandbox
-uv run main.py
-uv run main.py --image ubuntu:26.04
+uv run main.py --image python:3.12-slim
 ```
 
 The script runs a shell command, writes and reads a file, runs Python with stdin, `cwd` and `envs`, submits several tasks at once, shows a nonzero exit code, and suspends and resumes the sandbox.

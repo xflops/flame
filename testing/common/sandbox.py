@@ -134,8 +134,8 @@ AFTER_RESUME_TIMEOUT = 90.0
 
 
 def sandbox_image():
-    """Use the flmbox default unless the test runner supplies an image."""
-    return os.environ.get("FLAME_TEST_SANDBOX_IMAGE", "").strip() or None
+    """Pass an explicit image for every new sandbox."""
+    return os.environ.get("FLAME_TEST_SANDBOX_IMAGE", "").strip() or "python:3.12-slim"
 
 
 def python_sandbox_image():

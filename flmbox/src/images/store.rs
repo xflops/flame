@@ -70,15 +70,27 @@ pub struct ImageConfig {
     pub user: Option<String>,
 }
 
-/// When to ask the registry for an image that is already in the cache.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+/// When an image lookup may contact the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "PascalCase")]
 pub enum PullPolicy {
     /// Use the cached image; the registry is asked only when there is none.
-    #[default]
-    #[value(name = "ifnotpresent")]
     IfNotPresent,
-    /// Resolve a tag with the registry again, so that a tag that moved is followed.
+    /// Check the registry on every pull and reuse an already cached manifest's image.
     Always,
+    /// Use only local images and previously resolved aliases.
+    Never,
+}
+
+impl PullPolicy {
+    /// Kubernetes defaults an omitted tag to latest. A pinned digest takes precedence.
+    pub fn for_image(image: &Reference) -> Self {
+        if image.digest().is_none() && image.tag().unwrap_or("latest") == "latest" {
+            Self::Always
+        } else {
+            Self::IfNotPresent
+        }
+    }
 }
 
 /// An unpacked image in the cache.
@@ -291,28 +303,29 @@ impl ImageStore {
         }
     }
 
-    /// Makes sure the image is in the cache and returns it. With `IfNotPresent` a cached image
-    /// costs no registry request, also when it is named by a tag: the digest a tag resolved to is
-    /// remembered, and a tag that moved in the registry is not followed. With `Always` a tag is
-    /// resolved with the registry again (a digest names its content, so it never is).
+    /// `Always` checks the manifest before looking up the resolved digest in the cache.
+    /// `IfNotPresent` and `Never` first look up the local alias or the supplied digest.
     pub async fn pull_image(
         &self,
         reference: &str,
         policy: PullPolicy,
     ) -> Result<ImageRoot, FlameError> {
         let reference = parse_reference(reference)?;
-        // The alias of a digest names its content and never changes: only a tag is resolved again.
-        let alias = if policy == PullPolicy::Always && reference.digest().is_none() {
-            None
-        } else {
-            self.alias(&reference)
-        };
-        let known = alias.or_else(|| reference.digest().map(str::to_string));
-        if let Some(digest) = known {
-            if let Some(root) = self.cached(&digest)? {
-                self.record_reference(&digest, &reference);
-                self.emit(PullEvent::Cached { digest });
-                return Ok(root);
+        if policy != PullPolicy::Always {
+            let known = self
+                .alias(&reference)
+                .or_else(|| reference.digest().map(str::to_owned));
+            if let Some(digest) = known {
+                if let Some(root) = self.cached(&digest)? {
+                    self.record_reference(&digest, &reference);
+                    self.emit(PullEvent::Cached { digest });
+                    return Ok(root);
+                }
+            }
+            if policy == PullPolicy::Never {
+                return Err(FlameError::InvalidConfig(format!(
+                    "image {reference} is not cached and pull policy is Never"
+                )));
             }
         }
 

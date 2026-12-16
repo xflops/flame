@@ -164,7 +164,7 @@ mod tests {
             parse(&["flmbox", "run", "--name", "dev", "alpine:3"]),
             Command::Run(_)
         ));
-        assert!(matches!(parse(&["flmbox", "run"]), Command::Run(_)));
+        assert!(Cli::try_parse_from(["flmbox", "run"]).is_err());
         assert!(matches!(
             parse(&["flmbox", "exec", "dev", "-e", "A=1", "-w", "/tmp", "--", "ls", "-la"]),
             Command::Exec(_)
@@ -173,13 +173,19 @@ mod tests {
             parse(&["flmbox", "pull", "ubuntu:26.04"]),
             Command::Pull(_)
         ));
-        assert!(matches!(
-            parse(&["flmbox", "pull", "ubuntu:26.04", "--policy", "ifnotpresent"]),
-            Command::Pull(_)
-        ));
-        assert!(
-            Cli::try_parse_from(["flmbox", "pull", "ubuntu:26.04", "--policy", "never"]).is_err()
-        );
+        for policy in [
+            "IfNotPresent",
+            "Always",
+            "Never",
+            "ifnotpresent",
+            "always",
+            "never",
+        ] {
+            assert!(matches!(
+                parse(&["flmbox", "pull", "ubuntu:26.04", "--policy", policy]),
+                Command::Pull(_)
+            ));
+        }
         assert!(matches!(
             parse(&["flmbox", "kill", "dev"]),
             Command::Kill(_)

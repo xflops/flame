@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 
 use crate::api::{CommandRequest, SandboxConfig};
 use crate::images::parse_reference;
-use crate::sandbox::{Sandbox, DEFAULT_IMAGE, MAX_ID_LEN};
+use crate::sandbox::{Sandbox, MAX_ID_LEN};
 
 /// Environment variable carrying the executor's endpoint (`<executor-id>.sock`).
 pub const ENV_INSTANCE_ENDPOINT: &str = "FLAME_INSTANCE_ENDPOINT";
@@ -65,17 +65,9 @@ impl FlmboxService {
 
     /// Creates and starts the sandbox of `session_id`, replacing any sandbox
     /// of this executor.
-    async fn enter(&self, session_id: &str, mut config: SandboxConfig) -> Result<(), FlameError> {
-        let reference = config
-            .image
-            .as_deref()
-            .map(str::trim)
-            .filter(|i| !i.is_empty())
-            .unwrap_or(DEFAULT_IMAGE)
-            .to_string();
-        parse_reference(&reference)?;
+    async fn enter(&self, session_id: &str, config: SandboxConfig) -> Result<(), FlameError> {
+        parse_reference(&config.image)?;
         crate::runtime::validate_mounts(&config.mounts)?;
-        config.image = Some(reference);
 
         let id = sandbox_id(&self.executor_id, session_id);
         let mut active = self.active.lock().await;
@@ -161,7 +153,9 @@ fn decode_config(data: Option<&[u8]>) -> Result<SandboxConfig, FlameError> {
     match data {
         Some(bytes) if !bytes.iter().all(u8::is_ascii_whitespace) => serde_json::from_slice(bytes)
             .map_err(|e| FlameError::InvalidConfig(format!("invalid session common data: {e}"))),
-        _ => Ok(SandboxConfig::default()),
+        _ => Err(FlameError::InvalidConfig(
+            "sandbox image is required in session common data".into(),
+        )),
     }
 }
 
@@ -306,7 +300,11 @@ mod tests {
         }
     }
 
-    fn session(id: &str, common: Option<&str>) -> SessionContext {
+    fn session(id: &str) -> SessionContext {
+        session_with_data(id, Some(r#"{"image":"python:3.12-slim"}"#))
+    }
+
+    fn session_with_data(id: &str, common: Option<&str>) -> SessionContext {
         SessionContext::new(
             id.to_string(),
             ApplicationContext {
@@ -329,7 +327,7 @@ mod tests {
     #[tokio::test]
     async fn volume_bind_rebind_and_leave_follow_sandbox_lifetime() {
         let f = fixture();
-        let mut first = session("s1", None);
+        let mut first = session("s1");
         first.volumes.insert(
             "data".into(),
             flame_rs::VolumeMount {
@@ -357,7 +355,7 @@ mod tests {
             .any(|option| option == "ro"));
         f.svc.on_session_leave().await.unwrap();
         assert!(!first_dir.exists());
-        let mut second = session("s2", None);
+        let mut second = session("s2");
         second.volumes.insert(
             "other".into(),
             flame_rs::VolumeMount {
@@ -392,8 +390,8 @@ mod tests {
     #[tokio::test]
     async fn missing_published_source_does_not_replace_active_sandbox() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
-        let mut invalid = session("s2", None);
+        f.svc.on_session_enter(session("s1")).await.unwrap();
+        let mut invalid = session("s2");
         invalid.volumes.insert(
             "data".into(),
             flame_rs::VolumeMount {
@@ -414,8 +412,8 @@ mod tests {
     #[tokio::test]
     async fn invalid_volume_destination_does_not_replace_active_sandbox() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
-        let mut invalid = session("s2", None);
+        f.svc.on_session_enter(session("s1")).await.unwrap();
+        let mut invalid = session("s2");
         invalid.volumes.insert(
             "data".into(),
             flame_rs::VolumeMount {
@@ -435,7 +433,7 @@ mod tests {
     #[tokio::test]
     async fn full_flow_through_the_service_trait() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         f.runner.respond(|_| Ok(out(0, "hello\n", "")));
         let output = f
             .svc
@@ -472,10 +470,7 @@ mod tests {
     #[tokio::test]
     async fn run_code_with_stdin_bytes() {
         let f = fixture();
-        f.svc
-            .on_session_enter(session("s1", Some("{}")))
-            .await
-            .unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         let input = r#"{"code":"import sys","language":"python","input":[104,105]}"#;
         f.svc.on_task_invoke(task(Some(input))).await.unwrap();
         let specs = f.runner.specs();
@@ -486,17 +481,81 @@ mod tests {
     async fn common_data_selects_the_image() {
         let f = fixture();
         f.svc
-            .on_session_enter(session("s1", Some(r#"{"image":"ubuntu:26.04","x":1}"#)))
+            .on_session_enter(session_with_data(
+                "s1",
+                Some(r#"{"image":"ubuntu:26.04","x":1}"#),
+            ))
             .await
             .unwrap();
     }
 
     #[tokio::test]
-    async fn empty_or_absent_common_data_means_defaults() {
-        for common in [None, Some(""), Some("  \n")] {
-            let f = fixture();
-            f.svc.on_session_enter(session("s1", common)).await.unwrap();
+    async fn missing_or_blank_image_preserves_the_active_sandbox() {
+        let f = fixture();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
+        let before = f.runner.subcommands();
+        for data in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("{}"),
+            Some(r#"{"image":null}"#),
+            Some(r#"{"image":""}"#),
+            Some(r#"{"image":"  "}"#),
+        ] {
+            let err = f
+                .svc
+                .on_session_enter(session_with_data("s2", data))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, FlameError::InvalidConfig(_)),
+                "{data:?}: {err}"
+            );
         }
+        assert_eq!(f.runner.subcommands(), before);
+        f.svc
+            .on_task_invoke(task(Some(r#"{"code":"echo ready"}"#)))
+            .await
+            .unwrap();
+        assert!(f
+            .runner
+            .subcommands()
+            .iter()
+            .any(|cmd| cmd.starts_with("exec flmbox-exec1.s1 ")));
+    }
+
+    #[tokio::test]
+    async fn offline_bind_reports_the_requested_image() {
+        use crate::config::ENV_IMAGE_PULL_POLICY;
+        use crate::images::ImageStore;
+
+        let state = tempfile::tempdir().unwrap();
+        let cfg = FlameSandbox::from_map(&HashMap::from([
+            (ENV_STATE_DIR.into(), state.path().display().to_string()),
+            (ENV_IMAGE_PULL_POLICY.into(), "never".into()),
+        ]))
+        .unwrap();
+        let runner = Arc::new(FakeRunner::default());
+        let sandbox = Sandbox::with_runtime(
+            cfg.clone(),
+            Arc::new(ImageStore::new(&cfg)),
+            runsc_runtime(&cfg, runner.clone()),
+        );
+        let service = FlmboxService::new(sandbox, "exec1");
+        let data = r#"{"image":"localhost:1/other:v1"}"#;
+        let err = service
+            .on_session_enter(session_with_data("s1", Some(data)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, FlameError::InvalidConfig(ref msg) if msg.contains("localhost:1/other:v1") && msg.contains("Never")),
+            "{err}"
+        );
+        assert!(!runner
+            .subcommands()
+            .iter()
+            .any(|cmd| cmd.starts_with("create ")));
     }
 
     #[tokio::test]
@@ -505,7 +564,7 @@ mod tests {
         for bad in ["not json", "[1]", r#"{"image":5}"#] {
             let err = f
                 .svc
-                .on_session_enter(session("s1", Some(bad)))
+                .on_session_enter(session_with_data("s1", Some(bad)))
                 .await
                 .unwrap_err();
             assert!(matches!(err, FlameError::InvalidConfig(_)), "{bad}");
@@ -516,7 +575,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_task_input_is_invalid_config() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         for bad in [None, Some("nope"), Some(r#"{"language":"python"}"#)] {
             let err = f.svc.on_task_invoke(task(bad)).await.unwrap_err();
             assert!(matches!(err, FlameError::InvalidConfig(_)), "{bad:?}");
@@ -526,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn nonzero_exit_and_timeout_are_ok_outputs() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         f.runner.respond(|_| {
             Ok(CommandOutput {
                 exit_code: 137,
@@ -575,7 +634,7 @@ mod tests {
     #[tokio::test]
     async fn enter_creates_the_sandbox_and_leave_removes_it() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         let subs = f.runner.subcommands();
         assert!(subs.iter().any(|s| s.starts_with("create")));
         assert_eq!(subs.last().unwrap(), &format!("start {ID1}"));
@@ -600,7 +659,7 @@ mod tests {
     #[tokio::test]
     async fn failed_leave_can_be_retried_by_instance_destroy() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         f.runner.respond(|spec| {
             if spec.args.iter().any(|a| a == "kill") {
                 Ok(out(1, "", "permission denied"))
@@ -622,7 +681,7 @@ mod tests {
     #[tokio::test]
     async fn failed_cleanup_blocks_session_enter() {
         let f = fixture();
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         f.runner.clear();
         f.runner.respond(|spec| {
             if spec.args.iter().any(|a| a == "kill") {
@@ -631,7 +690,7 @@ mod tests {
                 Ok(out(0, "", ""))
             }
         });
-        assert!(f.svc.on_session_enter(session("s2", None)).await.is_err());
+        assert!(f.svc.on_session_enter(session("s2")).await.is_err());
         assert_eq!(f.svc.active.lock().await.as_deref(), Some(ID1));
         assert!(!f
             .runner
@@ -663,7 +722,7 @@ mod tests {
             "exec1",
         );
         {
-            let enter = f.svc.on_session_enter(session("s1", None));
+            let enter = f.svc.on_session_enter(session("s1"));
             tokio::pin!(enter);
             tokio::select! {
                 _ = runtime.started.notified() => {}
@@ -700,7 +759,7 @@ mod tests {
                 Ok(CommandOutput::default())
             }
         });
-        f.svc.on_session_enter(session("s1", None)).await.unwrap();
+        f.svc.on_session_enter(session("s1")).await.unwrap();
         let subs = f.runner.subcommands();
         assert!(subs.contains(&"kill flmbox-exec1.s0 SIGKILL".to_string()));
         assert!(subs.contains(&"delete --force flmbox-exec1.s0".to_string()));
@@ -718,11 +777,7 @@ mod tests {
                 Ok(CommandOutput::default())
             }
         });
-        let err = f
-            .svc
-            .on_session_enter(session("s1", None))
-            .await
-            .unwrap_err();
+        let err = f.svc.on_session_enter(session("s1")).await.unwrap_err();
         assert!(err.to_string().contains("bad bundle"));
         let err = f
             .svc
@@ -737,7 +792,7 @@ mod tests {
         let f = fixture();
         let err = f
             .svc
-            .on_session_enter(session("s1", Some(r#"{"image":"not a ref!"}"#)))
+            .on_session_enter(session_with_data("s1", Some(r#"{"image":"not a ref!"}"#)))
             .await
             .unwrap_err();
         assert!(matches!(err, FlameError::InvalidConfig(_)));

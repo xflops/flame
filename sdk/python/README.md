@@ -209,7 +209,7 @@ still resolves the request body name through Session Manager.
 from flamepy import VolumeMount
 from flamepy.agent import Sandbox
 
-with Sandbox.create(volumes={"workspace": VolumeMount(mount_path="/workspace")}) as box:
+with Sandbox.create(image="python:3.12-slim", volumes={"workspace": VolumeMount(mount_path="/workspace")}) as box:
     box.volumes["workspace"].put_file("./input.bin", "input.bin")
     result = box.run("cp /workspace/input.bin /workspace/output.bin")
     if result.exit_code:

@@ -91,12 +91,12 @@ def test_open_without_id_creates_normalized_session():
         return FakeSession(common_data=common_data)
 
     with patch("flamepy.agent.session._create_core_session", fake_create_session):
-        agent_session = open_session(min_instances=1)
+        agent_session = open_session(image="python:3.12-slim", min_instances=1)
 
     assert created["application"] == "flmbox"
     assert created["max_instances"] is None
     assert created["min_instances"] == 1
-    assert agent_session.attr.image is None
+    assert agent_session.attr.image == "python:3.12-slim"
     assert agent_session.id == "ssn-1"
     stored = json.loads(created["common_data"].decode("utf-8"))
     assert "language" not in stored
@@ -124,28 +124,33 @@ def test_open_stores_image_for_flmbox_and_restores_it():
         assert open_session(ssn_id="ssn-1").attr.image == "python:3.12-slim"
 
 
-def test_open_without_image_uses_the_service_default():
-    created = {}
-
-    def fake_create_session(application, common_data=None, **kwargs):
-        created["common_data"] = common_data
-        return FakeSession(common_data=common_data)
-
-    with patch("flamepy.agent.session._create_core_session", fake_create_session):
-        assert open_session().attr.image is None
-    assert json.loads(created["common_data"].decode("utf-8"))["image"] is None
+def test_open_requires_image_before_creating_session():
+    with patch("flamepy.agent.session._create_core_session") as create:
+        with pytest.raises(FlameError, match="image") as exc:
+            open_session()
+    assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
+    create.assert_not_called()
 
 
-@pytest.mark.parametrize("image", ["", "  ", 5])
+def test_open_missing_id_requires_image_before_creating_session():
+    missing = FlameError(FlameErrorCode.NOT_FOUND, "session not found")
+    with patch("flamepy.agent.session._open_core_session", side_effect=missing) as core_open:
+        with pytest.raises(FlameError, match="image") as exc:
+            open_session(ssn_id="named")
+    assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
+    core_open.assert_called_once_with("named")
+
+
+@pytest.mark.parametrize("image", [None, "", "  ", 5])
 def test_open_rejects_invalid_image(image):
-    with pytest.raises(FlameError) as exc:
+    with pytest.raises(FlameError, match="image") as exc:
         open_session(image=image)
     assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
 
 
 def test_run_code_rejects_unsupported_language():
     with patch("flamepy.agent.session._create_core_session", create_from_options):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         for call in (agent_session.run_code, agent_session.submit_code):
             with pytest.raises(FlameError) as exc:
                 call("1", language="javascript")
@@ -162,7 +167,7 @@ def test_open_copies_resreq():
         return FakeSession(common_data=common_data)
 
     with patch("flamepy.agent.session._create_core_session", fake_create_session):
-        agent_session = open_session(resreq=resreq)
+        agent_session = open_session(image="python:3.12-slim", resreq=resreq)
 
     resreq.cpu = 99
     assert agent_session.attr.resreq.cpu == 2
@@ -172,7 +177,7 @@ def test_open_copies_resreq():
 
 def test_run_code_encodes_flmbox_request():
     with patch("flamepy.agent.session._create_core_session", create_from_options):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         result = agent_session.run_code("echo hello", input=b"in")
 
     assert result == CommandResult(exit_code=0, stdout=b"ok\n", stderr=b"")
@@ -184,7 +189,7 @@ def test_run_code_encodes_flmbox_request():
 
 def test_run_and_submit_code_pass_per_call_options_to_flmbox():
     with patch("flamepy.agent.session._create_core_session", create_from_options):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         agent_session.run_code("echo hi", cwd="/tmp", envs={"A": "1"}, timeout=5)
         agent_session.submit_code("print(1)", language="python", cwd="/work", timeout=2.5).result()
 
@@ -198,7 +203,7 @@ def test_run_and_submit_code_pass_per_call_options_to_flmbox():
 
 def test_run_code_without_input():
     with patch("flamepy.agent.session._create_core_session", create_from_options):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         agent_session.run_code("print(1)")
 
     request = json.loads(agent_session._session.invoked[0][1].decode("utf-8"))
@@ -210,7 +215,7 @@ def test_run_code_returns_a_failing_script_as_a_result():
     core_session = FakeSession()
     core_session.invoke_result = json.dumps({"exit_code": 3, "stdout": list(b"partial"), "stderr": list(b"boom")}).encode("utf-8")
     with patch("flamepy.agent.session._create_core_session", return_value=core_session):
-        result = open_session().run_code("raise SystemExit(3)")
+        result = open_session(image="python:3.12-slim").run_code("raise SystemExit(3)")
 
     assert result.exit_code == 3
     assert not result.ok
@@ -220,7 +225,7 @@ def test_run_code_returns_a_failing_script_as_a_result():
 
 def test_run_code_rejects_non_bytes_input():
     with patch("flamepy.agent.session._create_core_session", create_from_options):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         with pytest.raises(FlameError) as exc:
             agent_session.run_code("print(1)", input="not-bytes")
     assert exc.value.code == FlameErrorCode.INVALID_ARGUMENT
@@ -228,7 +233,7 @@ def test_run_code_rejects_non_bytes_input():
 
 def test_submit_code_decodes_future():
     with patch("flamepy.agent.session._create_core_session", create_from_options):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         future = agent_session.submit_code("print(1)")
 
     result = future.result()
@@ -295,14 +300,14 @@ def test_submit_code_completion_is_not_blocked_by_user_callbacks(frontend_server
         connection.close()
 
 
-def test_open_restores_options():
-    options = _SessionOptions(min_instances=1)
-    session = FakeSession(session_id="ssn-open", common_data=_encode_options(options))
+def test_open_restores_legacy_options_without_image():
+    session = FakeSession(session_id="ssn-open", common_data=b'{"image": null, "min_instances": 1}')
 
     with patch("flamepy.agent.session._open_core_session", return_value=session):
         agent_session = open_session(ssn_id="ssn-open")
 
     assert agent_session.id == "ssn-open"
+    assert agent_session.attr.image is None
     assert agent_session.attr.min_instances == 1
 
 
@@ -381,7 +386,7 @@ def test_close_destroys_session_and_is_idempotent():
     core_session = FakeSession()
 
     with patch("flamepy.agent.session._create_core_session", return_value=core_session):
-        agent_session = open_session()
+        agent_session = open_session(image="python:3.12-slim")
         agent_session.close()
         agent_session.close()
 
@@ -412,7 +417,7 @@ def test_context_manager_closes_session():
     core_session = FakeSession()
 
     with patch("flamepy.agent.session._create_core_session", return_value=core_session):
-        with open_session() as agent_session:
+        with open_session(image="python:3.12-slim") as agent_session:
             assert agent_session.id == "ssn-1"
         with pytest.raises(FlameError) as exc:
             agent_session.run_code("print(1)")

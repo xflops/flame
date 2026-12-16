@@ -324,15 +324,15 @@ The agent `Session` lives under `flamepy.agent`. It runs remote Python or shell 
 from flamepy.agent import open_session
 from flamepy import ResourceRequirement, FlameError
 
-with open_session() as ssn:
+with open_session(image="python:3.12-slim") as ssn:
     print(ssn.run_code("echo hello").stdout_text())
 ```
 
 Key classes and methods:
 
 - `open_session(*, ssn_id=None, image=None, min_instances=0, max_instances=None, resreq=None)`
-- `open_session()` creates a session in the `flmbox` service's default image; pass `image` to choose the sandbox container image. To run Python, the image must provide it (for example `python:3.12-slim`)
-- `open_session(ssn_id="...")` reopens the session with that ID, or creates it with the given options when it does not exist
+- Creating a new agent session requires a nonempty `image`, for example `python:3.12-slim`.
+- `open_session(ssn_id="...")` reopens an existing session using its saved image. To allow creation when the ID is missing, supply `image` as well.
 - `Session.run_code(code, *, language="shell", cwd=None, envs=None, input=None, timeout=None) -> CommandResult` blocks for the result; `language` is `"shell"` (default) or `"python"`
 - `Session.submit_code(code, *, language="shell", cwd=None, envs=None, input=None, timeout=None) -> Future[CommandResult]` returns immediately
 - `Session.close()`
@@ -356,7 +356,7 @@ with Sandbox.create(image="ubuntu:26.04") as box:
     print(box.run_code("print(1 + 2)", language="python").stdout_text())
 ```
 
-- `Sandbox.create(*, sandbox_id=None, image=None, resreq=None)` creates a sandbox (one instance). A missing `sandbox_id` generates a `sandbox-<random>` id; an id that already exists is an error (use `Sandbox.connect`). A missing `image` uses the service default. `resreq` is the session resource requirement only; it is not part of the sandbox configuration.
+- `Sandbox.create(*, image, sandbox_id=None, resreq=None, volumes=None)` creates a sandbox (one instance). A missing `sandbox_id` generates a `sandbox-<random>` id; an id that already exists is an error (use `Sandbox.connect`). Each new sandbox requires a nonempty `image`. `resreq` is the session resource requirement only; it is not part of the sandbox configuration.
 - `Sandbox.connect(sandbox_id)` attaches to an existing sandbox; a session of another application raises `INVALID_ARGUMENT`.
 - `box.id`, `box.state` (a fresh query returning `"open"`, `"suspending"`, `"suspended"` or `"closed"`)
 - `box.run(cmd, *, cwd=None, envs=None, timeout=None) -> CommandResult` and `box.submit(...) -> Future[CommandResult]`

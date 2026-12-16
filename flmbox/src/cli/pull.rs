@@ -23,8 +23,8 @@ pub struct Args {
     /// Image reference, e.g. ubuntu:26.04 or ghcr.io/org/img@sha256:...
     image: String,
 
-    /// When to ask the registry for an image that is already cached
-    #[arg(long, value_enum, default_value_t = PullPolicy::Always)]
+    /// When this explicit pull may contact the registry
+    #[arg(long, value_enum, ignore_case = true, default_value_t = PullPolicy::Always)]
     policy: PullPolicy,
 }
 

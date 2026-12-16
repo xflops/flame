@@ -21,7 +21,7 @@ def main() -> None:
         description="Run commands and code in a Flame sandbox"
     )
     parser.add_argument(
-        "--image", default=None, help="image to run (default: ubuntu:26.04)"
+        "--image", required=True, help="sandbox image with Python 3 and a shell"
     )
     args = parser.parse_args()
 
