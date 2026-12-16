@@ -11,7 +11,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
-import os
 import shutil
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -35,6 +34,7 @@ from common.sandbox import (
     _wait_for_no_executors,
     _wait_for_state,
     _wait_for_task,
+    python_sandbox_image,
 )
 from common.utils import random_string
 from e2e.api import TestRequest
@@ -180,7 +180,7 @@ class TestSandboxCommands:
         assert result.stdout_text().strip() == "42"
 
     def test_run_code_python(self, make_sandbox):
-        image = os.environ.get("FLAME_E2E_AGENT_IMAGE", "").strip() or None
+        image = python_sandbox_image()
         sandbox = make_sandbox(image=image)
         if image is None and _run(sandbox, "command -v python3").exit_code != 0:
             pytest.skip("the sandbox image has no python3")

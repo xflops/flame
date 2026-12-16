@@ -133,6 +133,15 @@ COMMAND_TIMEOUT = 60.0
 AFTER_RESUME_TIMEOUT = 90.0
 
 
+def sandbox_image():
+    """Use the flmbox default unless the test runner supplies an image."""
+    return os.environ.get("FLAME_TEST_SANDBOX_IMAGE", "").strip() or None
+
+
+def python_sandbox_image():
+    return os.environ.get("FLAME_E2E_AGENT_IMAGE", "").strip() or sandbox_image()
+
+
 def _env_flag(name):
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
@@ -171,7 +180,7 @@ def make_sandbox(flmbox_env):
     created = []
 
     def make(*, image=None):
-        sandbox = Sandbox.create(image=image)
+        sandbox = Sandbox.create(image=image or sandbox_image())
         created.append(sandbox)
         result = _run(sandbox, "echo ready", wait=FIRST_COMMAND_TIMEOUT)
         assert result.exit_code == 0, result.stderr_text()

@@ -46,9 +46,12 @@ Shim job: that bare-metal cluster has `runsc`, and
 `ci/cri/applications/flmbox.yaml` registers `flmbox` there. `flmbox` runs on the
 host shim, so the benchmark cluster config lists both shims
 (`executors.shims: [cri, host]`) and its executor manager runs both. The report
-goes to the Actions summary. The script pins its image by digest (see `IMAGE`):
-each creation resolves a tag with the registry, the benchmark creates more than 200
-sandboxes, and Docker Hub rate limits an unauthenticated address to 100 pulls.
+goes to the Actions summary.
+
+By default `agent.py` uses the pinned linux/amd64 Ubuntu 26.04 digest and
+`first_use.py` uses `python:3.12-slim`. Set `FLAME_TEST_SANDBOX_IMAGE` to a
+preloaded image reference to override either default. The first-use probe
+requires Python 3.
 
 ```sh
 python3 agent.py
