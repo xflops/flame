@@ -590,18 +590,30 @@ mod delete_executors {
                 .unwrap();
             storage.delete_executor(executor.id.clone()).await.unwrap();
             assert!(storage.get_executor_ptr(executor.id).is_err());
+            assert_eq!(
+                storage
+                    .get_task(session.clone(), task_id)
+                    .await
+                    .unwrap()
+                    .state,
+                TaskState::Pending
+            );
             let paused = storage
                 .update_session_state(session.clone(), SessionState::Suspended)
                 .await
                 .unwrap();
-            assert_eq!(paused.task_counts.pending, 1);
+            assert_eq!(paused.task_counts.pending, u64::from(recoverable));
             assert_eq!(paused.task_counts.running, 0);
             let mut resumed = storage
                 .update_session_state(session, SessionState::Open)
                 .await
                 .unwrap();
-            let task = resumed.pop_pending_task().unwrap();
-            assert_eq!(lock_ptr!(task).unwrap().id, task_id);
+            if recoverable {
+                let task = resumed.pop_pending_task().unwrap();
+                assert_eq!(lock_ptr!(task).unwrap().id, task_id);
+            } else {
+                assert!(resumed.pop_pending_task().is_none());
+            }
         }
     }
 

@@ -397,7 +397,7 @@ async fn ephemeral_sessions_share_namespace_and_retire_without_history_files() {
 }
 
 #[tokio::test]
-async fn shared_lifecycle_releases_only_nonrecoverable_payloads_on_close() {
+async fn shared_lifecycle_releases_nonrecoverable_tasks_on_suspend_and_close() {
     let (engine, directory) = ephemeral_engine().await;
     for recoverable in [false, true] {
         let id = if recoverable {
@@ -445,6 +445,20 @@ async fn shared_lifecycle_releases_only_nonrecoverable_payloads_on_close() {
             .update_session_state(id.into(), SessionState::Suspended)
             .await
             .unwrap();
+        let retried = if recoverable {
+            retried
+        } else {
+            assert!(matches!(
+                engine.get_task(created.gid()).await,
+                Err(FlameError::NotFound(_))
+            ));
+            let fresh = engine
+                .create_task(id.into(), Some(input.clone()), None)
+                .await
+                .unwrap();
+            assert_eq!(fresh.id, 1);
+            fresh
+        };
         let queued = engine.create_task(id.into(), None, None).await.unwrap();
         let all = engine
             .find_task_metadata(&TaskFilter::by_session(id))

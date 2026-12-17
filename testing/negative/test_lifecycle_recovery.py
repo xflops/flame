@@ -40,9 +40,9 @@ def _paused_service(pid):
             os.kill(pid, signal.SIGCONT)
 
 
-def _bound_session(api, *, recoverable):
+def _bound_session(api, *, recoverable, common_data=None):
     session_id = str(uuid.uuid4())
-    spec = types.SessionSpec(application="recovery", recoverable=recoverable, min_instances=1, max_instances=1)
+    spec = types.SessionSpec(application="recovery", recoverable=recoverable, min_instances=1, max_instances=1, common_data=common_data)
     api.CreateSession(frontend.CreateSessionRequest(session_id=session_id, session=spec), timeout=10)
     return session_id, _task(api, session_id, b"warmup")
 
@@ -75,9 +75,11 @@ def test_deleted_session_id_reserved_during_unbind(isolated_manager):
     assert _task(api, session_id, b"after") != pid
 
 
-def test_running_task_requeued_on_worker_loss_during_suspend(isolated_manager):
+@pytest.mark.parametrize("recoverable", [True, False])
+def test_worker_loss_during_suspend(isolated_manager, recoverable):
     api = isolated_manager.api
-    session_id, pid = _bound_session(api, recoverable=False)
+    common = b"keep session context"
+    session_id, pid = _bound_session(api, recoverable=recoverable, common_data=common)
     get_session = frontend.GetSessionRequest(session_id=session_id)
     with _paused_service(pid):
         get_task = _submit(api, session_id, b"retry")
@@ -87,14 +89,26 @@ def test_running_task_requeued_on_worker_loss_during_suspend(isolated_manager):
 
         isolated_manager.proxy.disconnect()
         _wait("suspension after worker drain", lambda: api.GetSession(get_session, timeout=5).status.state == types.Suspended)
-        assert api.GetTask(get_task, timeout=5).status.state == types.Pending
+        suspended = api.GetSession(get_session, timeout=5)
+        assert suspended.spec.common_data == common
+        if recoverable:
+            assert api.GetTask(get_task, timeout=5).status.state == types.Pending
+        else:
+            assert (suspended.status.pending, suspended.status.running, suspended.status.succeed) == (0, 0, 0)
+            with pytest.raises(grpc.RpcError) as error:
+                api.GetTask(get_task, timeout=5)
+            assert error.value.code() == grpc.StatusCode.NOT_FOUND
+            get_task = _submit(api, session_id, b"fresh")
+            assert get_task.task_id == "1"
 
     isolated_manager.proxy.restore()
     _wait("worker reconnect", lambda: api.GetNode(frontend.GetNodeRequest(name=isolated_manager.node.metadata.name), timeout=5).node.status.state == types.Ready)
     api.ResumeSession(frontend.ResumeSessionRequest(session_id=session_id), timeout=10)
-    assert _result(api, get_task, b"retry") != pid
-    status = api.GetSession(get_session, timeout=5).status
-    assert (status.succeed, status.pending, status.running, status.failed, status.cancelled) == (2, 0, 0, 0, 0)
+    assert _result(api, get_task, b"retry" if recoverable else b"fresh") != pid
+    resumed = api.GetSession(get_session, timeout=5)
+    assert resumed.spec.common_data == common
+    status = resumed.status
+    assert (status.succeed, status.pending, status.running, status.failed, status.cancelled) == (2 if recoverable else 1, 0, 0, 0, 0)
 
 
 def _queue_pair(api, session_id, cycle):

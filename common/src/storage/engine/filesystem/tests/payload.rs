@@ -93,7 +93,7 @@ fn payload_ranges_and_truncation_match_for_both_backings() {
 }
 
 #[test]
-fn memory_session_payload_is_released_only_on_close() {
+fn memory_suspend_releases_task_parts_and_close_releases_common_data() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("session");
     let payload = connect(path.clone(), false);
@@ -106,17 +106,24 @@ fn memory_session_payload_is_released_only_on_close() {
     payload
         .initialize(&metadata, Some(bytes::Bytes::from_static(b"common")))
         .unwrap();
-    let part = payload.part(Part::Inputs, false).unwrap();
-    part.append("input", b"input").unwrap();
-    let weak = Arc::downgrade(&part);
-    {
-        let _held = part;
-        payload.release(false);
-        assert_eq!(payload.part_len(Part::Inputs).unwrap(), 5);
-        assert!(payload.common_data(&metadata).unwrap().is_some());
+    let parts = [Part::Tasks, Part::Inputs, Part::Outputs, Part::Affinity];
+    let held = parts.map(|part| {
+        let file = payload.part(part, false).unwrap();
+        file.append("task data", b"input").unwrap();
+        Arc::downgrade(&file)
+    });
+    payload.release(false);
+    assert!(held.iter().all(|part| part.upgrade().is_none()));
+    assert_eq!(
+        payload.common_data(&metadata).unwrap().as_deref(),
+        Some(&b"common"[..])
+    );
+    for part in parts {
+        assert_eq!(payload.part_len(part).unwrap(), 0);
     }
+    let fresh = Arc::downgrade(&payload.part(Part::Inputs, false).unwrap());
     payload.release(true);
-    assert!(weak.upgrade().is_none());
+    assert!(fresh.upgrade().is_none());
     assert!(payload.common_data(&metadata).unwrap().is_none());
     assert!(matches!(
         payload.part(Part::Inputs, true),

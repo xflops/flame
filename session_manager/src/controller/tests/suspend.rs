@@ -289,6 +289,82 @@ async fn tasks_submitted_while_suspended_run_after_resume() {
 }
 
 #[tokio::test]
+async fn suspend_retires_all_watches_and_allows_new_subscriptions() {
+    for recoverable in [true, false] {
+        let controller = memory_controller().await;
+        let id = String::from("ssn");
+        let mut attr = create_test_session_attr(&id);
+        attr.recoverable = recoverable;
+        controller.create_session(attr).await.unwrap();
+        controller
+            .signal_session(id.clone(), Signal::Suspend)
+            .await
+            .unwrap();
+
+        let mut first = controller.subscribe(&id).await.unwrap();
+        let pending = controller
+            .create_task(id.clone(), None, None)
+            .await
+            .unwrap();
+        // The first watch has a buffered task ID. The second has no updates.
+        let mut second = controller.subscribe(&id).await.unwrap();
+        controller.suspend_session(id.clone()).await.unwrap();
+        for watch in [&mut first, &mut second] {
+            assert!(matches!(
+                watch.recv().await,
+                Err(tokio::sync::broadcast::error::RecvError::Closed)
+            ));
+        }
+        let previous = controller.get_task(id.clone(), pending.id).await;
+        if recoverable {
+            assert_eq!(previous.unwrap().state, TaskState::Pending);
+        } else {
+            assert!(matches!(previous, Err(FlameError::NotFound(_))));
+        }
+
+        let mut current = controller.subscribe(&id).await.unwrap();
+        let fresh = controller
+            .create_task(id.clone(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(fresh.id, if recoverable { 2 } else { 1 });
+        // A stale scheduler completion must leave the new task and watch intact.
+        controller.suspend_session(id.clone()).await.unwrap();
+        assert_eq!(current.recv().await.unwrap(), fresh.id);
+        assert!(matches!(
+            first.task(fresh.id).await,
+            Err(FlameError::NotFound(_))
+        ));
+        assert_eq!(current.task(fresh.id).await.unwrap().id, fresh.id);
+        controller.resume_session(id.clone()).await.unwrap();
+        assert_eq!(
+            controller.get_task(id, fresh.id).await.unwrap().state,
+            TaskState::Pending
+        );
+    }
+}
+
+#[tokio::test]
+async fn retired_subscription_rejects_an_in_flight_task_read() {
+    let controller = memory_controller().await;
+    let id = String::from("ssn");
+    open(&controller, &id).await;
+    let task = controller
+        .create_task(id.clone(), None, None)
+        .await
+        .unwrap();
+    let watch = controller.subscribe(&id).await.unwrap();
+    let mut read = std::pin::pin!(watch.task(task.id));
+    {
+        // Hold the lifecycle lock so the metadata read waits while the watch closes.
+        let _guard = controller.storage().lock_session(&id).await.unwrap();
+        assert!(futures::poll!(&mut read).is_pending());
+        controller.notifier.tasks.remove(&id).unwrap();
+    }
+    assert!(matches!(read.await, Err(FlameError::NotFound(_))));
+}
+
+#[tokio::test]
 async fn suspend_requires_an_open_session() {
     let controller = memory_controller().await;
     open(&controller, "closed").await;

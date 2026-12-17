@@ -574,6 +574,37 @@ async fn watch_tasks_rejects_registration_after_session_close() {
 }
 
 #[tokio::test]
+async fn suspension_closes_watches_in_both_recovery_modes() {
+    for recoverable in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("fs://{}", dir.path().join("data").display());
+        let (_, controller, id) = task_test_controller_with_recovery(url, recoverable).await;
+        controller
+            .signal_session(id.clone(), apis::Signal::Suspend)
+            .await
+            .unwrap();
+        let old = controller
+            .create_task(id.clone(), None, None)
+            .await
+            .unwrap();
+        let (_requests_tx, requests) = watch_requests(&id, old.id);
+        let (tx, mut rx) = mpsc::channel(2);
+        let watcher = tokio::spawn(watch_task_stream(controller.clone(), requests, tx));
+        rx.recv().await.unwrap().unwrap();
+
+        controller.suspend_session(id.clone()).await.unwrap();
+        let fresh = controller.create_task(id, None, None).await.unwrap();
+        assert_eq!(fresh.id == old.id, !recoverable);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), watcher)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().code(), tonic::Code::NotFound);
+        assert!(rx.try_recv().is_err(), "suspension must not replay tasks");
+    }
+}
+
+#[tokio::test]
 async fn watch_tasks_reports_terminal_state_then_closes_on_session_close() {
     let (controller, ssn_id) = watch_test_controller().await;
     let task = controller

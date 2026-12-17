@@ -458,3 +458,112 @@ async fn restart_keeps_suspending_and_suspended_sessions() {
             .is_suspending());
     }
 }
+
+#[tokio::test]
+async fn non_recoverable_suspend_releases_history_and_keeps_common_data() {
+    use crate::apis::TaskCounts;
+    use bytes::Bytes;
+
+    let storage = test_storage(&crate::storage::tests::filesystem_url()).await;
+    let common = Bytes::from_static(b"session configuration");
+    let created = storage
+        .create_session(SessionAttributes {
+            recoverable: false,
+            common_data: Some(common.clone()),
+            tokens: [("key".into(), "secret".into())].into(),
+            ..attr("s")
+        })
+        .await
+        .unwrap();
+    let shared = storage.get_session_ptr("s".into()).await.unwrap();
+    let first = storage
+        .create_task("s".into(), Some(Bytes::from_static(b"in")), None)
+        .await
+        .unwrap();
+    storage
+        .update_task_state(
+            shared.clone(),
+            pop(&storage, "s").await,
+            TaskState::Running,
+            None,
+        )
+        .await
+        .unwrap();
+    let running = storage.get_task_ptr(first.gid()).await.unwrap();
+    suspend(&storage, "s").await.unwrap();
+    storage
+        .update_task_result(
+            shared.clone(),
+            running,
+            TaskResult {
+                state: TaskState::Succeed,
+                output: Some(Bytes::from_static(b"result")),
+                message: None,
+            },
+        )
+        .await
+        .unwrap();
+    let queued = storage.create_task("s".into(), None, None).await.unwrap();
+    let pending = Arc::downgrade(&storage.get_task_ptr(queued.gid()).await.unwrap());
+    assert_eq!(
+        storage.get_task("s".into(), first.id).await.unwrap().state,
+        TaskState::Succeed
+    );
+    assert!(!storage
+        .get_session("s".into())
+        .await
+        .unwrap()
+        .events
+        .is_empty());
+
+    let suspended = complete(&storage, "s").await.unwrap();
+    assert!(suspended.is_suspended());
+    assert!(suspended.tasks.is_empty() && suspended.tasks_index.is_empty());
+    assert_eq!(suspended.task_counts, TaskCounts::default());
+    assert!(pending.upgrade().is_none());
+    assert!(storage
+        .get_session("s".into())
+        .await
+        .unwrap()
+        .events
+        .is_empty());
+    assert!(storage
+        .list_tasks(&TaskFilter::by_session("s"))
+        .await
+        .unwrap()
+        .is_empty());
+    for id in [first.id, queued.id] {
+        assert!(matches!(
+            storage.get_task("s".into(), id).await,
+            Err(FlameError::NotFound(_))
+        ));
+    }
+    let stored = storage.engine.get_session("s".into()).await.unwrap();
+    assert_eq!(stored.common_data, Some(common.clone()));
+    assert_eq!(stored.tokens, created.tokens);
+
+    let fresh = storage
+        .create_task("s".into(), Some(Bytes::from_static(b"next")), None)
+        .await
+        .unwrap();
+    assert_eq!(fresh.id, 1);
+    let resumed = resume(&storage, "s").await.unwrap();
+    assert_eq!(resumed.common_data, Some(common));
+    assert_eq!(resumed.task_counts.pending, 1);
+    let task = storage.get_task("s".into(), fresh.id).await.unwrap();
+    assert_eq!(task.input, fresh.input);
+    assert_eq!(task.events.len(), 1);
+    assert_eq!(lock_ptr!(pop(&storage, "s").await).unwrap().id, fresh.id);
+
+    suspend(&storage, "s").await.unwrap();
+    assert_eq!(
+        complete(&storage, "s").await.unwrap().task_counts,
+        TaskCounts::default()
+    );
+    assert!(storage
+        .close_session("s".into())
+        .await
+        .unwrap()
+        .common_data
+        .is_none());
+}
