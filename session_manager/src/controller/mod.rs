@@ -632,19 +632,18 @@ impl Controller {
                 "Session <{id}> cannot be signalled with {signal:?}"
             ))
         )?;
-        let expected = self.storage.get_session_ptr(id.clone()).await?;
-        let current = self.storage.get_session(id.clone()).await?;
+        let guard = self.storage.lock_session(&id).await?;
         ensure!(
-            current.is_open(),
+            lock_ptr!(guard)?.is_open(),
             FlameError::InvalidState(format!("Session <{id}> is not open"))
         )?;
         let session = self
             .storage
-            .update_session_state(id.clone(), SessionState::Suspending)
+            ._update_session_state(&guard, SessionState::Suspending)
             .await?;
 
-        // Wake the executors waiting for tasks so they notice the session left `Open`.
-        self.remove_session_notifier(&expected).await?;
+        // Wake executors waiting for tasks so they notice the session left Open.
+        self.notifier.tasks.remove(&id)?;
         Ok(session)
     }
 
@@ -654,24 +653,23 @@ impl Controller {
     pub async fn suspend_session(&self, id: SessionID) -> Result<(), FlameError> {
         trace_fn!("Controller::suspend_session");
 
-        let current = self.storage.get_session(id.clone()).await?;
-        if !current.is_suspending() {
+        let guard = self.storage.lock_session(&id).await?;
+        if !lock_ptr!(guard)?.is_suspending() {
+            tracing::debug!("Skipping suspend completion for session <{id}> outside Suspending");
             return Ok(());
         }
-
-        match self
+        let result = self
             .storage
-            .update_session_state(id.clone(), SessionState::Suspended)
-            .await
-        {
-            Ok(_) => {
-                tracing::info!("Session <{}> is suspended", id);
-                Ok(())
-            }
-            // Closed by someone else in the meantime.
-            Err(FlameError::InvalidState(_)) => Ok(()),
-            Err(e) => Err(e),
+            ._update_session_state(&guard, SessionState::Suspended)
+            .await;
+        // Close every watch opened during draining, even if reconciliation
+        // found that suspension committed despite an error.
+        if lock_ptr!(guard)?.is_suspended() {
+            self.notifier.tasks.remove(&id)?;
         }
+        result?;
+        tracing::info!("Session <{}> is suspended", id);
+        Ok(())
     }
 
     /// Reopens a suspended session; the scheduler assigns executors again.
@@ -697,12 +695,6 @@ impl Controller {
 
     pub async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
         self.storage.get_session(id).await
-    }
-
-    pub async fn is_session_open(&self, id: &SessionID) -> Result<bool, FlameError> {
-        let session = self.storage.get_session_ptr(id.clone()).await?;
-        let is_open = !lock_ptr!(session)?.is_closed();
-        Ok(is_open)
     }
 
     async fn stale_session(&self, expected: &SessionPtr) -> Result<bool, FlameError> {
@@ -762,25 +754,16 @@ impl Controller {
     }
 
     pub async fn subscribe(&self, ssn_id: &SessionID) -> Result<TaskSubscription, FlameError> {
-        let subscription = self.notifier.tasks.subscribe(ssn_id)?;
-        // Subscribe first: a concurrent close then either fails this check or
-        // closes the channel observed by the subscriber.
-        if !self.is_session_open(ssn_id).await? {
+        let guard = self.storage.lock_session(ssn_id).await?;
+        if lock_ptr!(guard)?.is_closed() {
             return Err(FlameError::NotFound("session is closed".to_string()));
         }
-        Ok(subscription)
+        let subscription = self.notifier.tasks.subscribe(ssn_id)?;
+        Ok(TaskSubscription::new(subscription, self.storage.clone()))
     }
 
     pub async fn get_task(&self, ssn_id: SessionID, id: TaskID) -> Result<Task, FlameError> {
         self.storage.get_task(ssn_id, id).await
-    }
-
-    pub async fn get_task_metadata(
-        &self,
-        ssn_id: SessionID,
-        id: TaskID,
-    ) -> Result<Task, FlameError> {
-        self.storage.get_task_metadata(ssn_id, id).await
     }
 
     pub async fn list_tasks(
