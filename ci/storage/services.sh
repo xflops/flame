@@ -12,7 +12,9 @@ cluster_config() {
     jq -n --arg state "$STATE" --arg address "$address" --arg socket "$socket" --arg shim "$shim" '
         {cluster: {name: "storage-e2e", endpoint: ("https://" + $address + ":18080"),
         advertise: $address,
-        volumes: {nfs: ("unix://" + $state + "/" + $socket)},
+        volumes: {nfs: {endpoint: ("unix://" + $state + "/" + $socket),
+        parameters: {server: "127.0.0.1", share: ($state + "/export"),
+        onDelete: "delete", mountPermissions: "0777"}}},
         executors: {shims: [$shim], devices: [], volumes: {nfs: ("unix://" + $state + "/socket/csi.sock")}},
         tls: {cert_file: ($state + "/certs/server.crt"), key_file: ($state + "/certs/server.key"),
         ca_file: ($state + "/certs/ca.crt")}}}'

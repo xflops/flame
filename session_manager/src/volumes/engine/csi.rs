@@ -249,7 +249,7 @@ impl CsiController {
             name: volume.id().to_string(),
             capacity_range,
             volume_capabilities: vec![volume_capability(volume)],
-            parameters: volume.attributes.parameters.clone(),
+            parameters: volume.parameters.clone(),
             ..Default::default()
         })
     }
@@ -319,7 +319,7 @@ impl Controller for CsiController {
                     volume_id: created.volume_id.clone(),
                     volume_context: created.volume_context.clone(),
                     volume_capabilities: vec![volume_capability(volume)],
-                    parameters: volume.attributes.parameters.clone(),
+                    parameters: volume.parameters.clone(),
                     ..Default::default()
                 },
             )))

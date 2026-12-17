@@ -34,6 +34,7 @@ mod volume_parallel;
 
 mod volume_events;
 
+mod volume_defaults;
 mod volume_list;
 
 /// Isolated filesystem metadata for tests that previously used a global memory engine.

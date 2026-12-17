@@ -814,7 +814,13 @@ cluster:
   endpoint: http://service:8080
   storage: fs:///var/lib/flame/session
   volumes:
-    nfs: tcp://controller.internal:10000
+    nfs:
+      endpoint: tcp://controller.internal:10000
+      parameters:
+        server: nfs.internal
+        share: /exports/flame
+        mountPermissions: "0770"
+        onDelete: retain
   executors:
     volumes:
       nfs: unix:///run/flame-csi/nfs/worker.sock
@@ -831,12 +837,21 @@ cache:
     let reparsed: FlameClusterContextYaml = serde_yaml::from_str(&serialized).unwrap();
     let context = FlameClusterContext::try_from(reparsed).unwrap();
     assert_eq!(
-        context.cluster.volumes["nfs"],
+        context.cluster.volumes["nfs"].endpoint,
         "tcp://controller.internal:10000"
     );
     assert_eq!(
         context.cluster.executors.volumes["nfs"],
         "unix:///run/flame-csi/nfs/worker.sock"
+    );
+    assert_eq!(
+        context.cluster.volumes["nfs"].parameters,
+        HashMap::from([
+            ("server".into(), "nfs.internal".into()),
+            ("share".into(), "/exports/flame".into()),
+            ("mountPermissions".into(), "0770".into()),
+            ("onDelete".into(), "retain".into()),
+        ])
     );
     let cache = context.cache.unwrap();
     assert_eq!(cache.volumes["nfs"], "unix:///run/flame-csi/nfs/cache.sock");
@@ -853,7 +868,11 @@ fn csi_context(role: &str, alias: &str, endpoint: &str) -> Result<FlameClusterCo
         serde_json::to_string(endpoint).unwrap()
     );
     let volumes = match role {
-        "cluster.volumes" => format!("  volumes:\n    {entry}\n"),
+        "cluster.volumes" => format!(
+            "  volumes:\n    {}:\n      endpoint: {}\n",
+            serde_json::to_string(alias).unwrap(),
+            serde_json::to_string(endpoint).unwrap()
+        ),
         "cluster.executors.volumes" => format!("  executors:\n    volumes:\n      {entry}\n"),
         "cache.volumes" => format!("cache:\n  volumes:\n    {entry}\n"),
         _ => unreachable!(),
@@ -936,4 +955,54 @@ fn csi_driver_aliases_reject_empty_path_and_whitespace_keys_in_every_role() {
             assert!(error.to_string().contains(role), "{error}");
         }
     }
+}
+
+#[test]
+fn csi_controller_driver_requires_canonical_object_configuration() {
+    for value in [
+        "tcp://controller:10000",
+        "{}",
+        "{parameters: {share: /export}}",
+        "{endpoint: 'tcp://controller:10000', parameter: {share: /export}}",
+        "{endpoint: 'tcp://controller:10000', parameters: {share: [invalid]}}",
+    ] {
+        let yaml = format!("cluster:\n  name: flame\n  endpoint: http://service:8080\n  volumes:\n    nfs: {value}\n");
+        assert!(
+            serde_yaml::from_str::<FlameClusterContextYaml>(&yaml).is_err(),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn csi_controller_parameters_default_to_empty() {
+    let context = csi_context("cluster.volumes", "nfs", "unix:///run/csi/controller.sock").unwrap();
+    assert!(context.cluster.volumes["nfs"].parameters.is_empty());
+}
+
+#[test]
+fn csi_controller_drivers_survive_yaml_roundtrip() {
+    let input = r#"
+cluster:
+  name: flame
+  endpoint: http://service:8080
+  volumes:
+    primary:
+      endpoint: unix:///run/csi/primary.sock
+    secondary:
+      endpoint: tcp://secondary:10000
+"#;
+    let parsed: FlameClusterContextYaml = serde_yaml::from_str(input).unwrap();
+    let serialized = serde_yaml::to_string(&parsed).unwrap();
+    let reparsed: FlameClusterContextYaml = serde_yaml::from_str(&serialized).unwrap();
+    let context = FlameClusterContext::try_from(reparsed).unwrap();
+    assert_eq!(context.cluster.volumes.len(), 2);
+    assert_eq!(
+        context.cluster.volumes["primary"].endpoint,
+        "unix:///run/csi/primary.sock"
+    );
+    assert_eq!(
+        context.cluster.volumes["secondary"].endpoint,
+        "tcp://secondary:10000"
+    );
 }

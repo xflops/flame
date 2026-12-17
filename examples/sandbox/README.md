@@ -21,6 +21,8 @@ The script runs a shell command, writes and reads a file, runs Python with stdin
 
 ## Notes
 
+- Agent sessions default to non-recoverable. Pass `recoverable=True` to
+  `Sandbox.create` when session metadata and task history should survive manager restart.
 - Files and processes stay in the sandbox for the whole session.
 - `suspend()` releases the executor. A resumed sandbox is fresh: process and filesystem state is not kept yet.
 - Sandboxes have no network: they cannot reach the Flame control plane, the node or the internet.

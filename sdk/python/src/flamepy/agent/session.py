@@ -164,12 +164,13 @@ def open_session(
     max_instances: Optional[int] = None,
     resreq: Optional[ResourceRequirement] = None,
     volumes: Optional[Mapping[str, VolumeMount]] = None,
-    recoverable: bool = True,
+    recoverable: bool = False,
 ) -> Session:
     """Create an agent session, or open or create the one named ``ssn_id``.
 
     New sessions require an explicit container ``image``, including when ``ssn_id`` names
-    a missing session. Reopening an existing session by id uses its stored options.
+    a missing session. New sessions are non-recoverable unless ``recoverable=True``.
+    Reopening an existing session by id uses its stored options and recovery mode.
     """
     if ssn_id is not None and (not isinstance(ssn_id, str) or not ssn_id):
         raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "ssn_id must be a non-empty string")

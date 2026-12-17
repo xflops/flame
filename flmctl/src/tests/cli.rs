@@ -97,3 +97,101 @@ fn delete_selects_one_numbered_page() {
         _ => panic!("expected delete"),
     }
 }
+
+#[test]
+fn create_volume_uses_fsm_defaults_and_parses_capacity() {
+    let cli = Cli::try_parse_from([
+        "flmctl",
+        "create",
+        "--volume",
+        "media",
+        "--capacity",
+        "1GiB",
+    ])
+    .unwrap();
+    match cli.command {
+        Some(Commands::Create {
+            volume,
+            driver,
+            capacity,
+            app,
+            ..
+        }) => {
+            assert_eq!(volume.as_deref(), Some("media"));
+            assert_eq!(driver, None);
+            assert_eq!(capacity, Some(1 << 30));
+            assert_eq!(app, None);
+        }
+        _ => panic!("expected volume create"),
+    }
+    assert!(Cli::try_parse_from(["flmctl", "create", "--app", "demo"]).is_ok());
+}
+
+#[test]
+fn create_rejects_mixed_resource_flags_and_invalid_capacity() {
+    for args in [
+        vec!["create"],
+        vec!["create", "--volume", "media", "--app", "demo"],
+        vec!["create", "--app", "demo", "--driver", "nfs"],
+        vec!["create", "--volume", "media", "--resreq", "cpu=1"],
+        vec!["create", "--volume", "media", "--recoverable", "false"],
+        vec!["create", "--volume", "media", "--priority", "1"],
+        vec!["create", "--volume", "../bad"],
+        vec!["create", "--volume", "media", "--capacity", "0"],
+        vec![
+            "create",
+            "--volume",
+            "media",
+            "--capacity",
+            "9223372036854775808",
+        ],
+        vec!["create", "--volume", "media", "--capacity", "invalid"],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("flmctl").chain(args.clone())).is_err(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn volume_deletion_requires_names_and_excludes_other_selections() {
+    let cli = Cli::try_parse_from(["flmctl", "delete", "--volume", "one,two"]).unwrap();
+    assert!(
+        matches!(cli.command, Some(Commands::Delete { volume: Some(names), .. }) if names == ["one", "two"])
+    );
+    for args in [
+        vec!["delete", "--volume"],
+        vec!["delete", "--volume", "media", "--session"],
+        vec!["delete", "--volume", "media", "--node"],
+        vec!["delete", "--volume", "media", "--limit", "1"],
+    ] {
+        assert!(Cli::try_parse_from(std::iter::once("flmctl").chain(args)).is_err());
+    }
+}
+
+#[test]
+fn view_volume_accepts_long_and_short_flags_and_json() {
+    for flag in ["-v", "--volume"] {
+        let cli = Cli::try_parse_from(["flmctl", "view", flag, "media", "-o", "json"]).unwrap();
+        assert!(
+            matches!(cli.command, Some(Commands::View { volume: Some(name), output_format: Some(output), .. }) if name == "media" && output == "json")
+        );
+    }
+    assert!(Cli::try_parse_from(["flmctl", "view", "--volume"]).is_err());
+    for flag in ["--application", "--session", "--task", "--node"] {
+        assert!(
+            Cli::try_parse_from(["flmctl", "view", "--volume", "media", flag, "other"]).is_err()
+        );
+    }
+}
+
+#[test]
+fn volume_creation_leaves_driver_selection_to_fsm_unless_explicit() {
+    let attrs = crate::volume::attributes("media", None, Some(1 << 30));
+    assert!(attrs.driver.is_empty());
+    assert_eq!(attrs.capacity_bytes, Some(1 << 30));
+    assert!(attrs.parameters.is_empty());
+    let attrs = crate::volume::attributes("media", Some("custom-csi"), None);
+    assert_eq!(attrs.driver, "custom-csi");
+}

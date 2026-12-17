@@ -72,6 +72,41 @@ paths resolve under `FLAME_HOME` (default `/usr/local/flame`). Object-cache
 replicas reclaim orphaned session data through their own lifecycle. Increasing
 retention cannot restore removed history.
 
+## CSI volumes
+
+Configure each FSM CSI Controller as an object with `endpoint` and optional
+`parameters`. Endpoint-only controller strings are rejected. Clients normally
+specify the volume name and capacity; FSM selects a configured driver
+unless a driver is supplied explicitly. Selection has no ordering guarantee
+and may differ for new volumes after restart. The selected driver is persisted
+and immutable for each volume. FSM snapshots CSI parameters
+from configuration internally for each new volume. Clients cannot override
+those settings. Existing volumes keep their snapshot when configuration changes.
+
+```yaml
+cluster:
+  volumes:
+    nfs:
+      endpoint: tcp://nfs-controller:10000
+      parameters:
+        server: "10.0.0.20"
+        share: "/exports/flame"
+        mountPermissions: "0770"
+        onDelete: "retain"
+  executors:
+    volumes:
+      nfs: unix:///run/flame-csi/nfs/node.sock
+objectCache:
+  volumes:
+    nfs: unix:///run/flame-csi/nfs/node.sock
+```
+
+Worker and object-cache maps remain Node endpoint strings. Deploy the CSI
+services and expose their sockets through the appropriate extra volumes and
+mounts; this chart does not install a CSI driver. Then use
+`flmctl create --volume media --capacity 1GiB`, `flmctl view -v media`, and
+`flmctl delete --volume media` to manage a volume.
+
 ## Host workers
 
 Select a dedicated worker pool using node labels and, when needed, taints and

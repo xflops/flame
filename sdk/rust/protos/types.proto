@@ -327,7 +327,9 @@ message Event {
 // Named shared filesystem storage, managed independently of sessions.
 message VolumeAttributes {
   string name = 1;
+  // Omit to use the first HashMap entry (no ordering guarantee); the driver is immutable.
   string driver = 2;
+  // Experimental, user-facing volume options; never forwarded as CSI parameters.
   map<string, string> parameters = 3;
   optional uint64 capacity_bytes = 4;
   bool read_only = 5;

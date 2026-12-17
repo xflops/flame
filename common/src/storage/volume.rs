@@ -70,12 +70,43 @@ impl Storage {
 
     /// Atomically accept a new request or return its existing immutable identity.
     pub async fn create_volume(&self, volume: &Volume) -> Result<Volume, FlameError> {
+        ensure!(
+            volume.attributes.parameters.is_empty(),
+            FlameError::InvalidConfig("unsupported volume experimental options".into())
+        )?;
         let mut proposed = volume.clone();
         proposed.attributes.name = normalize_volume_name(volume.name())?;
         let entry = {
             let mut volumes = self.volumes.lock().await;
             if !volumes.contains_key(proposed.name()) {
-                match self._create_volume(&proposed, &mut volumes).await {
+                if let Some(stored) = self.engine.get_volume(proposed.name()).await? {
+                    Self::cache_volume(&mut volumes, stored.clone())?;
+                    self.setup_volume_events(&stored).await;
+                }
+            }
+            if !volumes.contains_key(proposed.name()) {
+                let mut initial = proposed.clone();
+                if initial.attributes.driver.is_empty() {
+                    initial.attributes.driver = self
+                        .context
+                        .cluster
+                        .volumes
+                        .iter()
+                        .next()
+                        .map(|(alias, _)| alias.clone())
+                        .ok_or_else(|| {
+                            FlameError::InvalidConfig("no volume drivers configured".into())
+                        })?;
+                }
+                initial.validate()?;
+                initial.parameters = self
+                    .context
+                    .cluster
+                    .volumes
+                    .get(&initial.attributes.driver)
+                    .map(|driver| driver.parameters.clone())
+                    .unwrap_or_default();
+                match self._create_volume(&initial, &mut volumes).await {
                     Ok(volume) => return Ok(volume),
                     // An uncertain earlier creation may have committed. The
                     // targeted update in _create_volume recovers its identity.
@@ -99,6 +130,10 @@ impl Storage {
             ))
         )?;
         let current = { lock_ptr!(entry.ptr)?.clone() };
+        if proposed.attributes.driver.is_empty() {
+            proposed.attributes.driver = current.attributes.driver.clone();
+        }
+        proposed.validate()?;
         ensure!(
             current.attributes == proposed.attributes,
             FlameError::AlreadyExist(format!(

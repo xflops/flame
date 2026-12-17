@@ -148,12 +148,13 @@ class Sandbox:
         sandbox_id: Optional[str] = None,
         resreq: Optional[ResourceRequirement] = None,
         volumes: Optional[Mapping[str, VolumeMount]] = None,
-        recoverable: bool = True,
+        recoverable: bool = False,
     ) -> "Sandbox":
         """Create a new sandbox with the specified container image.
 
         If ``sandbox_id`` is omitted, the SDK generates a ``sandbox-<random>`` id.
         Creating a sandbox whose id already exists fails. Use :meth:`connect` to attach to it.
+        Sessions are non-recoverable unless ``recoverable=True``.
         """
         if sandbox_id is not None and (not isinstance(sandbox_id, str) or not sandbox_id.strip()):
             raise FlameError(FlameErrorCode.INVALID_ARGUMENT, "sandbox_id must be a non-empty string or None")

@@ -15,6 +15,18 @@
       "type": "object",
       "properties": {
         "advertise": { "type": "string" },
+        "volumes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["endpoint"],
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": { "type": "string", "minLength": 1 },
+              "parameters": { "type": "object", "additionalProperties": { "type": "string" } }
+            }
+          }
+        },
         "history": {
           "type": "object",
           "properties": {

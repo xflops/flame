@@ -28,7 +28,11 @@ class EnvironmentTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 cluster = json.loads(self.run_fixture("cluster-config", mode))["cluster"]
                 socket = "proxy.sock" if mode == "lifecycle" else "socket/csi.sock"
-                self.assertEqual(cluster["volumes"]["nfs"], f"unix://{self.state}/{socket}")
+                self.assertEqual(cluster["volumes"]["nfs"], {
+                    "endpoint": f"unix://{self.state}/{socket}",
+                    "parameters": {"server": "127.0.0.1", "share": f"{self.state}/export",
+                                   "onDelete": "delete", "mountPermissions": "0777"},
+                })
                 self.assertEqual(cluster["executors"]["volumes"]["nfs"],
                                  f"unix://{self.state}/socket/csi.sock")
                 self.assertEqual(cluster["executors"]["shims"], ["cri" if mode == "cri" else "host"])

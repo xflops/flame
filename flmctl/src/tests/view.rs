@@ -181,3 +181,27 @@ fn partial_devices_and_virtual_interfaces_remain_readable() {
         ["0000:01:00.0", "-", "-", "-", "-", "-"]
     );
 }
+
+#[test]
+fn volume_details_show_experimental_options_and_lifecycle_events() {
+    let volume: flame_rs::volume::Volume = serde_json::from_value(serde_json::json!({
+        "id": "volume-id", "state": "Provisioning",
+        "attributes": {"name": "media", "driver": "nfs", "parameters": {"future-feature": "enabled"}, "capacity_bytes": 1024, "read_only": false},
+        "driver_name": null, "volume_handle": null, "volume_context": {}, "capacity_bytes": null,
+        "events": [{"code": 2001, "message": "provisioning pending", "creation_time": 1767225600000_i64}]
+    })).unwrap();
+    let output = crate::volume::format(&volume);
+    for value in [
+        "media",
+        "volume-id",
+        "Provisioning",
+        "nfs",
+        "Experimental options:",
+        "future-feature",
+        "enabled",
+        "provisioning pending",
+        "2001",
+    ] {
+        assert!(output.contains(value), "missing {value} in {output}");
+    }
+}

@@ -1,0 +1,10 @@
+[project]
+name = "flame-ffmpeg-example"
+version = "0.1.0"
+description = "Process an MP4 through a Flame volume and Agent session"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["flamepy"]
+
+[tool.uv.sources]
+flamepy = { path = "../../sdk/python" }

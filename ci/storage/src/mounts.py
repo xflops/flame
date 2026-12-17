@@ -90,13 +90,6 @@ def run(binary: Path, worker: Path, state: Path, shim: str, image: str):
                     frontend.CreateVolumeRequest(
                         attributes=types.VolumeAttributes(
                             name=name,
-                            driver="nfs",
-                            parameters={
-                                "server": "127.0.0.1",
-                                "share": str(state / "export"),
-                                "onDelete": "delete",
-                                "mountPermissions": "0777",
-                            },
                         ),
                     ),
                     timeout=10,

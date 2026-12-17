@@ -62,9 +62,10 @@ configuration must not break compute/cache operations.
 
 #### Service configuration
 
-Configure Session Manager's CSI Controller endpoints under cluster.volumes.
+Configure Session Manager's CSI Controllers and provisioning defaults under cluster.volumes.
 Preserve cluster.storage, which selects Session Manager's state backend.
-Session Manager, worker and cache maps use direct driver-alias-to-URI entries.
+Session Manager entries contain `endpoint` and `parameters`; worker and cache
+entries remain driver-alias-to-URI maps.
 Cache volume cleanup reuses the existing GC interval:
 
 ```yaml
@@ -72,7 +73,13 @@ cluster:
   endpoint: http://flame-session-manager:8080
   storage: fs:///var/lib/flame/session
   volumes:
-    nfs: unix:///run/flame-csi/nfs/controller.sock
+    nfs:
+      endpoint: unix:///run/flame-csi/nfs/controller.sock
+      parameters:
+        server: "10.0.0.20"
+        share: "/exports/flame"
+        mountPermissions: "0770"
+        onDelete: "retain"
   executors:
     volumes:
       nfs: unix:///run/flame-csi/nfs/node.sock
@@ -85,7 +92,7 @@ cache:
     interval: 60s
 ```
 
-These are proposed additions, not implemented configuration. The excerpt combines
+The excerpt combines
 roles; each worker/cache host uses its own local Node socket. Session Manager
 uses cluster.volumes for outgoing Controller gRPC. One shared Controller can
 serve multiple object-cache replicas, each with its own local Node plugin.
@@ -137,7 +144,10 @@ directory whose exact configuration remains to be specified.
 Expose equivalent Rust and AsyncIO operations. Creation acceptance and readiness
 must be distinguishable. Exact VolumeAttributes, asynchronous operation results
 and error mappings remain under review. Attributes include a required volume
-name and driver/provisioning requirements. Names are unique within the configured
+name. An omitted driver selects a configured FSM alias using
+hash-map iteration; explicit aliases remain supported. There is no ordering
+guarantee, and new volumes may select another driver after restart. The chosen
+driver is persisted and immutable on the volume; retries reuse it. Names are unique within the configured
 namespace. Public APIs and maps use names only, without name-or-ID inference.
 
 Persist an internal immutable resource identity and CSI volume_id for lifecycle
@@ -573,7 +583,11 @@ appropriate; existing append-part object writers are not ordinary file writers.
 The shared resource model has three types:
 
 - VolumeAttributes contains the immutable requested name, driver alias,
-  provisioning parameters, requested capacity and read-only policy.
+  experimental client options, requested capacity and read-only policy.
+  No client options are currently supported; non-empty maps are rejected.
+- Volume persists FSM-only `parameters` separately from client attributes.
+  These come only from the selected driver configuration and are never exposed
+  as client options. They are fixed for the volume lifetime.
 - Volume contains internal UUID, attributes, lifecycle state, canonical
   driver_name, volume_handle, volume_context, returned capacity_bytes and events.
   Persist resource metadata independently of the events read view. Backend

@@ -152,17 +152,12 @@ def run(binary: Path, state: Path):
             ).volumes
             attributes = types.VolumeAttributes(
                 name="Workspace",
-                driver="nfs",
-                parameters={
-                    "server": "127.0.0.1",
-                    "share": str(state / "export"),
-                    "onDelete": "delete",
-                },
             )
             create = frontend.CreateVolumeRequest(attributes=attributes)
             accepted = api.CreateVolume(create, timeout=30)
             assert accepted.state == types.VOLUME_STATE_PROVISIONING, accepted
             assert accepted.id and accepted.attributes.name == "workspace", accepted
+            assert not accepted.attributes.parameters, accepted
             original_id = accepted.id
             assert api.CreateVolume(create, timeout=30).id == original_id
             assert proxy.committed["CreateVolume"].wait(timeout=60), (

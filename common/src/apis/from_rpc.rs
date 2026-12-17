@@ -48,7 +48,9 @@ impl TryFrom<rpc::VolumeAttributes> for VolumeAttributes {
 
     fn try_from(attributes: rpc::VolumeAttributes) -> Result<Self, Self::Error> {
         let name = normalize_volume_name(&attributes.name)?;
-        validate_volume_name(&attributes.driver)?;
+        if !attributes.driver.is_empty() {
+            validate_volume_name(&attributes.driver)?;
+        }
         if attributes.capacity_bytes == Some(0) {
             return Err(FlameError::InvalidConfig(
                 "volume capacity must be positive".into(),
@@ -75,6 +77,7 @@ impl TryFrom<rpc::Volume> for super::Volume {
         let record = Self {
             id: volume.id,
             attributes,
+            parameters: std::collections::HashMap::new(),
             state: volume.state.try_into()?,
             driver_name: volume.driver_name,
             volume_handle: volume.volume_handle,
@@ -667,7 +670,7 @@ mod volume_rpc_tests {
                 ..attributes()
             },
             rpc::VolumeAttributes {
-                driver: "".into(),
+                driver: "../invalid".into(),
                 ..attributes()
             },
             rpc::VolumeAttributes {
@@ -677,6 +680,50 @@ mod volume_rpc_tests {
         ] {
             assert!(VolumeAttributes::try_from(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn creation_allows_omitted_driver_but_stored_volume_requires_resolution() {
+        let mut request = attributes();
+        request.driver.clear();
+        let decoded = VolumeAttributes::try_from(request).unwrap();
+        assert!(decoded.driver.is_empty());
+        let unresolved = Volume::new(decoded);
+        assert!(Volume::try_from(rpc::Volume::from(&unresolved)).is_err());
+    }
+
+    #[test]
+    fn csi_parameter_snapshot_is_persisted_but_not_part_of_the_public_rpc() {
+        let mut volume = Volume::new(VolumeAttributes::try_from(attributes()).unwrap());
+        volume.attributes.parameters.clear();
+        volume.parameters = std::collections::HashMap::from([
+            ("server".into(), "PrivateServer".into()),
+            ("share".into(), "/private/export".into()),
+        ]);
+        let persisted = serde_json::to_value(&volume).unwrap();
+        assert_eq!(persisted["parameters"]["server"], "PrivateServer");
+        assert_eq!(
+            serde_json::from_value::<Volume>(persisted.clone())
+                .unwrap()
+                .parameters,
+            volume.parameters
+        );
+
+        let wire = rpc::Volume::from(&volume);
+        assert!(wire.attributes.as_ref().unwrap().parameters.is_empty());
+        let decoded = Volume::try_from(wire).unwrap();
+        assert!(decoded.parameters.is_empty());
+        assert!(decoded.attributes.parameters.is_empty());
+
+        let mut without_snapshot = persisted;
+        without_snapshot
+            .as_object_mut()
+            .unwrap()
+            .remove("parameters");
+        assert!(serde_json::from_value::<Volume>(without_snapshot)
+            .unwrap()
+            .parameters
+            .is_empty());
     }
 
     #[test]

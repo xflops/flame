@@ -95,7 +95,8 @@ def test_private_session_options_are_frozen():
         options.image = "b"
 
 
-def test_open_without_id_creates_normalized_session():
+@pytest.mark.parametrize("recovery_option, expected", [({}, False), ({"recoverable": False}, False), ({"recoverable": True}, True)])
+def test_open_without_id_creates_normalized_session(recovery_option, expected):
     created = {}
 
     def fake_create_session(application, common_data=None, min_instances=0, max_instances=None, resreq=None, recoverable=True):
@@ -105,12 +106,13 @@ def test_open_without_id_creates_normalized_session():
         created["min_instances"] = min_instances
         created["max_instances"] = max_instances
         created["resreq"] = resreq
-        return FakeSession(common_data=common_data)
+        return FakeSession(common_data=common_data, recoverable=recoverable)
 
     with patch("flamepy.agent.session._create_core_session", fake_create_session):
-        agent_session = open_session(image="python:3.12-slim", min_instances=1, recoverable=False)
+        agent_session = open_session(image="python:3.12-slim", min_instances=1, **recovery_option)
 
-    assert created["recoverable"] is False
+    assert created["recoverable"] is expected
+    assert agent_session.recoverable is expected
     assert created["application"] == "flmbox"
     assert created["max_instances"] is None
     assert created["min_instances"] == 1
@@ -455,3 +457,22 @@ def test_encode_request_matches_flmbox_contract():
 
     payload = json.loads(_encode_request("echo ok", "shell", None, None, b"ab", None).decode("utf-8"))
     assert payload["input"] == [97, 98]
+
+
+@pytest.mark.parametrize("recoverable", [False, True])
+def test_attach_preserves_stored_recovery_mode_by_default(recoverable):
+    core = FakeSession(common_data=_encode_options(_SessionOptions(image="python:3.12-slim")), recoverable=recoverable)
+    with patch("flamepy.agent.session._open_core_session", return_value=core) as core_open:
+        session = open_session(ssn_id="ssn-1")
+    core_open.assert_called_once_with("ssn-1")
+    assert session.recoverable is recoverable
+
+
+@pytest.mark.parametrize("recovery_option, expected", [({}, False), ({"recoverable": True}, True)])
+def test_named_creation_forwards_recovery_mode(recovery_option, expected):
+    core = FakeSession(common_data=_encode_options(_SessionOptions(image="python:3.12-slim")), recoverable=expected)
+    missing = FlameError(FlameErrorCode.NOT_FOUND, "session not found")
+    with patch("flamepy.agent.session._open_core_session", side_effect=[missing, core]) as core_open:
+        session = open_session(ssn_id="ssn-1", image="python:3.12-slim", **recovery_option)
+    assert core_open.call_args.args[1].recoverable is expected
+    assert session.recoverable is expected

@@ -251,3 +251,30 @@ def test_volume_crud_wire_contract_and_lifecycle_metadata():
         assert connection._rpc.await_args.args[1].name == "workspace"
 
     asyncio.run(exercise())
+
+
+def test_volume_driver_is_selected_by_fsm_when_omitted():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from flamepy import VolumeAttributes
+    from flamepy.core.aio.client import Connection
+
+    async def exercise():
+        connection = Connection("http://unused", None, None)
+        response = types_pb2.Volume(
+            id="selected-volume",
+            attributes=types_pb2.VolumeAttributes(
+                name="media",
+                driver="site-default",
+            ),
+            state=types_pb2.VOLUME_STATE_PROVISIONING,
+        )
+        connection._rpc = AsyncMock(return_value=response)
+        volume = await connection.create_volume(VolumeAttributes(name="media", capacity_bytes=1024))
+        _, request, _ = connection._rpc.await_args.args
+        assert request.attributes.driver == ""
+        assert not request.attributes.parameters
+        assert volume.attributes.driver == "site-default"
+
+    asyncio.run(exercise())

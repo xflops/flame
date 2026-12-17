@@ -9,6 +9,48 @@ sessions are listed from memory; Closed sessions remain cached without tasks.
 Task pages read metadata from storage, task ID descending regardless of
 state. See [pagination](pagination.md) for defaults, ordering and CLI behavior.
 
+## Volume provisioning defaults
+
+FSM configures each `cluster.volumes` driver as an object containing a CSI
+Controller `endpoint` and optional string-valued `parameters`:
+
+```yaml
+cluster:
+  volumes:
+    nfs:
+      endpoint: unix:///run/flame-csi/nfs/controller.sock
+      parameters:
+        server: "10.0.0.20"
+        share: "/exports/flame"
+        mountPermissions: "0770"
+        onDelete: "retain"
+```
+
+The endpoint-only string form is not accepted. Worker
+`cluster.executors.volumes` and object-cache `cache.volumes` entries remain
+Node endpoint strings.
+
+On `CreateVolume`, FSM snapshots the configured CSI parameters into its internal
+volume record. They are never supplied or overridden by clients. Changing
+configuration affects new volumes only; retries, recovery and deletion use the
+original persisted snapshot.
+
+`VolumeAttributes.parameters` is a separate extension map for experimental,
+user-facing volume options, not CSI settings. No experimental options are
+currently implemented, so non-empty maps are rejected with `INVALID_ARGUMENT`.
+The map remains part of immutable requested attributes; conflicting creation
+retries return `ALREADY_EXISTS`. CSI parameters are not exposed in that map.
+
+Omit `driver` to select a configured FSM driver, or specify an alias
+explicitly. Selection uses hash-map iteration and has no ordering guarantee;
+new volumes may select a different driver after restart. FSM persists the
+selected driver on the volume; it cannot change. Retrying an existing volume
+without a driver reuses its stored selection.
+
+Clients can use `flmctl create --volume media --capacity 1GiB`, `flmctl view -v media`, and `flmctl delete --volume media`. Creation and
+deletion accept asynchronous lifecycle work; inspect state and events with
+`view`, or `view -v media -o json` for machine-readable output.
+
 ## Service Definition
 
 ```protobuf

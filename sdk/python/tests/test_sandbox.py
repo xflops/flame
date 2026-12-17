@@ -102,6 +102,7 @@ def test_create_session_args(core):
     assert json.loads(kw["common_data"].decode("utf-8")) == {"image": "alpine:3"}
     assert kw["min_instances"] == 1 and kw["max_instances"] == 1 and kw["batch_size"] == 1
     assert kw["resreq"] is None
+    assert kw["recoverable"] is False
     assert kw["session_id"].startswith("sandbox-") and len(kw["session_id"]) == len("sandbox-") + 10
     assert box.id == "sandbox-1"
 
@@ -343,3 +344,9 @@ def test_sandbox_rejects_worker_source_in_client_mount_request(core):
     with pytest.raises(FlameError):
         Sandbox.create(image="alpine:3", volumes={"workspace": VolumeMount("/workspace", source="/host/private")})
     assert core.create_kwargs is None
+
+
+@pytest.mark.parametrize("recoverable", [False, True])
+def test_create_forwards_explicit_recovery_mode(core, recoverable):
+    Sandbox.create(image="alpine:3", recoverable=recoverable)
+    assert core.create_kwargs["recoverable"] is recoverable
