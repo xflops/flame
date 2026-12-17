@@ -392,10 +392,13 @@ mod update_task_result {
             .await
             .unwrap();
         assert_eq!(completed.state, TaskState::Failed);
-        assert!(completed
-            .events
-            .iter()
-            .any(|event| event.message.as_deref() == Some("Something went wrong")));
+        assert!(
+            completed
+                .events
+                .iter()
+                .any(|event| event.message.as_deref()
+                    == Some("Task <1> failed. Something went wrong"))
+        );
         let session = storage
             .get_session("fail-result-ssn".to_string())
             .await

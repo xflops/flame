@@ -323,7 +323,7 @@ async fn late_watch_reads_evicted_terminal_result_and_events() {
         assert!(status
             .events
             .iter()
-            .any(|event| event.message.as_deref() == Some("persisted failure")));
+            .any(|event| event.message.as_deref() == Some("Task <1> failed. persisted failure")));
         // Ending registrations lets the stream finish after the terminal response.
         {
             let _requests_tx = requests_tx;
@@ -401,10 +401,9 @@ async fn watch_tasks_includes_failed_task_event_message() {
         .unwrap();
     let status = reported.status.unwrap();
     assert_eq!(status.state, rpc::TaskState::Failed as i32);
-    assert!(status
-        .events
-        .iter()
-        .any(|event| { event.message.as_deref() == Some("task failed on worker") }));
+    assert!(status.events.iter().any(|event| {
+        event.message.as_deref() == Some("Task <1> failed. task failed on worker")
+    }));
     drop(rx);
     watcher.await.unwrap().unwrap();
 }

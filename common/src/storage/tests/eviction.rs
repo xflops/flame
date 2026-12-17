@@ -506,7 +506,7 @@ async fn final_failure_event_is_appended_before_terminal_cache_publication() {
         let terminal = storage.get_task("s".into(), created.id).await.unwrap();
         assert_eq!(
             terminal.events.last().unwrap().message.as_deref(),
-            Some("final failure detail")
+            Some("Task <1> failed. final failure detail")
         );
     }
 }
