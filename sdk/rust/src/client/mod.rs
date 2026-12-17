@@ -1159,8 +1159,8 @@ impl Connection {
     }
 
     /// Suspend an open session. Running tasks finish, executors unbind, and
-    /// the session ends up `Suspended`. Pending tasks stay queued, so the shared
-    /// watch manager is left open.
+    /// the session ends up `Suspended`. At that point non-recoverable sessions
+    /// discard task history, including pending tasks, and restart task IDs at 1.
     pub async fn suspend_session(&self, id: &str) -> Result<Session, FlameError> {
         let mut client = FlameClient::new(self.channel.clone());
         let ssn = client

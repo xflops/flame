@@ -106,7 +106,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Session::suspend()` and `Session::resume()` (or `Connection::suspend_session(id)` and `Connection::resume_session(id)`) return the updated `Session`. A suspend reports `SessionState::Suspending` until the executors unbind and `SessionState::Suspended` afterwards. Pending tasks stay queued and task watches stay open while the session is suspended.
+`Session::suspend()` and `Session::resume()` (or `Connection::suspend_session(id)`
+and `Connection::resume_session(id)`) return the updated `Session`. A suspend
+reports `SessionState::Suspending` until the executors unbind and
+`SessionState::Suspended` afterwards. Recoverable sessions keep pending
+tasks. With `recoverable=false`, entering the suspended state clears
+all tasks and history, preserves common data and resets task IDs to `1`.
+Suspension closes existing task watches in both modes. Wait for suspension
+to complete before queuing work for resume or starting new watches.
 
 For bulk submission, `Session::run()` returns a `TaskFuture<O>`. Awaiting it returns `Result<TaskResult<O>, FlameError>`: `Ok` contains task ID, session ID, terminal state, decoded output, and task-level error details, while `Err` reports SDK-level failures such as watch or decode errors. `Session::invoke()` converts that result into a simpler handle that resolves to successful output or `FlameError`.
 

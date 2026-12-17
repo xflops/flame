@@ -81,7 +81,7 @@ Metadata projections and RPC conversions preserve the value.
 | Manager restart against same storage | Restore session and eligible work | Session and tasks unavailable |
 | Completed results after restart | Retained under existing rules | Unavailable |
 | Close | Retain durable task history | Release task records, payloads, common data and credentials; retain session header/final counters |
-| Suspend/resume | Existing lifecycle rules | Retain memory payloads for resume |
+| Suspend/resume | Existing lifecycle rules | Release tasks and history on entering Suspended. Preserve common data and restart task IDs at 1 |
 
 Recoverability cannot be changed. `OpenSession` without a spec uses the existing
 session's mode. With a spec, include the normalized mode in `validate_spec`;
@@ -142,8 +142,8 @@ exposure, compatibility, migration and verification.
 effects, runtime process checkpointing, replicated storage, multi-writer session
 managers, new history limits, and changing object-cache durability.
 
-**Limitations:** non-recoverable history consumes RAM until session close or
-explicit deletion removes it. Recoverability requires the same accessible
+**Limitations:** non-recoverable history consumes RAM until suspension completes
+or the session closes. Recoverability requires the same accessible
 storage and inherits the current filesystem commit/sync guarantees; this
 feature does not add a stronger power-loss guarantee. Cached object references
 do not make the referenced data durable. Suspend does not make a
@@ -237,8 +237,13 @@ stores implement persistence only; task/session lifecycle remains shared.
 Non-recoverable operations must not open files or persist session data. Closing
 releases their record and payload buffers, common data and credentials. Task
 get/list operations then return `NotFound`; the session header and final counters
-remain available, and repeated close returns those counters. Suspension retains
-memory payloads so work can resume. Durable closed history remains readable,
+remain available, and repeated close returns those counters. On entering Suspended, a non-recoverable session
+releases all task records, input, output, affinity buffers and event history.
+It clears task indexes and counts while retaining session common data, tokens
+and bindings to volumes. Task IDs start again at 1. Tasks submitted during
+Suspending are discarded at completion. Tasks submitted after that point wait
+for resume. Duplicate completion must preserve those newly submitted tasks.
+Durable closed history remains readable,
 with its existing file format, concurrency and memory footprint. Durable Closed
 counters are reconstructed from headers; memory Closed counters are retained
 before their records are released.
@@ -422,7 +427,7 @@ engine tests and real-manager restart scenarios:
 | --- | --- |
 | Defaults and compatibility | Absent wire/JSON fields mean true; explicit false survives every conversion; legacy files load unchanged |
 | Mixed namespace | Both modes list/get/open correctly; same-ID creation conflicts across modes; spec mismatch rejected |
-| Same-process ephemeral history | Completed get/watch/list works before close after active-cache eviction; close releases buffers and task reads become NotFound while header/final counts remain; suspension retains work |
+| Same-process ephemeral history | Completed get/watch/list works before close after active-cache eviction; close releases buffers and task reads become NotFound while header/final counts remain; completed suspension clears history and keeps common data |
 | Ephemeral I/O | No session/task/common-data/event files or writes for ephemeral task create/update/result/retry; durable resource writes are allowed |
 | Mixed restart | Keep IDs/results/counters for recoverable work; resume eligible queued/interrupted work; lost ephemeral work stays unavailable |
 | Orphan with matching inventory | Matching executor IDs still trigger cleanup when bound session is absent; node cannot resume orphan work |
@@ -444,8 +449,8 @@ denied, Ruff, formatting and whitespace checks passed. The rebuilt FSM/FEM
 mixed-session restart test passed. Original corruption reproductions confirm
 that unrelated application lifecycle operations succeed and corrupt closed
 event history is removed after restart and deletion. Buffer weak-reference
-tests confirm non-recoverable payloads are freed on close, while suspension
-retains them. No throughput result or live CSI cluster fault test is claimed.
+tests verify release of non-recoverable task buffers on suspension and
+release of common data on close. No throughput result or live CSI cluster fault test is claimed.
 
 ## 4. Use Cases
 
