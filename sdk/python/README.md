@@ -181,6 +181,17 @@ accepts deletion only after referencing sessions and executors finish cleanup.
 Equivalent async operations are exported by `flamepy.core.aio` and its
 `Connection`.
 
+FSM's `cluster.volumes.<driver>` config supplies an `endpoint` and CSI
+`parameters` such as the NFS server/share. Clients send the volume name and
+capacity; omitting `driver` selects a configured FSM driver without
+an ordering guarantee. Specify an alias to choose a particular driver. New
+volumes may select a different driver after restart; existing volumes retain
+their persisted, immutable selection, including on retries. CSI parameters are persisted internally for provisioning, retries
+and deletion. `VolumeAttributes.parameters` is reserved for experimental
+user-facing options and is never forwarded to CSI. No such options are currently
+supported, so leave this map empty. See
+[FSM driver configuration](../../docs/api/frontend.md#volume-provisioning-defaults).
+
 ```python
 import flamepy
 
@@ -225,7 +236,12 @@ volume with the same name.
 
 ## Session recovery
 
-Sessions default to `recoverable=True`. Session/task IDs and retained results
+Core, App and Serving sessions default to `recoverable=True`. Agent
+`open_session` and `Sandbox.create` default to `recoverable=False`; pass
+`recoverable=True` to retain their session state across manager restart.
+Attaching to an existing ID preserves its stored mode.
+
+For recoverable sessions, session/task IDs and retained results
 survive a session-manager restart against the same filesystem storage, and
 eligible interrupted tasks follow the existing retry rules. Application side
 effects may execute more than once.

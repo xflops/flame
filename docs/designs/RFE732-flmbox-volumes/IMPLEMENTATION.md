@@ -36,8 +36,12 @@ configuration without enabling CSI operations or volume-backed execution.
 - Add VolumeService protocol with the shared VolumeFileHeader(name, path, size,
   sha256), PutFile returning the shared Flame Result and GetFile streaming header/data. Keep
   protocol mirrors and Python/Rust generation paths aligned.
-- Add direct endpoint maps at cluster.volumes, cluster.executors.volumes and
-  cache.volumes. Preserve cluster.storage/cache.storage and cache.gc.interval;
+- Configure Controller `endpoint` and `parameters` objects at cluster.volumes;
+  cluster.executors.volumes and cache.volumes retain direct Node endpoint maps.
+  Snapshot configured CSI parameters into each new internal volume record;
+  reuse them during retries, recovery and deletion. Public VolumeAttributes.parameters
+  is reserved for experimental client options and is never forwarded to CSI.
+  Preserve cluster.storage/cache.storage and cache.gc.interval;
   no separate timeout or client storage endpoint is introduced.
 - Add filesystem volume-record storage with stable identity, name uniqueness,
   serialized updates and restart roundtrips. Canonicalize resource names and

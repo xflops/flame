@@ -120,7 +120,9 @@ values fail argument parsing and admission failures return a nonzero exit.
   `SessionOptions::new("app").recoverable(false)`.
 - Python: add `recoverable: bool = True` to `SessionAttributes` and a trailing
   keyword option on session-creation helpers, including sync/async core and
-  the App, Agent, sandbox and Serving entry points that create sessions. Expose
+  the App, Agent, sandbox and Serving entry points that create sessions. Agent
+  `open_session` and `Sandbox.create` default to `false`; core, App and Serving
+  helpers retain `true` defaults. Explicit options override the default. Expose
   the effective value on returned sessions. Agent and Serving facades expose a
   read-only `recoverable` property forwarding the core handle, including when
   attaching by ID. Preserve existing positional calls.
