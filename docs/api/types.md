@@ -65,6 +65,11 @@ message Event {
 | `message` | string | Optional event description |
 | `creation_time` | int64 | Unix timestamp in milliseconds |
 
+Task event messages include the session-local task ID so you can identify
+each task in the session history. For example, `Task <2> was completed with
+state <Succeed>` records a successful completion. Failure events include the
+worker's error message when available.
+
 ---
 
 ## Session Types
