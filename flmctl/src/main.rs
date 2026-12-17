@@ -31,6 +31,7 @@ mod unregister;
 mod update;
 mod utils;
 mod view;
+mod volume;
 
 #[derive(Parser)]
 #[command(name = "flmctl")]
@@ -50,6 +51,9 @@ pub struct Cli {
 enum Commands {
     /// View the object of Flame
     View {
+        /// The name of a volume
+        #[arg(short = 'v', long, value_parser = volume::name, conflicts_with_all = ["application", "session", "task", "node"])]
+        volume: Option<String>,
         /// The name of application
         #[arg(short, long)]
         application: Option<String>,
@@ -94,10 +98,13 @@ enum Commands {
         /// The id of the session
         session: String,
     },
-    /// Delete closed sessions or inactive nodes in Flame
+    /// Delete closed sessions, inactive nodes, or named volumes in Flame
     Delete {
+        /// Explicit volume names to delete (deletion is asynchronous)
+        #[arg(short = 'v', long, num_args = 1.., value_delimiter = ',', value_parser = volume::name, conflicts_with_all = ["session", "node", "limit", "number"])]
+        volume: Option<Vec<String>>,
         /// Comma-separated session ids; with no value, Closed sessions on the selected page
-        #[arg(short, long, num_args = 0.., value_delimiter = ',', required_unless_present = "node", conflicts_with = "node")]
+        #[arg(short, long, num_args = 0.., value_delimiter = ',', required_unless_present_any = ["node", "volume"], conflicts_with_all = ["node", "volume"])]
         session: Option<Vec<String>>,
         /// Comma-separated node names; with no value, NotReady nodes on the selected page
         #[arg(short, long, num_args = 0.., value_delimiter = ',')]
@@ -109,14 +116,28 @@ enum Commands {
         #[arg(long, default_value_t = 0)]
         number: i64,
     },
-    /// Create a session in Flame
+    /// Create a session or volume in Flame
     Create {
+        /// Name for a new volume
+        #[arg(short = 'v', long, value_parser = volume::name, conflicts_with_all = ["app", "recoverable", "priority", "resreq"])]
+        volume: Option<String>,
+        /// CSI driver alias (default: first configured HashMap entry; no ordering guarantee)
+        #[arg(long, requires = "volume", conflicts_with = "app", value_parser = volume::name)]
+        driver: Option<String>,
+        /// Requested volume capacity, e.g. 1GiB
+        #[arg(long, requires = "volume", conflicts_with = "app", value_parser = volume::capacity)]
+        capacity: Option<u64>,
         /// Persist this session across session-manager restarts.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         recoverable: bool,
         /// The name of Application
-        #[arg(short, long)]
-        app: String,
+        #[arg(
+            short,
+            long,
+            required_unless_present = "volume",
+            conflicts_with = "volume"
+        )]
+        app: Option<String>,
         /// Session priority (higher = more important, default: 0)
         #[arg(short = 'p', long, default_value = "0")]
         priority: u32,
@@ -159,38 +180,66 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(Commands::List(options)) => list::run(&ctx, options).await?,
         Some(Commands::Close { session }) => close::run(&ctx, session).await?,
         Some(Commands::Delete {
+            volume,
             session,
             node,
             limit,
             number,
         }) => {
-            delete::run(
-                &ctx,
-                session.as_deref(),
-                node.as_deref(),
-                flame_rs::client::Paging {
-                    limit: *limit,
-                    number: *number,
-                    total: None,
-                },
-            )
-            .await?
+            if let Some(names) = volume {
+                volume::delete(&ctx, names).await?;
+            } else {
+                delete::run(
+                    &ctx,
+                    session.as_deref(),
+                    node.as_deref(),
+                    flame_rs::client::Paging {
+                        limit: *limit,
+                        number: *number,
+                        total: None,
+                    },
+                )
+                .await?
+            }
         }
         Some(Commands::Suspend { session }) => suspend::run(&ctx, session).await?,
         Some(Commands::Resume { session }) => resume::run(&ctx, session).await?,
         Some(Commands::Create {
+            volume,
+            driver,
+            capacity,
             recoverable,
             app,
             priority,
             resreq,
-        }) => create::run(&ctx, app, priority, resreq, *recoverable).await?,
+        }) => {
+            if let Some(name) = volume {
+                volume::create(&ctx, name, driver.as_deref(), *capacity).await?;
+            } else {
+                create::run(
+                    &ctx,
+                    app.as_deref().ok_or("application is required")?,
+                    priority,
+                    resreq,
+                    *recoverable,
+                )
+                .await?;
+            }
+        }
         Some(Commands::View {
+            volume,
             application,
             session,
             task,
             node,
             output_format,
-        }) => view::run(&ctx, output_format, application, session, task, node).await?,
+        }) => {
+            if let Some(name) = volume {
+                volume::view(&ctx, name, output_format.as_deref()).await?;
+            } else {
+                view::run(&ctx, output_format, application, session, task, node).await?;
+            }
+        }
         Some(Commands::Register { file }) => register::run(&ctx, file).await?,
         Some(Commands::Deploy(options)) => deploy::run(&ctx, options).await?,
         Some(Commands::Unregister { application }) => unregister::run(&ctx, application).await?,
