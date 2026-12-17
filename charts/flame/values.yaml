@@ -17,6 +17,8 @@ cluster:
     - das
   scheduleInterval: 100
   storage: "fs:///var/lib/flame/session"
+  # FSM CSI Controller endpoints and default CreateVolume parameters, keyed by driver alias.
+  volumes: {}
   history:
     # Closed-session history retention; collection always runs every four hours.
     retention: "30days"
@@ -25,6 +27,8 @@ cluster:
     shims: [host]
     # Optional device managers loaded by FEM; CPU and memory are always loaded.
     devices: [gpu]
+    # Worker CSI Node endpoints, keyed by driver alias.
+    volumes: {}
   limits:
     # Maximum number of Open sessions in the cluster.
     maxSessions: 1000
@@ -74,6 +78,8 @@ objectCache:
     # Bound on each worker node's host network.
     port: 9090
   storage: "/var/lib/flame/cache"
+  # Object-cache CSI Node endpoints, keyed by driver alias.
+  volumes: {}
   pool:
     # Byte budget for ready resident part payloads; "0" disables caching.
     size: "256M"

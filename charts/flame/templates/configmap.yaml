@@ -20,12 +20,20 @@ data:
         - {{ . | quote }}
         {{- end }}
       storage: {{ .Values.cluster.storage | quote }}
+      {{- with .Values.cluster.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       schedule_interval: {{ .Values.cluster.scheduleInterval }}
       history:
         retention: {{ .Values.cluster.history.retention | quote }}
       executors:
         shims: {{ .Values.cluster.executors.shims | toJson }}
         devices: {{ .Values.cluster.executors.devices | toJson }}
+        {{- with .Values.cluster.executors.volumes }}
+        volumes:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
       limits:
         max_sessions: {{ .Values.cluster.limits.maxSessions }}
         {{- if ne .Values.cluster.limits.application.maxExecutors nil }}
@@ -54,6 +62,10 @@ data:
     cache:
       endpoint: {{ include "flame.cacheEndpoint" . | quote }}
       storage: {{ .Values.objectCache.storage | quote }}
+      {{- with .Values.objectCache.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       pool:
         size: {{ .Values.objectCache.pool.size | quote }}
         policy: {{ .Values.objectCache.pool.policy | quote }}

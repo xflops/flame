@@ -147,9 +147,7 @@ def run(args):
 
             def create(name, readonly=False):
                 api.CreateVolume(frontend.CreateVolumeRequest(attributes=types.VolumeAttributes(
-                    name=name, driver="nfs", read_only=readonly,
-                    parameters={"server": "127.0.0.1", "share": str(state / "export"),
-                                "onDelete": "delete", "mountPermissions": "0777"},
+                    name=name, read_only=readonly,
                 )), timeout=10)
                 return eventually("Ready NFS volume", lambda: api.GetVolume(
                     frontend.GetVolumeRequest(name=name), timeout=5,
