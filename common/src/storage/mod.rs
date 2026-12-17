@@ -1151,7 +1151,10 @@ impl Storage {
             event_scope,
             Event {
                 code: task.state.into(),
-                message: Some(format!("Task was created with state <{:?}>", task.state)),
+                message: Some(format!(
+                    "Task <{}> was created with state <{:?}>",
+                    task.id, task.state
+                )),
                 creation_time: Utc::now(),
             },
         )
@@ -1379,7 +1382,9 @@ impl Storage {
             event_scope,
             Event {
                 code: task_state.into(),
-                message: Some(format!("Task state was updated to <{:?}>", task_state)),
+                message: Some(format!(
+                    "Task <{task_id}> state was updated to <{task_state:?}>"
+                )),
                 creation_time: Utc::now(),
             },
         )
@@ -1425,11 +1430,14 @@ impl Storage {
             }
         };
 
-        let event_message = match task_state {
-            TaskState::Failed => {
-                task_message.unwrap_or_else(|| format!("Task failed with state <{:?}>", task_state))
+        let event_message = match (task_state, task_message) {
+            (TaskState::Failed, Some(message)) if !message.is_empty() => {
+                format!("Task <{task_id}> failed. {message}")
             }
-            _ => format!("Task was completed with state <{:?}>", task_state),
+            (TaskState::Failed, _) => {
+                format!("Task <{task_id}> failed with state <{task_state:?}>")
+            }
+            _ => format!("Task <{task_id}> was completed with state <{task_state:?}>"),
         };
 
         let event_scope = EventScope::from(&*lock_ptr!(ssn)?).with_subject(updated_task.id);
