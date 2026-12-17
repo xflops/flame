@@ -390,11 +390,27 @@ async fn post_commit_close_failure_still_publishes_closed_metadata_and_frees_cap
 
 #[tokio::test]
 async fn resume_is_not_visible_to_launch_observers_before_commit() {
+    for recoverable in [true, false] {
+        check_failed_resume(recoverable).await;
+    }
+}
+
+async fn check_failed_resume(recoverable: bool) {
     let mut storage = storage().await;
     storage.max_sessions = Some(stdng::async_ptr(1));
-    storage.create_session(attributes("paused")).await.unwrap();
+    storage
+        .create_session(SessionAttributes {
+            recoverable,
+            ..attributes("paused")
+        })
+        .await
+        .unwrap();
     storage
         .update_session_state("paused".into(), SessionState::Suspended)
+        .await
+        .unwrap();
+    let queued = storage
+        .create_task("paused".into(), None, None)
         .await
         .unwrap();
     storage.create_session(attributes("other")).await.unwrap();
@@ -463,7 +479,10 @@ async fn resume_is_not_visible_to_launch_observers_before_commit() {
     gate.release.notify_one();
     assert!(resuming.await.unwrap().is_err());
     admitting.await.unwrap().unwrap();
-    assert!(observed.await.unwrap().is_suspended());
+    let paused = observed.await.unwrap();
+    assert!(paused.is_suspended());
+    assert_eq!(paused.task_counts.pending, 1);
+    assert!(paused.tasks.contains_key(&queued.id));
     assert!(storage
         .list_sessions(None)
         .await

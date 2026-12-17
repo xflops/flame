@@ -249,11 +249,14 @@ following each facade's existing session-ID access behavior.
 
 A non-recoverable session retains task/result access while open. Closing it
 releases task records, payloads and common data; final session counters remain.
-Suspension retains payloads for resume. After manager restart its session/task data is unavailable;
-create a fresh session and resubmit needed work. A client disconnect alone
-keeps the session. Recovery mode cannot change on an existing session. Core
-open with a creation spec must match the original mode; open without a spec
-uses the session's effective mode. Agent and Serving attach-by-ID keep existing
+When a session with `recoverable=False` reaches `Suspended`, it keeps common
+data and discards all tasks, results and event history. Task IDs restart at
+`1`. Wait for `Suspended` before submitting work for the next resume.
+After a manager restart, create a fresh session and resubmit needed work.
+A client disconnect keeps the session. Recovery mode cannot change on an
+existing session. When opening with a creation spec, match the original
+mode. Opening without a spec uses the session's effective mode.
+Agent and Serving attach-by-ID keep existing
 creation options unchanged.
 
 Upgrade the manager before requesting `False`; the SDK requires explicit

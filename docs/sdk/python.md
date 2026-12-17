@@ -91,8 +91,11 @@ session.close()
 A session can be suspended and resumed with `session.suspend()` / `session.resume()`
 (or `connection.suspend_session(id)` / `connection.resume_session(id)`). Both return
 the updated session; `suspend()` reports `SessionState.SUSPENDING` until the
-executors unbind and `SessionState.SUSPENDED` afterwards. Pending tasks stay queued
-and task watches stay open while suspended.
+executors unbind and `SessionState.SUSPENDED` afterwards. Recoverable sessions keep
+pending tasks. With `recoverable=False`, entering the suspended state clears
+all tasks and history, preserves common data and resets task IDs to `1`.
+Suspension closes existing task watches in both modes. Wait for suspension
+to complete before queuing work for resume or starting new watches.
 
 `submit()` returns a `TaskFuture` before the `CreateTask` RPC replies, so
 tasks can be submitted concurrently; submission and execution errors surface

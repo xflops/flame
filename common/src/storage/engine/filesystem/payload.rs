@@ -419,12 +419,13 @@ impl PayloadStorage for MemoryPayloadStorage {
         Some(counts)
     }
     fn release(&self, closed: bool) {
-        if !closed {
-            return;
-        }
-        if let Ok(mut data) = self.data.lock() {
-            data.common_data = None;
-            data.closed = true;
+        // Suspension frees all task buffers. The next task starts a fresh record
+        // sequence at ID 1. Only close retires the session's common data.
+        if closed {
+            if let Ok(mut data) = self.data.lock() {
+                data.common_data = None;
+                data.closed = true;
+            }
         }
         release_parts(&self.files);
     }

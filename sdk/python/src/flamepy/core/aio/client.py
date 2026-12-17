@@ -459,7 +459,7 @@ class Connection:
         return _session_from_proto(self, response)
 
     async def suspend_session(self, session_id: SessionID) -> "Session":
-        """Suspend an open session; pending tasks stay queued, so task watches are kept."""
+        """Suspend an open session. Non-recoverable sessions discard all tasks when suspension completes."""
         response = await self._rpc("SuspendSession", SuspendSessionRequest(session_id=session_id), "failed to suspend session")
         return _session_from_proto(self, response)
 

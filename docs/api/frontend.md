@@ -216,13 +216,19 @@ session and task events; events are retained while the session remains open.
 
 ### SuspendSession
 
-Suspends an `Open` session. The session moves to `Suspending`: no new task is
-launched, running tasks finish normally, and the session's executors unbind, after
-which the session becomes `Suspended` (the scheduler completes it in its next cycle).
-The returned session is always `Suspending`. Tasks can still be submitted
-to a suspending or suspended session; they stay `Pending` until the session is
-resumed. Suspending a session that is already `Suspending` or `Suspended`, or a
-`Closed` session, fails with `INVALID_ARGUMENT`.
+An `Open` session enters `Suspending`. New launches stop, running tasks finish,
+and executors unbind. The scheduler marks the session `Suspended` once no
+executor serves it. The RPC returns the intermediate `Suspending` state.
+Calling suspend on a session in any other state fails with `INVALID_ARGUMENT`.
+
+- Recoverable sessions keep pending tasks and history across suspension.
+- For `recoverable=false`, entering `Suspended` discards all tasks, results,
+  counters and event history, including tasks submitted during `Suspending`.
+  Session common data and credentials remain available for resume. Task IDs
+  restart at `1`, so discard old task handles and watches.
+
+In both modes, tasks submitted **after** the session reaches `Suspended`
+stay pending until resume.
 
 **Request:** `SuspendSessionRequest`
 
@@ -295,15 +301,12 @@ task = session.create_task(b"input data")
 
 Retrieves task details.
 
-Finished tasks remain readable after they leave the session manager's active
-task cache. Recoverable sessions retain their records on disk; non-recoverable
-sessions retain complete records and results in memory until session close.
-Closing a non-recoverable session releases its task history, payloads and common
-data; task get/list returns `NOT_FOUND`, while its final session counters remain.
-Suspension retains payloads for resume. Recoverable closed history stays on disk
-until retention/deletion removes it. Active task-cache eviction does not delete
-history. After manager restart, non-recoverable sessions and tasks are absent.
-Session status counters include finished tasks in both modes.
+Finished tasks remain readable after leaving the active task cache. Recoverable
+history stays on disk until retention or deletion removes it. Non-recoverable
+history remains in memory until suspension completes, the session closes, or
+the manager restarts. On close, a non-recoverable session retains final counters
+but releases its common data and task records. Task get/list then returns
+`NOT_FOUND`. See [SuspendSession](#suspendsession) for task ID reuse.
 
 **Request:** `GetTaskRequest`
 
@@ -324,6 +327,10 @@ load, so callers should use the latest received status rather than expect every
 transition. All registrations on a stream must use the same session ID.
 Closing the request side after registration still allows outstanding task
 updates to arrive.
+
+Suspension closes existing task watches in both recovery modes. Watches
+opened during `Suspending` close when the session reaches `Suspended`.
+Open a new stream to watch retained tasks or work queued after suspension.
 
 **Request:** `stream WatchTaskRequest`
 

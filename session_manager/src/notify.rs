@@ -18,7 +18,8 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, Notify};
 use tokio::time::Duration;
 
-use common::apis::{ExecutorID, SessionID, TaskID};
+use common::apis::{ExecutorID, SessionID, Task, TaskID};
+use common::storage::StoragePtr;
 use common::FlameError;
 use stdng::{lock_ptr, MutexPtr};
 
@@ -37,6 +38,12 @@ pub struct Subscription<K: Eq + Hash, V> {
 }
 
 impl<K: Eq + Hash, V: Clone> Subscription<K, V> {
+    fn is_closed(&self) -> bool {
+        self.receiver
+            .as_ref()
+            .is_none_or(broadcast::Receiver::is_closed)
+    }
+
     pub async fn recv(&mut self) -> Result<V, broadcast::error::RecvError> {
         self.receiver
             .as_mut()
@@ -122,7 +129,58 @@ impl<K: Eq + Hash + Clone, V: Clone> Default for Notifier<K, V> {
 }
 
 pub type TaskNotifier = Notifier<SessionID, TaskID>;
-pub type TaskSubscription = Subscription<SessionID, TaskID>;
+/// A task stream reads tasks only for the session it subscribed to.
+pub struct TaskSubscription {
+    subscription: Subscription<SessionID, TaskID>,
+    storage: StoragePtr,
+}
+
+impl TaskSubscription {
+    pub fn new(subscription: Subscription<SessionID, TaskID>, storage: StoragePtr) -> Self {
+        Self {
+            subscription,
+            storage,
+        }
+    }
+
+    pub async fn recv(&mut self) -> Result<TaskID, broadcast::error::RecvError> {
+        let update = self.subscription.recv().await;
+        // Tokio can still return buffered IDs after the sender is gone.
+        if self.subscription.is_closed() {
+            return Err(broadcast::error::RecvError::Closed);
+        }
+        update
+    }
+
+    pub async fn task(&self, id: TaskID) -> Result<Task, FlameError> {
+        let session_id = &self.subscription.key;
+        if !self.subscription.is_closed() {
+            let mut task = self
+                .storage
+                .get_task_metadata(session_id.clone(), id)
+                .await?;
+            // Only terminal updates need event history, including failure details.
+            if task.is_completed() {
+                task = self.storage.get_task(session_id.clone(), id).await?;
+            }
+            // Suspension can retire the subscription and reuse IDs during either read.
+            if !self.subscription.is_closed() {
+                return Ok(task);
+            }
+        }
+
+        // Only a closed recoverable session has final results to replay.
+        let ptr = self.storage.get_session_ptr(session_id.clone()).await?;
+        {
+            let session = lock_ptr!(ptr)?;
+            if !session.is_closed() || !session.recoverable {
+                return Err(FlameError::NotFound("session task watch closed".into()));
+            }
+        }
+        self.storage.get_task(session_id.clone(), id).await
+    }
+}
+
 pub type ExecutorNotifier = Notifier<ExecutorID, ExecutorID>;
 
 #[derive(Default)]

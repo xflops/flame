@@ -384,16 +384,6 @@ impl Storage {
         Ok(())
     }
 
-    /// Reject Closed sessions for operations requiring active execution.
-    async fn require_live_session(&self, id: &str) -> Result<SessionPtr, FlameError> {
-        let session = self.get_session_ptr(id.to_string()).await?;
-        ensure!(
-            !lock_ptr!(session)?.is_closed(),
-            FlameError::InvalidState(format!("Session <{id}> is closed"))
-        )?;
-        Ok(session)
-    }
-
     /// Serialize capacity changes through commit when a limit is configured.
     async fn lock_max_sessions(&self) -> Option<tokio::sync::MutexGuard<'_, usize>> {
         match &self.max_sessions {
@@ -693,20 +683,19 @@ impl Storage {
                     {
                         committed.task_counts.increment(task.state);
                     }
-                    self.publish_closed_session(&id, &shared, &committed)?;
+                    self.publish_closed_session(&shared, &committed)?;
                 } else {
                     self.reconcile_session_tasks(&shared).await?;
                 }
                 return Err(error);
             }
         };
-        self.publish_closed_session(&id, &shared, &persisted)
+        self.publish_closed_session(&shared, &persisted)
     }
 
     /// Publish committed closure on the existing cached session.
     fn publish_closed_session(
         &self,
-        id: &str,
         shared: &SessionPtr,
         persisted: &Session,
     ) -> Result<Session, FlameError> {
@@ -717,15 +706,20 @@ impl Storage {
         session.task_counts = persisted.task_counts;
         session.common_data = persisted.common_data.clone();
         session.tokens = persisted.tokens.clone();
+        self.clear_session_history(&mut session);
+        Ok(session.clone())
+    }
+
+    fn clear_session_history(&self, session: &mut Session) {
         session.tasks.clear();
         session.tasks_index.clear();
-        session.events.clear();
-        event_result(
-            self.remove_events(EventScope::from(&*session)),
-            "remove",
-            id,
-        );
-        Ok(session.clone())
+        session.events = Vec::new();
+        let scope = EventScope::from(&*session);
+        event_result(self.remove_events(scope.clone()), "remove", &session.id);
+        if session.is_suspended() {
+            // New tasks may be submitted before resume, starting again at ID 1.
+            event_result(self.setup_events(scope), "create", &session.id);
+        }
     }
 
     /// Sets the state of a session that is not `Closed` (`InvalidState` otherwise). It does
@@ -733,19 +727,29 @@ impl Storage {
     ///
     /// Running tasks of a `Suspending` session keep running and finish normally; only new
     /// launches stop, because `wait_for_task` hands out tasks to open sessions only.
-    /// Pending tasks wait for the resume.
+    /// Completing suspension discards non-recoverable history, including pending
+    /// tasks. Tasks submitted after suspension wait for resume in either mode.
     pub async fn update_session_state(
         &self,
         id: SessionID,
         state: SessionState,
     ) -> Result<Session, FlameError> {
         trace_fn!("Storage::update_session_state");
+        let guard = self.lock_session(&id).await?;
+        self._update_session_state(&guard, state).await
+    }
+
+    /// The caller must hold the session lifecycle lock through the update and notifications.
+    pub async fn _update_session_state(
+        &self,
+        ssn_ptr: &SessionPtr,
+        state: SessionState,
+    ) -> Result<Session, FlameError> {
         ensure!(
             state != SessionState::Closed,
             FlameError::InvalidState("use close_session to close a session".into())
         )?;
-        let guard = self.lock_session(&id).await?;
-        let ssn_ptr = guard.clone();
+        let id = lock_ptr!(ssn_ptr)?.id.clone();
         // A failed suspension may restore Open, so capacity admission must
         // remain reserved until the engine result is reconciled.
         let limit = self.lock_max_sessions().await;
@@ -767,27 +771,31 @@ impl Storage {
             }
             previous
         };
-        match self.engine.update_session_state(id.clone(), state).await {
-            Ok(committed) => {
-                let mut session = lock_ptr!(ssn_ptr)?;
-                session.status.state = committed.status.state;
-                session.version = committed.version;
+        let result = self.engine.update_session_state(id.clone(), state).await;
+        // A reported failure can follow a committed state change.
+        let committed = match &result {
+            Ok(session) => Some((session.status.state, session.version)),
+            Err(_) => self
+                .engine
+                .get_session(id)
+                .await
+                .ok()
+                .map(|session| (session.status.state, session.version)),
+        };
+        let mut session = lock_ptr!(ssn_ptr)?;
+        if let Some((committed_state, version)) = committed {
+            session.status.state = committed_state;
+            session.version = version;
+            // A failed resume can also read back Suspended. Keep its queued tasks.
+            let suspension_committed = state == SessionState::Suspended && session.is_suspended();
+            if suspension_committed && !session.recoverable {
+                self.clear_session_history(&mut session);
+                session.task_counts = Default::default();
             }
-            Err(error) => {
-                let committed = self.engine.get_session(id).await;
-                let mut session = lock_ptr!(ssn_ptr)?;
-                match committed {
-                    Ok(committed) => {
-                        session.status.state = committed.status.state;
-                        session.version = committed.version;
-                    }
-                    Err(_) => session.status.state = previous,
-                }
-                return Err(error);
-            }
+        } else {
+            session.status.state = previous;
         }
-        let session = lock_ptr!(ssn_ptr)?;
-        Ok(session.clone())
+        result.map(|_| session.clone())
     }
 
     pub async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
@@ -1109,18 +1117,19 @@ impl Storage {
         options: Option<TaskOptions>,
     ) -> Result<Task, FlameError> {
         trace_fn!("Storage::create_task");
-        let ssn = self.require_live_session(&ssn_id).await?;
-        // Check before the engine writes, so a rejected task leaves nothing behind. A
-        // suspending or suspended session accepts tasks; they run after the resume.
-        {
-            let ssn = lock_ptr!(ssn)?;
-            if ssn.is_closed() {
-                return Err(FlameError::InvalidState(format!(
-                    "Session <{}> is closed",
-                    ssn.id
-                )));
-            }
-        }
+        let guard = self.lock_session(&ssn_id).await?;
+        let ssn = guard.clone();
+        let recoverable = {
+            let session = lock_ptr!(ssn)?;
+            ensure!(
+                !session.is_closed(),
+                FlameError::InvalidState(format!("Session <{ssn_id}> is closed"))
+            )?;
+            session.recoverable
+        };
+        // Keep memory-backed creation, cache publication and its event on the
+        // same side of a suspension. Durable writes can still run concurrently.
+        let _publication = (!recoverable).then_some(guard);
         let task = self
             .engine
             .create_task(ssn_id.clone(), task_input, options)

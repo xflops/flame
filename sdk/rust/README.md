@@ -134,9 +134,11 @@ assert!(!session.recoverable);
 
 Non-recoverable sessions keep result access while open. Closing releases their
 task records, payloads and common data while retaining final session counters.
-Suspension retains payloads for resume. After restart, create a new session and
-resubmit needed work. Client
-reconnection alone does not discard them. Recovery mode is immutable: when
+When a session with `recoverable=false` reaches `Suspended`, it keeps common
+data and discards all tasks, results and event history. Task IDs restart at
+`1`. Wait for `Suspended` before submitting work for the next resume.
+After restart, create a new session and resubmit needed work. Client
+reconnection alone does not discard tasks. Recovery mode is immutable: when
 opening with a spec, match the original mode; opening without a spec reads the
 existing mode.
 

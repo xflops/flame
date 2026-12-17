@@ -133,34 +133,17 @@ fn validate_working_directory(working_dir: &Option<String>) -> Result<(), FlameE
     Ok(())
 }
 
-impl Flame {
-    async fn forward_task_update(
-        &self,
-        ssn_id: &apis::SessionID,
-        task_id: apis::TaskID,
-        registered_tasks: &mut HashSet<apis::TaskID>,
-        tx: &mpsc::Sender<Result<Task, Status>>,
-    ) -> Result<(), Status> {
-        let mut task = self
-            .controller
-            .get_task_metadata(ssn_id.clone(), task_id)
-            .await
-            .map_err(Status::from)?;
-        if task.is_completed() {
-            // Terminal updates carry failure details in task events. Load those
-            // once, after the state snapshot, instead of on every watch update.
-            task = self
-                .controller
-                .get_task(ssn_id.clone(), task_id)
-                .await
-                .map_err(Status::from)?;
-            registered_tasks.remove(&task_id);
-        }
-        tx.send(Ok(Task::from(&task)))
-            .await
-            .map_err(|_| Status::cancelled("task watch stream closed"))?;
-        Ok(())
+async fn forward_task_update(
+    task: apis::Task,
+    registered_tasks: &mut HashSet<apis::TaskID>,
+    tx: &mpsc::Sender<Result<Task, Status>>,
+) -> Result<(), Status> {
+    if task.is_completed() {
+        registered_tasks.remove(&task.id);
     }
+    tx.send(Ok(Task::from(&task)))
+        .await
+        .map_err(|_| Status::cancelled("task watch stream closed"))
 }
 
 #[async_trait]
@@ -270,7 +253,7 @@ impl Frontend for Flame {
             .parse::<apis::SessionID>()
             .map_err(|_| Status::invalid_argument("invalid session id"))?;
         // Subscribe before the first snapshot so no task update is lost.
-        let mut task_updates = self
+        let mut watch = self
             .controller
             .subscribe(&ssn_id)
             .await
@@ -282,9 +265,7 @@ impl Frontend for Flame {
             .parse::<apis::TaskID>()
             .map_err(|_| Status::invalid_argument("invalid task id"))?;
         registered_tasks.insert(task_id);
-        self.forward_task_update(&ssn_id, task_id, &mut registered_tasks, &tx)
-            .await?;
-        let flame = self.clone();
+        forward_task_update(watch.task(task_id).await?, &mut registered_tasks, &tx).await?;
         tokio::spawn(async move {
             let result: Result<(), Status> = async {
                 let mut requests_closed = false;
@@ -303,30 +284,26 @@ impl Frontend for Flame {
                                     let task_id = watch_request.task_id.parse::<apis::TaskID>()
                                         .map_err(|_| Status::invalid_argument("invalid task id"))?;
                                     registered_tasks.insert(task_id);
-                                    flame.forward_task_update(&ssn_id, task_id, &mut registered_tasks, &tx).await?;
+                                    forward_task_update(watch.task(task_id).await?, &mut registered_tasks, &tx).await?;
                                 }
                                 None => requests_closed = true,
                             }
                         }
-                        task_update = task_updates.recv() => {
+                        task_update = watch.recv() => {
                             match task_update {
                                 Ok(task_id) => {
                                     if registered_tasks.contains(&task_id) {
-                                        flame.forward_task_update(&ssn_id, task_id, &mut registered_tasks, &tx).await?;
+                                        forward_task_update(watch.task(task_id).await?, &mut registered_tasks, &tx).await?;
                                     }
                                 }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                    // Reconcile registered tasks after missing updates.
+                                Err(error) => {
+                                    // Reconcile missed updates or deliver the final snapshots.
                                     for task_id in registered_tasks.iter().copied().collect::<Vec<_>>() {
-                                        flame.forward_task_update(&ssn_id, task_id, &mut registered_tasks, &tx).await?;
+                                        forward_task_update(watch.task(task_id).await?, &mut registered_tasks, &tx).await?;
                                     }
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                    // Send final states for registered tasks before ending the watch.
-                                    for task_id in registered_tasks.iter().copied().collect::<Vec<_>>() {
-                                        flame.forward_task_update(&ssn_id, task_id, &mut registered_tasks, &tx).await?;
+                                    if matches!(error, tokio::sync::broadcast::error::RecvError::Closed) {
+                                        return Err(Status::not_found("session task watch closed"));
                                     }
-                                    return Err(Status::not_found("session task watch closed"));
                                 }
                             }
                         }
