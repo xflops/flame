@@ -86,14 +86,20 @@ async fn configured_drivers_are_cached_per_manager_without_contacting_backend() 
     listener.set_nonblocking(true).unwrap();
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
-    context
-        .cluster
-        .volumes
-        .insert("nfs".into(), format!("unix://{}", socket.display()));
-    context
-        .cluster
-        .volumes
-        .insert("other".into(), "tcp://127.0.0.1:1".into());
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: format!("unix://{}", socket.display()),
+            parameters: HashMap::new(),
+        },
+    );
+    context.cluster.volumes.insert(
+        "other".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "tcp://127.0.0.1:1".into(),
+            parameters: HashMap::new(),
+        },
+    );
     let storage = common::storage::new_ptr(&context).await.unwrap();
     let controller = crate::controller::new_ptr(storage);
     let manager = VolumeManager::new(controller.clone());
@@ -127,10 +133,13 @@ async fn configured_drivers_are_cached_per_manager_without_contacting_backend() 
 async fn driver_lookup_rejects_missing_and_invalid_configuration() {
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
-    context
-        .cluster
-        .volumes
-        .insert("nfs".into(), "http://127.0.0.1:1".into());
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "http://127.0.0.1:1".into(),
+            parameters: HashMap::new(),
+        },
+    );
     let storage = common::storage::new_ptr(&context).await.unwrap();
     // Malformed endpoints remain a frontend validation error, not a failure
     // to construct the service. No controller is cached for invalid config.
@@ -224,10 +233,13 @@ fn session(id: &str) -> SessionAttributes {
 async fn setup(path: &std::path::Path, backend: Arc<Backend>) -> VolumeManager {
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", path.display());
-    context
-        .cluster
-        .volumes
-        .insert("nfs".into(), "unix:///unused/controller.sock".into());
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "unix:///unused/controller.sock".into(),
+            parameters: HashMap::new(),
+        },
+    );
     let storage = common::storage::new_ptr(&context).await.unwrap();
     storage.load_data().await.unwrap();
     let mut manager = VolumeManager::new(crate::controller::new_ptr(storage));
@@ -438,10 +450,13 @@ async fn concurrent_aliases_reserve_one_pointer_without_calling_csi() {
 async fn setup_storage(backend: Arc<Backend>) -> VolumeManager {
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
-    context
-        .cluster
-        .volumes
-        .insert("nfs".into(), "unix:///unused/controller.sock".into());
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "unix:///unused/controller.sock".into(),
+            parameters: HashMap::new(),
+        },
+    );
     let storage = common::storage::new_ptr(&context).await.unwrap();
     storage.load_data().await.unwrap();
     let mut manager = VolumeManager::new(crate::controller::new_ptr(storage));

@@ -35,7 +35,10 @@ pub struct VolumeMount {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeAttributes {
     pub name: String,
+    /// Empty at creation selects the first configured HashMap entry (no ordering guarantee).
+    #[serde(default)]
     pub driver: String,
+    /// Reserved experimental options; these are not CSI provisioning parameters.
     #[serde(default)]
     pub parameters: HashMap<String, String>,
     #[serde(default)]
@@ -60,6 +63,10 @@ pub struct Volume {
     /// Internal identity prevents stale operations from affecting a recreated name.
     pub id: String,
     pub attributes: VolumeAttributes,
+    /// FSM-only provisioning snapshot, persisted for CSI retries and deletion.
+    /// Never populated from or exposed through the public Volume RPC.
+    #[serde(default)]
+    pub parameters: HashMap<String, String>,
     pub state: VolumeState,
     #[serde(default)]
     pub driver_name: Option<String>,
@@ -81,6 +88,7 @@ impl Volume {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             attributes,
+            parameters: HashMap::new(),
             state: VolumeState::Provisioning,
             driver_name: None,
             volume_handle: None,

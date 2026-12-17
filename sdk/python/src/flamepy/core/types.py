@@ -295,8 +295,10 @@ class VolumeState(IntEnum):
 
 @dataclass(frozen=True)
 class VolumeAttributes:
+    """Volume creation options; parameters is reserved for experimental features, not CSI settings."""
+
     name: str
-    driver: str
+    driver: str = ""
     parameters: Dict[str, str] = field(default_factory=dict)
     capacity_bytes: Optional[int] = None
     read_only: bool = False

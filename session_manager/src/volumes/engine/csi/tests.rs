@@ -341,10 +341,11 @@ fn volume() -> Volume {
     let mut volume = Volume::new(common::apis::VolumeAttributes {
         name: "Workspace".into(),
         driver: "nfs".into(),
-        parameters: HashMap::from([("server".into(), "NfsServer".into())]),
+        parameters: HashMap::new(),
         capacity_bytes: Some(512),
         read_only: false,
     });
+    volume.parameters = HashMap::from([("server".into(), "NfsServer".into())]);
     volume.driver_name = Some("nfs.csi.k8s.io".into());
     volume
 }
@@ -654,7 +655,7 @@ async fn lost_create_response_retries_original_uuid_and_immutable_attributes() {
     assert_eq!(state.creates.len(), 2);
     assert_eq!(state.creates[0], state.creates[1]);
     assert_eq!(state.creates[0].name, volume.id());
-    assert_eq!(state.creates[0].parameters, volume.attributes.parameters);
+    assert_eq!(state.creates[0].parameters, volume.parameters);
     assert_eq!(
         state.creates[0]
             .capacity_range
@@ -667,6 +668,26 @@ async fn lost_create_response_retries_original_uuid_and_immutable_attributes() {
         state.creates[0].volume_capabilities,
         vec![volume_capability(&volume)]
     );
+}
+
+#[tokio::test]
+async fn client_options_are_not_forwarded_as_backend_parameters() {
+    let fixture = Fixture::tcp().await;
+    let mut volume = volume();
+    // Future experimental options remain separate even if a key resembles CSI.
+    volume.attributes.parameters = HashMap::from([
+        ("server".into(), "client-value".into()),
+        ("experimental-feature".into(), "enabled".into()),
+    ]);
+    let provisioned = fixture.client.provision(&volume).await.unwrap();
+    assert_eq!(provisioned.attributes, volume.attributes);
+    assert_eq!(provisioned.parameters, volume.parameters);
+    let state = fixture.plugin.0.lock().unwrap();
+    assert_eq!(state.creates[0].parameters, volume.parameters);
+    assert_eq!(state.creates[0].parameters["server"], "NfsServer");
+    assert!(!state.creates[0]
+        .parameters
+        .contains_key("experimental-feature"));
 }
 
 #[tokio::test]

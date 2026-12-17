@@ -67,9 +67,9 @@ impl VolumeManager {
         // Constructing the engine only validates configuration; transport is lazy.
         driver
             .get_or_try_init(|| async {
-                let endpoint =
+                let config =
                     &self.controller.storage().context().cluster.volumes[&volume.attributes.driver];
-                engine::connect(endpoint)
+                engine::connect(&config.endpoint)
             })
             .await
             .cloned()

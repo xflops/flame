@@ -39,8 +39,11 @@ const VOLUME_ROUTING_HEADER: &str = "x-flame-volume";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeAttributes {
     pub name: String,
+    /// Empty at creation selects the first configured HashMap entry (no ordering guarantee).
+    #[serde(default)]
     pub driver: String,
     #[serde(default)]
+    /// Experimental volume options, not backend CSI parameters.
     pub parameters: HashMap<String, String>,
     pub capacity_bytes: Option<u64>,
     #[serde(default)]

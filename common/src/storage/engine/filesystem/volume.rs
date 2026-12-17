@@ -231,6 +231,7 @@ impl FilesystemEngine {
             ));
         }
         if current.attributes != candidate.attributes
+            || current.parameters != candidate.parameters
             || current
                 .driver_name
                 .as_ref()

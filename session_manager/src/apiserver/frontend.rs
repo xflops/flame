@@ -172,7 +172,6 @@ impl Frontend for Flame {
             .into());
         }
         let volume = apis::Volume::new(attributes);
-        volume.validate().map_err(Status::from)?;
         let volume = self
             .controller
             .create_volume(&volume)

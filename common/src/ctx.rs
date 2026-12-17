@@ -62,8 +62,8 @@ struct FlameClusterYaml {
     pub policies: Option<Vec<String>>,
     /// Optional filesystem URL. Defaults to fs://data, relative to FLAME_HOME.
     pub storage: Option<String>,
-    /// CSI Controller endpoints keyed by operator-chosen driver alias.
-    pub volumes: Option<HashMap<String, String>>,
+    /// CSI Controller configuration keyed by operator-chosen driver alias.
+    pub volumes: Option<HashMap<String, FlameVolumeDriver>>,
     /// Maximum scheduler wait in milliseconds when no state change occurs.
     pub schedule_interval: Option<u64>,
     /// Executors configuration (moved under cluster)
@@ -182,6 +182,15 @@ pub struct FlameClusterContext {
     pub cache: Option<FlameCache>,
 }
 
+/// FSM-side CSI Controller configuration and defaults for new volumes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlameVolumeDriver {
+    pub endpoint: String,
+    #[serde(default)]
+    pub parameters: HashMap<String, String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct FlameCluster {
     pub name: String,
@@ -193,8 +202,8 @@ pub struct FlameCluster {
     pub resreq: Option<ResourceRequirement>,
     pub policies: Vec<String>,
     pub storage: String,
-    /// CSI Controller endpoint URIs keyed by operator-chosen driver alias.
-    pub volumes: HashMap<String, String>,
+    /// CSI Controller endpoints and provisioning defaults keyed by driver alias.
+    pub volumes: HashMap<String, FlameVolumeDriver>,
     pub schedule_interval: u64,
     pub executors: FlameExecutors,
     pub tls: Option<FlameTls>,
@@ -544,6 +553,22 @@ impl TryFrom<FlameClusterContextYaml> for FlameClusterContext {
     }
 }
 
+fn volume_drivers(
+    drivers: Option<HashMap<String, FlameVolumeDriver>>,
+) -> Result<HashMap<String, FlameVolumeDriver>, FlameError> {
+    let drivers = drivers.unwrap_or_default();
+    volume_endpoints(
+        Some(
+            drivers
+                .iter()
+                .map(|(alias, driver)| (alias.clone(), driver.endpoint.clone()))
+                .collect(),
+        ),
+        "cluster.volumes",
+    )?;
+    Ok(drivers)
+}
+
 /// Validate direct CSI alias-to-listener maps without interpreting driver names.
 fn volume_endpoints(
     endpoints: Option<HashMap<String, String>>,
@@ -650,7 +675,7 @@ impl TryFrom<FlameClusterYaml> for FlameCluster {
                 .policies
                 .unwrap_or_else(|| DEFAULT_POLICIES.iter().map(|s| s.to_string()).collect()),
             storage,
-            volumes: volume_endpoints(cluster.volumes, "cluster.volumes")?,
+            volumes: volume_drivers(cluster.volumes)?,
             schedule_interval: cluster
                 .schedule_interval
                 .unwrap_or(DEFAULT_SCHEDULE_INTERVAL),
