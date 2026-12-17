@@ -636,7 +636,7 @@ async fn recording_uses_initialized_scopes_without_cached_resource_checks() {
     }
 }
 
-async fn production_event_storage(directory: &std::path::Path) -> Storage {
+pub(super) async fn production_event_storage(directory: &std::path::Path) -> Storage {
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", directory.join("metadata").display());
     let mut storage = (*new_ptr(&context).await.unwrap()).clone();
@@ -644,6 +644,62 @@ async fn production_event_storage(directory: &std::path::Path) -> Storage {
         Arc::new(FsEventManager::new(directory.join("events").to_str().unwrap()).unwrap());
     assert!(storage.event_manager.is_none());
     storage
+}
+
+#[tokio::test]
+async fn session_events_identify_each_task() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = production_event_storage(directory.path()).await;
+    for recoverable in [false, true] {
+        let id = format!("task-events-{recoverable}");
+        storage
+            .create_session(SessionAttributes {
+                id: id.clone(),
+                application: "app".into(),
+                recoverable,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let session = storage.get_session_ptr(id.clone()).await.unwrap();
+        for state in [TaskState::Failed, TaskState::Succeed] {
+            let task = storage.create_task(id.clone(), None, None).await.unwrap();
+            let ptr = storage.get_task_ptr(task.gid()).await.unwrap();
+            storage
+                .update_task_state(session.clone(), ptr.clone(), TaskState::Running, None)
+                .await
+                .unwrap();
+            storage
+                .update_task_result(
+                    session.clone(),
+                    ptr,
+                    TaskResult {
+                        state,
+                        message: None,
+                        output: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let session = storage.get_session(id).await.unwrap();
+        let messages: Vec<_> = session
+            .events
+            .iter()
+            .map(|e| e.message.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "Task <1> was created with state <Pending>",
+                "Task <1> state was updated to <Running>",
+                "Task <1> failed with state <Failed>",
+                "Task <2> was created with state <Pending>",
+                "Task <2> state was updated to <Running>",
+                "Task <2> was completed with state <Succeed>",
+            ]
+        );
+    }
 }
 
 #[tokio::test]
@@ -794,6 +850,6 @@ async fn recovery_removes_corrupt_closed_events_without_loading_history() {
     assert_eq!(task.events.len(), 1);
     assert_eq!(
         task.events[0].message.as_deref(),
-        Some("Task was created with state <Pending>")
+        Some("Task <1> was created with state <Pending>")
     );
 }

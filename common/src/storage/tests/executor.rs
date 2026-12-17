@@ -515,15 +515,16 @@ mod delete_executor {
 }
 
 mod delete_executors {
+    use super::super::event_lifecycle::production_event_storage;
     use super::*;
     use crate::apis::{Executor, TaskState, VolumeMount};
 
-    async fn running_executor(storage: &storage::StoragePtr) -> (Executor, i64) {
+    async fn running_executor(storage: &storage::Storage) -> (Executor, i64) {
         running_executor_with_recoverability(storage, true).await
     }
 
     async fn running_executor_with_recoverability(
-        storage: &storage::StoragePtr,
+        storage: &storage::Storage,
         recoverable: bool,
     ) -> (Executor, i64) {
         let mut attr = create_session_attr("cleanup-session");
@@ -558,7 +559,8 @@ mod delete_executors {
 
     #[tokio::test]
     async fn direct_delete_retries_assigned_task() {
-        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let storage = production_event_storage(dir.path()).await;
         let (executor, task_id) = running_executor(&storage).await;
         storage.delete_executor(executor.id.clone()).await.unwrap();
         assert!(storage.get_executor_ptr(executor.id).is_err());
@@ -578,9 +580,7 @@ mod delete_executors {
 
         for recoverable in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let mut ctx = test_context();
-            ctx.cluster.storage = format!("fs://{}", dir.path().display());
-            let storage = storage::new_ptr(&ctx).await.unwrap();
+            let storage = production_event_storage(dir.path()).await;
             let (executor, task_id) =
                 running_executor_with_recoverability(&storage, recoverable).await;
             let session = "cleanup-session".to_string();
@@ -619,7 +619,8 @@ mod delete_executors {
 
     #[tokio::test]
     async fn mounted_executor_does_not_retry_task_before_cleanup() {
-        let storage = storage::new_ptr(&test_context()).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let storage = production_event_storage(dir.path()).await;
         let (mut executor, task_id) = running_executor(&storage).await;
         executor.volumes.insert(
             "workspace".into(),
@@ -666,11 +667,11 @@ mod delete_executors {
     #[tokio::test]
     async fn failed_task_retry_retains_executor_for_later_cleanup() {
         let root = tempfile::tempdir().unwrap();
-        let mut ctx = test_context();
-        ctx.cluster.storage = format!("fs://{}", root.path().display());
-        let storage = storage::new_ptr(&ctx).await.unwrap();
+        let storage = production_event_storage(root.path()).await;
         let (executor, task_id) = running_executor(&storage).await;
-        let path = root.path().join("sessions/cleanup-session/tasks.bin");
+        let path = root
+            .path()
+            .join("metadata/sessions/cleanup-session/tasks.bin");
         let original = std::fs::read(&path).unwrap();
         std::fs::write(&path, []).unwrap();
         assert!(storage
