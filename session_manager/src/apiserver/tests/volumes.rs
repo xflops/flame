@@ -28,10 +28,13 @@ async fn service() -> (Flame, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let mut context = common::ctx::FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", directory.path().display());
-    context
-        .cluster
-        .volumes
-        .insert("nfs".into(), "unix:///unused/controller.sock".into());
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "unix:///unused/controller.sock".into(),
+            parameters: Default::default(),
+        },
+    );
     (service_with_context(context).await, directory)
 }
 
@@ -257,10 +260,13 @@ async fn volume_create_accepts_invalid_endpoints_and_reconciliation_records_safe
         let directory = tempfile::tempdir().unwrap();
         let mut context = common::ctx::FlameClusterContext::default();
         context.cluster.storage = format!("fs://{}", directory.path().display());
-        context
-            .cluster
-            .volumes
-            .insert("nfs".into(), endpoint.into());
+        context.cluster.volumes.insert(
+            "nfs".into(),
+            common::ctx::FlameVolumeDriver {
+                endpoint: endpoint.into(),
+                parameters: Default::default(),
+            },
+        );
         let flame = service_with_context(context).await;
         assert_driver_initialization_failure(&flame, directory.path(), attributes("data")).await;
     }
@@ -278,10 +284,13 @@ async fn volume_create_accepts_missing_driver_and_reconciliation_records_safe_fa
 async fn volume_create_accepts_none_storage_intent_without_contacting_csi() {
     let mut context = common::ctx::FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
-    context
-        .cluster
-        .volumes
-        .insert("nfs".into(), "unix:///unused/controller.sock".into());
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "unix:///unused/controller.sock".into(),
+            parameters: Default::default(),
+        },
+    );
     let flame = service_with_context(context).await;
     // This endpoint is deliberately unavailable: accepting intent must not
     // depend on a CSI connection, including with in-memory metadata storage.
@@ -598,4 +607,77 @@ async fn bind_response_requires_current_volume_reservation() {
         .unwrap_err();
         assert!(error.message().contains("executor binding changed"));
     }
+}
+
+#[tokio::test]
+async fn volume_create_persists_backend_parameters_without_exposing_them_in_attributes() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut context = common::ctx::FlameClusterContext::default();
+    context.cluster.storage = format!("fs://{}", directory.path().display());
+    let backend_parameters: std::collections::HashMap<String, String> = [
+        ("server".into(), "nfs.internal".into()),
+        ("share".into(), "/export".into()),
+        ("onDelete".into(), "retain".into()),
+    ]
+    .into();
+    context.cluster.volumes.insert(
+        "nfs".into(),
+        common::ctx::FlameVolumeDriver {
+            endpoint: "unix:///unused/controller.sock".into(),
+            parameters: backend_parameters.clone(),
+        },
+    );
+    let flame = service_with_context(context).await;
+    for key in [
+        "server",
+        "share",
+        "mountPermissions",
+        "onDelete",
+        "unknown-experiment",
+    ] {
+        let mut requested = attributes("media");
+        requested
+            .parameters
+            .insert(key.into(), "client-value".into());
+        assert_eq!(
+            create(&flame, requested).await.unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
+        assert!(flame
+            .controller
+            .get_volume("media")
+            .await
+            .unwrap()
+            .is_none());
+    }
+    let mut request = attributes("media");
+    request.driver.clear();
+    let created = create(&flame, request.clone()).await.unwrap();
+    assert_eq!(created.attributes.as_ref().unwrap().driver, "nfs");
+    assert!(created.attributes.as_ref().unwrap().parameters.is_empty());
+    let stored = flame.controller.get_volume("media").await.unwrap().unwrap();
+    assert!(stored.attributes.parameters.is_empty());
+    assert_eq!(stored.parameters, backend_parameters);
+    let fetched = Frontend::get_volume(
+        &flame,
+        Request::new(rpc::GetVolumeRequest {
+            name: "media".into(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(fetched.attributes.as_ref().unwrap().parameters.is_empty());
+    let listed = Frontend::list_volumes(&flame, Request::new(rpc::ListVolumesRequest::default()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.volumes.len(), 1);
+    assert!(listed.volumes[0]
+        .attributes
+        .as_ref()
+        .unwrap()
+        .parameters
+        .is_empty());
+    assert_eq!(create(&flame, request).await.unwrap().id, created.id);
 }
