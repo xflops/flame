@@ -14,7 +14,9 @@ limitations under the License.
 use stdng::{lock_ptr, logs::TraceFn, trace_fn};
 
 use crate::model::ExecutorPtr;
-use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult, TaskState};
+use common::apis::{
+    ExecutorState, FlameResult, SessionID, SessionPtr, Task, TaskPtr, TaskResult, TaskState,
+};
 use common::FlameError;
 
 use crate::controller::executors::States;
@@ -51,7 +53,10 @@ impl States for BoundState {
         Err(FlameError::InvalidState("Executor is bound".to_string()))
     }
 
-    async fn bind_session_completed(&self, _result: Option<FlameResult>) -> Result<(), FlameError> {
+    async fn bind_session_completed(
+        &self,
+        _result: Option<FlameResult>,
+    ) -> Result<Option<SessionID>, FlameError> {
         trace_fn!("BoundState::bind_session_completed");
 
         Err(FlameError::InvalidState("Executor is bound".to_string()))
@@ -92,9 +97,13 @@ impl States for BoundState {
         tracing::debug!("Launching task <{}/{}> on host <{}>", ssn_id, task_id, host);
 
         let msg = format!("Running task on host <{}>.", host);
-        self.storage
-            .update_task_state(ssn_ptr, task_ptr.clone(), TaskState::Running, Some(msg))
-            .await?;
+        let Some(task) = self
+            .storage
+            .update_task_state(ssn_ptr, task_ptr, TaskState::Running, Some(msg))
+            .await?
+        else {
+            return Ok(None);
+        };
 
         {
             let mut e = lock_ptr!(self.executor)?;
@@ -102,8 +111,7 @@ impl States for BoundState {
             e.ssn_id = Some(ssn_id);
         };
 
-        let task = lock_ptr!(task_ptr)?;
-        Ok(Some((*task).clone()))
+        Ok(Some(task))
     }
 
     async fn complete_task(

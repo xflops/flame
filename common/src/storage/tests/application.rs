@@ -202,6 +202,7 @@ mod application_lifecycle {
             max_instances: None,
             priority: 0,
             resreq: Some(ResourceRequirement::default()),
+            ..Default::default()
         }
     }
 

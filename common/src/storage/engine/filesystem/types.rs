@@ -243,6 +243,8 @@ pub(super) struct SessionMetadata {
     pub(super) batch_size: u32,
     #[serde(default)]
     pub(super) priority: u32,
+    #[serde(default = "default_retry_limit")]
+    pub(super) retry_limit: u32,
     pub(super) common_data_len: u64,
     #[serde(default)]
     pub(super) tokens: HashMap<String, String>,
@@ -270,6 +272,7 @@ impl Default for SessionMetadata {
             max_instances: Default::default(),
             batch_size: Default::default(),
             priority: Default::default(),
+            retry_limit: default_retry_limit(),
             common_data_len: Default::default(),
             tokens: Default::default(),
             volumes: Default::default(),
@@ -287,6 +290,10 @@ pub(super) struct SessionEntry {
     pub(super) closed_task_counts: Option<crate::apis::TaskCounts>,
     pub(super) commit: Mutex<()>,
     pub(super) tasks: parking_lot::Mutex<HashMap<TaskID, RWPtr<()>>>,
+}
+
+fn default_retry_limit() -> u32 {
+    crate::ctx::DEFAULT_SESSION_RETRY_LIMITS
 }
 
 fn default_batch_size() -> u32 {

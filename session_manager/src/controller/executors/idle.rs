@@ -17,7 +17,7 @@ use crate::controller::executors::States;
 use crate::model::ExecutorPtr;
 use crate::storage::StoragePtr;
 
-use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult};
+use common::apis::{ExecutorState, FlameResult, SessionID, SessionPtr, Task, TaskPtr, TaskResult};
 use common::FlameError;
 
 pub struct IdleState {
@@ -36,9 +36,13 @@ impl States for IdleState {
     async fn bind_session(&self, ssn_ptr: SessionPtr) -> Result<(), FlameError> {
         trace_fn!("IdleState::bind_session");
 
-        let ssn_id = { lock_ptr!(ssn_ptr)?.id.clone() };
+        // A staged bind can outlive the scheduler snapshot that admitted it.
+        let session = lock_ptr!(ssn_ptr)?;
+        if !session.is_ready() {
+            return Err(FlameError::SessionRetryLimitReached(session.id.clone()));
+        }
         let mut e = lock_ptr!(self.executor)?;
-        e.ssn_id = Some(ssn_id);
+        e.ssn_id = Some(session.id.clone());
         e.set_state(ExecutorState::Binding);
 
         Ok(())
@@ -59,7 +63,10 @@ impl States for IdleState {
         Ok(())
     }
 
-    async fn bind_session_completed(&self, _result: Option<FlameResult>) -> Result<(), FlameError> {
+    async fn bind_session_completed(
+        &self,
+        _result: Option<FlameResult>,
+    ) -> Result<Option<SessionID>, FlameError> {
         trace_fn!("IdleState::bind_session_completed");
 
         Err(FlameError::InvalidState("Executor is idle".to_string()))

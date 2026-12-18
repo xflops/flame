@@ -38,7 +38,7 @@ Use the existing recovery/session namespace for session admission recovery:
 
 | Parameter | Description | Default |
 | --------- | ----------- | ------- |
-| `recovery.session.retry_limits` | Maximum failed session bind completions allowed for one session before Flame stops retrying that session. | `5` |
+| `recovery.session.retry_limits` | Number of failed bind completions allowed for a new session. Must be greater than zero. | `5` |
 
 Example:
 
@@ -64,9 +64,9 @@ message BindExecutorCompletedRequest {
 
 Behavior:
 
-- `result` omitted or `result.return_code == 0`: `BindingState::bind_session_completed(result)` resets the session object's transient `retry_count` and moves the executor from `Binding` to `Bound`.
+- `result` omitted or `result.return_code == 0`: `BindingState::bind_session_completed(result)` preserves the session object's transient `retry_count` and moves the executor from `Binding` to `Bound`.
 - `result.return_code != 0`: `BindingState::bind_session_completed(result)` increments the session object's transient `retry_count`, records the bind failure event with `result.return_code` and `result.message`, detaches the session from the executor, and transitions it from `Binding` to `Unbinding` for cleanup.
-- If the session `retry_count` reaches `recovery.session.retry_limits`, record a session event that the retry limit was reached. Keep the session open, but do not assign, pipeline, or bind a new executor to it while the retry count remains at or above the limit. Existing executors already assigned to the session are not changed by retry-limit exhaustion.
+- If the session `retry_count` reaches `recovery.session.retry_limits`, record a session event that the retry limit was reached. Keep the session open, but do not assign, pipeline, or bind a new executor to it while the retry count remains at or above the limit. Waiting executors unbind immediately. Busy executors finish their current tasks before unbinding.
 - Do not clamp `retry_count` at `retry_limits`. Multiple executors may already be in `Binding` for the same session when the limit is reached, so later in-flight bind failures can push `retry_count` above the configured limit.
 
 Define shared constants for `Result.return_code` so the failure phase is machine-readable without adding a new RPC message:
@@ -91,13 +91,13 @@ Add common event code constants rather than scattering raw integers:
 | Constant | Code | Owner | Meaning |
 | -------- | ---- | ----- | ------- |
 | `SESSION_BIND_FAILED` | `1001` | session (`task_id = 0`) | A session bind/enter attempt failed. |
-| `SESSION_RETRY_LIMIT_REACHED` | `1002` | session (`task_id = 0`) | A session reached its retry limit and will not receive new executor assignments. Existing assigned executors are unaffected. |
+| `SESSION_RETRY_LIMIT_REACHED` | `1002` | session (`task_id = 0`) | A session reached its retry limit and will not receive new executor assignments. Executors unbind when idle. |
 
 Event messages should be concise and structured enough for humans:
 
 ```text
 Executor <exec-1> on node <host-a> failed to bind session with return_code <12>: service_return_code=7: missing model file
-Session retry limit reached after 5/5 failed attempts; new executor assignment is paused for this session; existing executors are unchanged.
+Session retry limit reached after 5/5 failed attempts. Executors will unbind after running tasks finish. Resume the session to retry.
 ```
 
 ### CLI
@@ -118,7 +118,7 @@ Events:
 - User-visible session events for bind/enter failures.
 - A bind result report path from executor-manager to session-manager.
 - Detaching failed `Binding` executors from the session so the session can be scheduled again.
-- Configuring the global session retry limit with `recovery.session.retry_limits`.
+- Configuring the default retry limit for new sessions with `recovery.session.retry_limits`.
 - A transient `retry_count` on the in-memory session object.
 - Focused tests for failure reporting, event recording, and unbind cleanup.
 
@@ -135,7 +135,9 @@ Events:
 
 - After a bind failure, the normal scheduler may select the same host again. This design only records the failure and releases the binding; host avoidance is out of scope.
 - If an application is broken on every host, Flame will keep retrying according to normal scheduling behavior until the session reaches `recovery.session.retry_limits`.
-- When the session reaches `recovery.session.retry_limits`, Flame keeps the session open but stops assigning or binding new executors to it. Existing assigned executors are not preempted or unbound by this condition. Pending tasks remain pending until the user closes the session or the transient retry count is cleared by a session-manager restart.
+- When the session reaches `recovery.session.retry_limits`, Flame keeps the session open but stops assigning or binding new executors to it. Running tasks finish before their executors unbind. Queued and newly submitted tasks wait for resume.
+- After fixing the service or network, run `flmctl resume -s <session-id>`. The existing `ResumeSession` RPC clears the exhausted counter. The next scheduling cycle can assign executors. The queued tasks keep their IDs and inputs.
+- Resuming an open session below the limit leaves its counter unchanged. Resuming a suspended session clears the counter after the session reopens. Closed and suspending sessions reject resume.
 
 ### Feature Interaction
 
@@ -179,7 +181,7 @@ sequenceDiagram
     EM->>SVC: OnSessionLeave best effort
     EM->>SM: UnbindExecutorCompleted(executor)
     SM->>SM: executor state Idle
-    SCH->>SM: next cycle skips session if !session.is_ready(retry_limits)
+    SCH->>SM: next cycle skips session if !session.is_ready()
 ```
 
 ### Components
@@ -191,8 +193,8 @@ sequenceDiagram
 | `session_manager::apiserver::backend` | Convert `BindExecutorCompletedRequest.result` from `rpc::Result` to `FlameResult` and forward it without interpreting success or failure. |
 | `session_manager::controller` | Convert the backend completion into a state-machine call, persist the resulting executor state, and notify the node. It should not interpret bind result success/failure itself. |
 | `session_manager::controller::executors::binding` | Interpret bind completion success/failure, validate binding state/session attachment, update the session object's transient `retry_count`, record bind failure and retry-limit events, and move the executor to `Bound` or `Unbinding`. |
-| `session_manager::scheduler` | Skip sessions where `SessionInfo::is_ready(retry_limits)` is false; do not modify executors already assigned to that session. |
-| `session_manager::storage` | Record session-level events. Do not persist `retry_count`. |
+| `session_manager::scheduler` | Skip sessions where `SessionInfo::is_ready()` is false; do not modify executors already assigned to that session. |
+| `session_manager::storage` | Record session-level events and persist the session retry limit. Keep `retry_count` in memory. |
 | `flmctl` | Display session-level events in session table output. |
 
 ### Data Structures
@@ -214,37 +216,25 @@ pub const BIND_RESULT_ON_SESSION_ENTER_FAILED: i32 = 12;
 pub const BIND_RESULT_UNKNOWN_FAILED: i32 = 19;
 ```
 
-Add a transient `retry_count` to the session manager's in-memory session object. This is the global session recovery retry count, not a bind-only counter. This RFE increments it on failed bind completion, resets it on successful bind completion, and clears it when the session is deleted or the session manager restarts. Do not add this field to the persisted storage engine record or public RPC `Session` object:
+FSM sets `SessionAttributes.retry_limit` from `recovery.session.retry_limits` for both create and open-or-create. The engine saves this value only when creating a session. Reopening an existing session ignores the proposed limit during spec validation. Recoverable sessions store this value in their metadata. Configuration changes affect only new sessions. Older metadata without this field uses the default of 5.
+
+The transient `retry_count` increments on failed bind completion and resets on resume after exhaustion or suspension. Restarting the session manager clears the counter and preserves the stored limit. Both fields are internal to the session manager.
 
 ```rust
 pub struct Session {
-    // existing fields...
+    // ...
     pub retry_count: u32,
+    pub retry_limit: u32,
 }
 
 impl Session {
-    pub fn is_ready(&self, retry_limits: u32) -> bool {
-        self.retry_count < retry_limits
+    pub fn is_ready(&self) -> bool {
+        self.retry_count < self.retry_limit
     }
 }
 ```
 
-`SessionInfo` should mirror `retry_count` when scheduler snapshots are built, so scheduler decisions do not need a separate retry map:
-
-```rust
-pub struct SessionInfo {
-    // existing fields...
-    pub retry_count: u32,
-}
-
-impl SessionInfo {
-    pub fn is_ready(&self, retry_limits: u32) -> bool {
-        self.retry_count < retry_limits
-    }
-}
-```
-
-Use these helpers for admission checks instead of open-coding `retry_count < retry_limits`. The helper name describes readiness for new executor assignment, not session liveness; a session can be open but not ready for new executors after it reaches the retry limit.
+Each `SessionInfo` snapshot copies `retry_count` and `retry_limit` from the session. The scheduler checks readiness with `retry_count < retry_limit`. A session can remain open while ineligible for new executor assignments or task claims.
 
 `retry_count` is not capped by `retry_limits`. The limit controls whether the session is ready for new executor assignment; it does not cancel bind attempts that are already in flight.
 
@@ -317,24 +307,26 @@ Application install and shim creation failures use the same `BindExecutorComplet
 function bind_executor_completed(executor_id, result):
     executor = storage.get_executor(executor_id)
     state = executor_state_machine(executor)
-    state.bind_session_completed(result)
+    try:
+        bound = state.bind_session_completed(result)
+        if bound is not none:
+            notifier.sessions.notify(bound, none)
+    catch SessionRetryLimitReached(session_id) as error:
+        notifier.sessions.notify(session_id, Some(error))
     storage.update_executor(executor)
     notify executor node
 
 function BindingState.bind_session_completed(result):
     executor = self.executor
 
-    if result is omitted or result.return_code == 0:
-        if executor.ssn_id exists:
-            session = storage.get_session_ptr(executor.ssn_id)
-            session.retry_count = 0
-        executor.state = Bound
-        return
-
     if executor.ssn_id is none:
         return INVALID_STATE
 
     session_id = executor.ssn_id
+    if result is omitted or result.return_code == 0:
+        executor.state = Bound
+        return Some(session_id)
+
     now = clock.now()
 
     storage.record_event(
@@ -352,17 +344,18 @@ function BindingState.bind_session_completed(result):
         },
     )
 
-    increment_session_retry_count(session_id)
     executor.state = Unbinding
     executor.ssn_id = none
     executor.task_id = none
+    increment_session_retry_count(session_id)
+    return none
 
 function increment_session_retry_count(session_id):
     session = storage.get_session_ptr(session_id)
     previous_retry_count = session.retry_count
     session.retry_count += 1
     retry_count = session.retry_count
-    retry_limit = config.recovery.session.retry_limits
+    retry_limit = session.retry_limit
 
     if previous_retry_count < retry_limit and retry_count >= retry_limit:
         storage.record_event(
@@ -370,18 +363,14 @@ function increment_session_retry_count(session_id):
             Event {
                 code: SESSION_RETRY_LIMIT_REACHED,
                 message: format(
-                    "Session retry limit reached after {}/{} failed attempts; new executor assignment is paused for this session; existing executors are unchanged.",
+                    "Session retry limit reached after {}/{} failed attempts. Executors will unbind after running tasks finish. Resume the session to retry.",
                     retry_count,
                     retry_limit,
                 ),
                 creation_time: clock.now(),
             },
         )
-
-    // Additional in-flight binding executors may fail after the limit is reached.
-    // Keep incrementing retry_count and recording SESSION_BIND_FAILED, but do not
-    // duplicate SESSION_RETRY_LIMIT_REACHED unless the count crosses the threshold.
-
+        raise SessionRetryLimitReached(session_id)
 ```
 
 Detaching `ssn_id` for a failed `Binding` executor is important. Existing scheduler accounting counts executors with `ssn_id` as allocated to the session, so leaving the session attached until unbind completion can delay the next bind attempt.
@@ -390,21 +379,20 @@ Detaching `ssn_id` for a failed `Binding` executor is important. Existing schedu
 
 ```text
 function select_schedulable_sessions(snapshot):
-    retry_limit = config.recovery.session.retry_limits
     return snapshot.find_sessions(
         SessionFilter::by_state(Open).with_predicate(
-            |session| session.is_ready(retry_limit)
+            |session| session.is_ready()
         )
     )
 ```
 
-The scheduler should skip not-ready sessions during normal session candidate selection by applying readiness through `SessionFilter`, rather than fetching open sessions and filtering them in a separate pass. No separate `Statement` guard is required: skipped sessions never produce allocation, pipeline, or bind operations in that scheduling cycle. This readiness check is admission-only; it does not preempt, unbind, or otherwise modify executors already assigned or bound to the session.
+The scheduler should skip not-ready sessions during normal session candidate selection by applying readiness through `SessionFilter`, rather than fetching open sessions and filtering them in a separate pass. No separate `Statement` guard is required: skipped sessions never produce allocation, pipeline, or bind operations in that scheduling cycle. Session notifications use the session ID as the key. Successful binds send `None`. When the counter crosses the limit, the controller sends `Some(SessionRetryLimitReached(session_id))` once, saves the unbinding executor, and acknowledges the worker report. Subscribers can keep listening through resume. The last subscription removes the channel when it is dropped. Waiting launch requests recheck session readiness when they receive an exhaustion notification. If the session has already resumed, the executor can take work. If retries are still exhausted or the channel closes, the request returns no task. Other session errors propagate to the worker. Task watchers remain subscribed. A launch request for an exhausted session returns no task, so the worker follows its normal unbind path.
 
 #### Retry After Failure
 
 When the session's transient `retry_count` is below `recovery.session.retry_limits`, `UnbindExecutorCompleted` returns the executor to `Idle` and the session remains open. The existing scheduler is responsible for any next bind attempt. This RFE does not add host avoidance state, so the next attempt may target the same host or a different host depending on ordinary scheduler state.
 
-When the session's transient `retry_count` reaches `recovery.session.retry_limits`, the session manager records `SESSION_RETRY_LIMIT_REACHED`, leaves the session open, and prevents future executor assignment or binding for that session. Existing assigned executors keep their current states and follow normal lifecycle rules. This uses the existing open session state instead of introducing `SessionState::Failed` or closing the session.
+When the session's transient `retry_count` reaches `recovery.session.retry_limits`, the session manager records `SESSION_RETRY_LIMIT_REACHED`, leaves the session open, and prevents future executor assignment or binding for that session. Executors unbind when idle. This uses the existing open session state instead of introducing `SessionState::Failed` or closing the session.
 
 Because scheduler decisions and executor-manager bind completions are asynchronous, several executors may already be binding to the same session when the session becomes not ready. Those in-flight bind attempts continue to completion. If they fail, session-manager still records `SESSION_BIND_FAILED` and increments `retry_count`, so `retry_count` can exceed `recovery.session.retry_limits`. The retry-limit event should be recorded when the count first crosses the threshold, not for every later in-flight failure.
 
@@ -424,7 +412,7 @@ The failure path is idempotent at the executor state level. Repeated reports may
 
 **Resource Usage:**
 
-No additional scheduler-owned state is introduced. The only new state is `retry_count` on the in-memory session object, and it is not persisted.
+No additional scheduler-owned state is introduced. Session metadata persists the creation-time retry limit. The retry count stays in memory.
 
 **Security:**
 
@@ -481,7 +469,7 @@ Expected outcome: users and metrics can distinguish service creation (including 
 4. The scheduler retries using existing policies. It may select the same host again because host avoidance is out of scope.
 5. When `s3.retry_count` reaches `recovery.session.retry_limits`, session-manager records `SESSION_RETRY_LIMIT_REACHED`.
 6. Later scheduler passes do not assign, pipeline, or bind a new executor to `s3` while the retry count remains at or above the limit.
-7. Any other executor that was already assigned or bound to `s3` keeps running through its existing lifecycle.
+7. Executors serving `s3` finish running tasks and unbind on their next launch request.
 
 Expected outcome: users get repeated session events that expose the failure, Flame stops assigning executors after the configured limit, and the session remains open with pending tasks unchanged.
 
@@ -491,7 +479,7 @@ Expected outcome: users get repeated session events that expose the failure, Fla
 2. `recovery.session.retry_limits = 2`.
 3. The first two bind completions fail. Session-manager records two `SESSION_BIND_FAILED` events, increments `s4.retry_count` to `2`, and records `SESSION_RETRY_LIMIT_REACHED`.
 4. The third in-flight bind completion fails later. Session-manager records another `SESSION_BIND_FAILED` and increments `s4.retry_count` to `3`, but does not record a duplicate retry-limit event.
-5. Later scheduler passes skip `s4` because `s4.is_ready(2)` is false.
+5. Later scheduler passes skip `s4` because `s4.is_ready()` is false.
 
 Expected outcome: `retry_count` can exceed `retry_limits`; the limit stops only new scheduling, not in-flight bind completion handling.
 
@@ -515,13 +503,13 @@ Expected outcome: no bind failure event.
 - A failed bind result returns `INVALID_STATE` if the executor no longer has an assigned `ssn_id`.
 - A failed bind result returns `INVALID_STATE` if the executor is not in `Binding`, so a stale failure cannot move `Bound` to `Unbinding`.
 - Binding-state failure detach clears `ssn_id` and `task_id` while moving the executor to `Unbinding`.
-- Successful bind completion resets the session object's transient `retry_count`.
-- `Session::is_ready(retry_limits)` and `SessionInfo::is_ready(retry_limits)` return true only when `retry_count < retry_limits`.
+- Successful bind completion preserves the session object's transient `retry_count`.
+- `Session::is_ready()` and `SessionInfo::is_ready()` return true only when `retry_count < retry_limit`.
 - Scheduler session selection uses `is_ready` rather than open-coding retry-count comparisons.
 - Reaching `recovery.session.retry_limits` records `SESSION_RETRY_LIMIT_REACHED`, leaves the session open, and prevents new executor assignment or binding.
 - `retry_count` is not capped at `recovery.session.retry_limits`; in-flight bind failures can increment it above the limit.
 - `SESSION_RETRY_LIMIT_REACHED` is recorded when `retry_count` first crosses the limit, not for every later failure above the limit.
-- Reaching `recovery.session.retry_limits` does not preempt, unbind, or change executors already assigned to the session.
+- Reaching `recovery.session.retry_limits` releases idle executors and lets running tasks finish.
 - The retry count is held on the in-memory session object and is not persisted or exposed through public session RPCs.
 - `Storage::get_session` and `Storage::list_session` populate session-level events.
 
@@ -533,7 +521,7 @@ Expected outcome: no bind failure event.
   - the executor returns through unbind cleanup;
   - the task remains pending.
 - Force application installation to fail and verify the bind completion uses `BIND_RESULT_SHIM_CREATE_FAILED`.
-- Configure `recovery.session.retry_limits = 2` and verify session-manager records the retry-limit event after two failed bind completions, keeps the session open, does not assign or bind another executor to that session, and leaves any already assigned executor unchanged.
+- Configure `recovery.session.retry_limits = 2` and verify session-manager records the retry-limit event after two failed bind completions, keeps the session open, does not assign or bind another executor to that session, and returns no task to waiting executors.
 - With `recovery.session.retry_limits = 2`, fail three already-binding executors for the same session and verify `retry_count == 3`, all three `SESSION_BIND_FAILED` events are recorded, and only one `SESSION_RETRY_LIMIT_REACHED` event is recorded.
 
 **Manual Smoke Test:**
@@ -543,6 +531,7 @@ Expected outcome: no bind failure event.
 3. Create a session and a task.
 4. Run `flmctl view --session <id>` and confirm the bind failure event is visible.
 5. Confirm the task remains pending and the executor is no longer stuck in `Binding`.
+6. Fix the service or network and run `flmctl resume -s <id>`. Verify that the original task runs without resubmission.
 
 ## 6. References
 

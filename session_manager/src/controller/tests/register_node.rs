@@ -470,7 +470,7 @@ async fn missing_executor_is_deleted_and_its_task_is_retried() {
         .await
         .unwrap();
     storage
-        .update_task_state(session_ptr.clone(), task_ptr, TaskState::Running, None)
+        .update_task_state(session_ptr, task_ptr, TaskState::Running, None)
         .await
         .unwrap();
     let mut executor = storage
@@ -492,26 +492,15 @@ async fn missing_executor_is_deleted_and_its_task_is_retried() {
     let pointer = storage.get_executor_ptr(executor.id.clone()).unwrap();
 
     // A different bound executor is already waiting for work in this session.
-    let mut waiting_executor = executor.clone();
-    waiting_executor.id = "waiting-executor".into();
-    waiting_executor.task_id = None;
-    let waiting_executor = stdng::new_ptr(waiting_executor);
-    let mut waiting = Box::pin(controller.wait_for_task_ready(&session_ptr, &waiting_executor));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
-            .await
-            .is_err()
-    );
+    let waiting_executor = additional_bound_executor(&controller, &session.id).await;
+    let waiting = controller.launch_task(waiting_executor);
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
 
     assert_eq!(
         controller.register_node(&node, &[]).await.unwrap(),
         RegisterNodeResult::InventoryMismatch
     );
-
-    assert!(tokio::time::timeout(Duration::from_secs(1), waiting)
-        .await
-        .unwrap()
-        .unwrap());
 
     assert!(matches!(
         controller.get_executor(executor.id),
@@ -525,6 +514,13 @@ async fn missing_executor_is_deleted_and_its_task_is_retried() {
             .state,
         TaskState::Pending
     );
+    let retried = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.id, task.id);
+    assert_eq!(retried.state, TaskState::Running);
     assert_eq!(lock_ptr!(pointer).unwrap().state, ExecutorState::Released);
     assert!(lock_ptr!(pointer).unwrap().volumes.is_empty());
     assert!(controller.get_node_connection(&node.name).await.is_none());
@@ -561,7 +557,7 @@ async fn unregister_retries_assigned_task() {
         .await
         .unwrap();
     storage
-        .update_task_state(session_ptr.clone(), task_ptr, TaskState::Running, None)
+        .update_task_state(session_ptr, task_ptr, TaskState::Running, None)
         .await
         .unwrap();
     let mut executor = storage
@@ -573,27 +569,15 @@ async fn unregister_retries_assigned_task() {
     executor.task_id = Some(task.id);
     storage.update_executor(&executor).await.unwrap();
 
-    let mut waiting_executor = executor.clone();
-    waiting_executor.id = "waiting-executor".into();
-    waiting_executor.state = ExecutorState::Bound;
-    waiting_executor.task_id = None;
-    let waiting_executor = stdng::new_ptr(waiting_executor);
-    let mut waiting = Box::pin(controller.wait_for_task_ready(&session_ptr, &waiting_executor));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
-            .await
-            .is_err()
-    );
+    let waiting_executor = additional_bound_executor(&controller, &session.id).await;
+    let waiting = controller.launch_task(waiting_executor);
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
 
     controller
         .unregister_executor(executor.id.clone())
         .await
         .unwrap();
-
-    assert!(tokio::time::timeout(Duration::from_secs(1), waiting)
-        .await
-        .unwrap()
-        .unwrap());
 
     assert_eq!(
         controller
@@ -603,6 +587,13 @@ async fn unregister_retries_assigned_task() {
             .state,
         TaskState::Pending
     );
+    let retried = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.id, task.id);
+    assert_eq!(retried.state, TaskState::Running);
     assert!(matches!(
         controller.get_executor(executor.id).unwrap_err(),
         FlameError::NotFound(_)

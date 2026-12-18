@@ -93,7 +93,7 @@ enum Commands {
         /// The id of the session
         session: String,
     },
-    /// Resume a suspended session (an open session is left as is)
+    /// Resume a suspended session or reset exhausted binding retries on an open session
     Resume {
         /// The id of the session
         session: String,

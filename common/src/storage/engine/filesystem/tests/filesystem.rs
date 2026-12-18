@@ -480,6 +480,7 @@ async fn test_session_lifecycle() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
 
     let session = engine.create_session(ssn_attr).await.unwrap();
@@ -553,6 +554,7 @@ async fn test_task_lifecycle() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(ssn_attr).await.unwrap();
 
@@ -697,6 +699,7 @@ async fn test_create_session_already_exists() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
 
     engine.create_session(ssn_attr.clone()).await.unwrap();
@@ -744,6 +747,7 @@ async fn test_close_session_with_pending_tasks() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(ssn_attr).await.unwrap();
 
@@ -813,6 +817,7 @@ async fn test_close_session_with_running_tasks() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(ssn_attr).await.unwrap();
 
@@ -1609,9 +1614,13 @@ async fn test_session_entry_json_and_runtime_recovery() {
     let (_engine, dir) = engine_with_session("entry-json").await;
     let path = dir.path().join("sessions/entry-json/metadata");
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json.as_object().unwrap().len(), 17);
+    assert_eq!(json.as_object().unwrap().len(), 18);
+    assert_eq!(
+        json["retry_limit"],
+        crate::ctx::DEFAULT_SESSION_RETRY_LIMITS
+    );
     assert_eq!(json["volumes"], serde_json::json!({}));
-    for field in ["dir", "commit", "tasks", "files"] {
+    for field in ["dir", "commit", "tasks", "files", "retry_count"] {
         assert!(
             json.get(field).is_none(),
             "runtime field persisted: {field}"

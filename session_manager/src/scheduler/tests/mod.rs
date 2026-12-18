@@ -155,6 +155,7 @@ fn assert_dispatch_reuses_idle_executors(task_counts: &[usize]) -> Result<(), Fl
                 memory: 1024 * 1024 * 1024,
                 gpu: 0,
             }),
+            ..Default::default()
         }))?;
         for _ in 0..*task_count {
             tokio_test::block_on(controller.create_task(ssn_id.clone(), None, None))?;

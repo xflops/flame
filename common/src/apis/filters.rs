@@ -77,9 +77,9 @@ pub enum SessionPredicate {
 }
 
 impl SessionPredicate {
-    pub fn matches(self, retry_count: u32, retry_limits: u32) -> bool {
+    pub fn matches(self, ready: bool) -> bool {
         match self {
-            Self::Ready => retry_count < retry_limits,
+            Self::Ready => ready,
         }
     }
 }

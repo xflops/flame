@@ -19,8 +19,10 @@ fn session_metadata_defaults_to_recoverable_in_memory_and_legacy_json() {
     assert!(metadata.recoverable);
     let mut json = serde_json::to_value(&metadata).unwrap();
     json.as_object_mut().unwrap().remove("recoverable");
+    json.as_object_mut().unwrap().remove("retry_limit");
     let legacy: SessionMetadata = serde_json::from_value(json.clone()).unwrap();
     assert!(legacy.recoverable);
+    assert_eq!(legacy.retry_limit, crate::ctx::DEFAULT_SESSION_RETRY_LIMITS);
     json["recoverable"] = false.into();
     let ephemeral: SessionMetadata = serde_json::from_value(json).unwrap();
     assert!(!ephemeral.recoverable);

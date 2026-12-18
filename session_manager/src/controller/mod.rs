@@ -406,9 +406,7 @@ impl Controller {
                     executor.signal = Some(Signal::Interrupt);
                     executor.clone()
                 };
-                self.notifier
-                    .executors
-                    .notify(&executor.id, executor.id.clone())?;
+                self.notifier.executors.notify(&executor.id, None)?;
                 if !executor.volumes.is_empty() && reported_ids.contains(executor.id.as_str()) {
                     if executor.state != ExecutorState::Releasing {
                         executor.set_state(ExecutorState::Releasing);
@@ -570,10 +568,22 @@ impl Controller {
         self.storage.release_node(node_name).await
     }
 
-    pub async fn create_session(&self, attr: SessionAttributes) -> Result<Session, FlameError> {
-        trace_fn!("Controller::create_session");
+    async fn session_attribute_admission(
+        &self,
+        attr: SessionAttributes,
+    ) -> Result<SessionAttributes, FlameError> {
         let application = self.application_enabled(&attr.application).await?;
         validate_instance_limits(&attr, &application)?;
+
+        Ok(SessionAttributes {
+            retry_limit: self.storage.context().cluster.recovery.session.retry_limits,
+            ..attr
+        })
+    }
+
+    pub async fn create_session(&self, attr: SessionAttributes) -> Result<Session, FlameError> {
+        trace_fn!("Controller::create_session");
+        let attr = self.session_attribute_admission(attr).await?;
         self.storage.create_session(attr).await
     }
 
@@ -583,14 +593,14 @@ impl Controller {
         spec: Option<SessionAttributes>,
     ) -> Result<Session, FlameError> {
         trace_fn!("Controller::open_session");
-        let application = match spec.as_ref() {
-            Some(attr) => attr.application.clone(),
-            None => self.storage.session_application(id.clone()).await?,
+        let spec = match spec {
+            Some(attr) => Some(self.session_attribute_admission(attr).await?),
+            None => {
+                let application = self.storage.session_application(id.clone()).await?;
+                self.application_enabled(&application).await?;
+                None
+            }
         };
-        let application = self.application_enabled(&application).await?;
-        if let Some(attr) = spec.as_ref() {
-            validate_instance_limits(attr, &application)?;
-        }
         self.storage.open_session(id, spec).await
     }
 
@@ -672,25 +682,33 @@ impl Controller {
         Ok(())
     }
 
-    /// Reopens a suspended session; the scheduler assigns executors again.
+    /// Resume a suspended session or restore scheduling after binding retries run out.
     pub async fn resume_session(&self, id: SessionID) -> Result<Session, FlameError> {
         trace_fn!("Controller::resume_session");
-        let current = self.storage.get_session(id.clone()).await?;
-        let session = match current.status.state {
-            // Already open: nothing to resume.
-            SessionState::Open => return Ok(current),
-            _ => {
-                ensure!(
-                    current.is_suspended(),
-                    FlameError::InvalidState(format!("Session <{id}> is not suspended"))
-                )?;
-                self.storage
-                    .update_session_state(id, SessionState::Open)
-                    .await?
+        {
+            let guard = self.storage.lock_session(&id).await?;
+            let state = lock_ptr!(guard)?.status.state;
+            match state {
+                SessionState::Open => {
+                    let mut session = lock_ptr!(guard)?;
+                    if !session.is_ready() {
+                        session.retry_count = 0;
+                    }
+                }
+                SessionState::Suspended => {
+                    self.storage
+                        ._update_session_state(&guard, SessionState::Open)
+                        .await?;
+                    lock_ptr!(guard)?.retry_count = 0;
+                }
+                _ => {
+                    return Err(FlameError::InvalidState(format!(
+                        "Session <{id}> is not suspended"
+                    )))
+                }
             }
-        };
-        self.notify_scheduler();
-        Ok(session)
+        }
+        self.storage.get_session(id).await
     }
 
     pub async fn get_session(&self, id: SessionID) -> Result<Session, FlameError> {
@@ -847,9 +865,7 @@ impl Controller {
 
     pub async fn snapshot(&self) -> Result<SnapShotPtr, FlameError> {
         let data = self.storage.snapshot().await?;
-        let snapshot = Arc::new(SnapShot::new_with_session_retry_limits(
-            self.storage.session_retry_limits(),
-        ));
+        let snapshot = Arc::new(SnapShot::new());
 
         for application in &data.applications {
             snapshot.add_application(Arc::new(AppInfo::from(application)))?;
@@ -927,8 +943,10 @@ impl Controller {
             }
 
             // A lagged wakeup still requires reconciling the current executor state.
-            if matches!(rx.recv().await, Err(RecvError::Closed)) {
-                return Ok(None);
+            match rx.recv().await {
+                Ok(Some(error)) => return Err(error),
+                Err(RecvError::Closed) => return Ok(None),
+                Ok(None) | Err(RecvError::Lagged(_)) => {}
             }
         };
 
@@ -1022,7 +1040,7 @@ impl Controller {
             let executor = { lock_ptr!(exe_ptr)?.clone() };
             self.storage.update_executor(&executor).await?
         };
-        self.notifier.executors.notify(&id, id.clone())?;
+        self.notifier.executors.notify(&id, None)?;
 
         self.publish_executor_update(executor).await;
 
@@ -1039,7 +1057,16 @@ impl Controller {
         let exe_ptr = self.clone_executor_ptr(&executor_lock)?;
         let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
 
-        state.bind_session_completed(result).await?;
+        match state.bind_session_completed(result).await {
+            Ok(Some(session_id)) => self.notifier.sessions.notify(&session_id, None)?,
+            Ok(None) => {}
+            Err(ref error @ FlameError::SessionRetryLimitReached(ref session_id)) => {
+                self.notifier
+                    .sessions
+                    .notify(session_id, Some(error.clone()))?;
+            }
+            Err(error) => return Err(error),
+        }
 
         let executor = {
             let exe = lock_ptr!(exe_ptr)?;
@@ -1094,9 +1121,8 @@ impl Controller {
             (exec.ssn_id.clone(), exec.task_id)
         };
 
-        tracing::debug!("Try to launch task for session <{:?}>", ssn_id);
         let Some(ssn_id) = ssn_id else {
-            tracing::debug!("No session to launch task for, return.");
+            tracing::debug!(executor_id = %id, "Executor has no assigned session");
             return Ok(None);
         };
 
@@ -1120,7 +1146,6 @@ impl Controller {
             };
         }
 
-        tracing::debug!("Launching task for session <{:?}>", ssn_id);
         let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()).await {
             Ok(ssn_ptr) => ssn_ptr,
             Err(FlameError::NotFound(msg)) => {
@@ -1141,9 +1166,56 @@ impl Controller {
             }
         };
 
+        // Subscribe once before checking the queue so wakeups survive a lost claim.
+        let mut sessions_rx = self.notifier.sessions.subscribe(&ssn_id)?;
+        let mut tasks_rx = self.notifier.tasks.subscribe(&ssn_id)?;
+        let mut executors_rx = self.notifier.executors.subscribe(&id)?;
         loop {
-            if !self.wait_for_task_ready(&ssn_ptr, &exe_ptr).await? {
-                return Ok(None);
+            loop {
+                let (pending_count, assigned) = {
+                    let session = lock_ptr!(ssn_ptr)?;
+                    let executor = lock_ptr!(exe_ptr)?;
+                    if !session.is_open()
+                        || !session.is_ready()
+                        || executor.is_unbinding(&ssn_id)
+                        || executor.is_interrupted()
+                    {
+                        return Ok(None);
+                    }
+                    let pending_count = session
+                        .tasks_index
+                        .get(&TaskState::Pending)
+                        .map_or(0, |tasks| tasks.len());
+                    (pending_count, executor.task_id.is_some())
+                };
+                tracing::debug!(
+                    executor_id = %id,
+                    session_id = %ssn_id,
+                    pending_count,
+                    assigned,
+                    "Checked pending tasks"
+                );
+                if pending_count != 0 || assigned {
+                    break;
+                }
+
+                tokio::select! {
+                    changed = sessions_rx.recv() => match changed {
+                        // Resume may have reset the counter before this notification arrived.
+                        Ok(Some(FlameError::SessionRetryLimitReached(_)))
+                        | Ok(None) | Err(RecvError::Lagged(_)) => {}
+                        Ok(Some(error)) => return Err(error),
+                        Err(RecvError::Closed) => return Ok(None),
+                    },
+                    task = tasks_rx.recv() => {
+                        if matches!(task, Err(RecvError::Closed)) { return Ok(None); }
+                    }
+                    changed = executors_rx.recv() => match changed {
+                        Ok(Some(error)) => return Err(error),
+                        Err(RecvError::Closed) => return Ok(None),
+                        Ok(None) | Err(RecvError::Lagged(_)) => {}
+                    }
+                }
             }
 
             // Claim only after acquiring the executor lock: cancellation while
@@ -1174,16 +1246,17 @@ impl Controller {
             }
             let task_ptr = {
                 let mut session = lock_ptr!(ssn_ptr)?;
-                if !session.is_open() {
+                if !session.is_open() || !session.is_ready() {
                     return Ok(None);
                 }
                 session.pop_pending_task()
             };
             let Some(task_ptr) = task_ptr else {
-                // Another executor claimed the task after the readiness check.
+                tracing::debug!(executor_id = %id, session_id = %ssn_id, "Pending queue emptied before task claim");
                 continue;
             };
             let task_id = { lock_ptr!(task_ptr)?.id };
+            tracing::debug!(executor_id = %id, session_id = %ssn_id, task_id, "Launching claimed task");
             let state = executors::from(self.storage.clone(), exe_ptr.clone())?;
             let result = state.launch_task(ssn_ptr.clone(), task_ptr).await;
             // A failed launch can restore the pending claim. Wake other
@@ -1194,45 +1267,6 @@ impl Controller {
                 self.storage.update_executor(&executor).await?;
             }
             return result;
-        }
-    }
-
-    /// Wait until work is available without claiming it.
-    async fn wait_for_task_ready(
-        &self,
-        session: &SessionPtr,
-        executor: &ExecutorPtr,
-    ) -> Result<bool, FlameError> {
-        let session_id = lock_ptr!(session)?.id.clone();
-        let executor_id = lock_ptr!(executor)?.id.clone();
-        let mut tasks_rx = self.notifier.tasks.subscribe(&session_id)?;
-        let mut executors_rx = self.notifier.executors.subscribe(&executor_id)?;
-        loop {
-            {
-                let session = lock_ptr!(session)?;
-                let executor = lock_ptr!(executor)?;
-                if !session.is_open()
-                    || executor.is_unbinding(&session_id)
-                    || executor.is_interrupted()
-                {
-                    return Ok(false);
-                }
-                if session
-                    .tasks_index
-                    .get(&TaskState::Pending)
-                    .is_some_and(|tasks| !tasks.is_empty())
-                {
-                    return Ok(true);
-                }
-            }
-            tokio::select! {
-                task = tasks_rx.recv() => {
-                    if matches!(task, Err(RecvError::Closed)) { return Ok(false); }
-                }
-                changed = executors_rx.recv() => {
-                    if matches!(changed, Err(RecvError::Closed)) { return Ok(false); }
-                }
-            }
         }
     }
 
@@ -1321,7 +1355,7 @@ impl Controller {
             let mut executor = lock_ptr!(executor_ptr)?;
             executor.signal = Some(Signal::Interrupt);
         }
-        self.notifier.executors.notify(&id, id.clone())?;
+        self.notifier.executors.notify(&id, None)?;
         Ok(())
     }
 
@@ -1338,7 +1372,7 @@ impl Controller {
             (*exe).clone()
         };
         let executor = self.storage.update_executor(&executor).await?;
-        self.notifier.executors.notify(&id, id.clone())?;
+        self.notifier.executors.notify(&id, None)?;
 
         self.publish_executor_update(executor).await;
 
@@ -1374,7 +1408,7 @@ impl Controller {
             (*exe).clone()
         };
         let executor = self.storage.update_executor(&executor).await?;
-        self.notifier.executors.notify(&id, id.clone())?;
+        self.notifier.executors.notify(&id, None)?;
 
         #[cfg(test)]
         {

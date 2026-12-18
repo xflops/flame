@@ -50,7 +50,7 @@ use tracing_subscriber::filter::{FromEnvError, ParseError};
 use tracing_subscriber::fmt::time::LocalTime;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
-#[derive(Error, Debug)]
+#[derive(Clone, Error, Debug)]
 pub enum FlameError {
     #[error("{0}")]
     NotFound(String),
@@ -72,6 +72,9 @@ pub enum FlameError {
 
     #[error("{0}")]
     InvalidState(String),
+
+    #[error("Session <{0}> reached its binding retry limit")]
+    SessionRetryLimitReached(apis::SessionID),
 
     #[error("{0}")]
     Storage(String),
@@ -98,6 +101,9 @@ impl From<FlameError> for Status {
     fn from(value: FlameError) -> Self {
         match value {
             FlameError::NotFound(msg) => Status::not_found(msg),
+            error @ FlameError::SessionRetryLimitReached(_) => {
+                Status::failed_precondition(error.to_string())
+            }
             FlameError::AlreadyExist(msg) => Status::already_exists(msg),
             FlameError::DataLoss(msg) => Status::data_loss(msg),
             FlameError::InvalidConfig(msg)

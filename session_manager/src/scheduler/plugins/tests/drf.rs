@@ -46,8 +46,7 @@ fn session() -> SessionInfoPtr {
         max_instances: None,
         priority: 0,
         resreq: Some(rr(1)),
-        retry_count: 0,
-        task_index: HashMap::new(),
+        ..Default::default()
     })
 }
 

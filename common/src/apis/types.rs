@@ -344,6 +344,8 @@ pub fn validate_application_name(name: &str) -> Result<(), crate::FlameError> {
 
 #[derive(Clone)]
 pub struct SessionAttributes {
+    /// Set by FSM at creation and excluded from client spec validation.
+    pub retry_limit: u32,
     pub recoverable: bool,
     pub volumes: HashMap<String, super::VolumeMount>,
     pub id: SessionID,
@@ -361,6 +363,7 @@ pub struct SessionAttributes {
 impl Default for SessionAttributes {
     fn default() -> Self {
         Self {
+            retry_limit: crate::ctx::DEFAULT_SESSION_RETRY_LIMITS,
             recoverable: true,
             id: String::new(),
             application: String::new(),
@@ -424,6 +427,7 @@ pub struct Session {
     pub priority: u32,
     pub resreq: Option<ResourceRequirement>,
     pub retry_count: u32,
+    pub retry_limit: u32,
 }
 
 impl Default for Session {
@@ -449,6 +453,7 @@ impl Default for Session {
             priority: Default::default(),
             resreq: Default::default(),
             retry_count: Default::default(),
+            retry_limit: crate::ctx::DEFAULT_SESSION_RETRY_LIMITS,
         }
     }
 }

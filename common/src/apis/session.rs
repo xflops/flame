@@ -36,6 +36,7 @@ impl Session {
             priority: self.priority,
             resreq: self.resreq.clone(),
             retry_count: self.retry_count,
+            retry_limit: self.retry_limit,
             ..Default::default()
         }
     }
@@ -56,8 +57,8 @@ impl Session {
         self.status.state == SessionState::Suspended
     }
 
-    pub fn is_ready(&self, retry_limits: u32) -> bool {
-        self.retry_count < retry_limits
+    pub fn is_ready(&self) -> bool {
+        self.retry_count < self.retry_limit
     }
 
     /// Mutation admission uses active cache ownership, never historical readback.
@@ -198,19 +199,22 @@ mod tests {
     fn is_ready_uses_transient_retry_count() {
         assert!(Session {
             retry_count: 1,
+            retry_limit: 2,
             ..Default::default()
         }
-        .is_ready(2));
+        .is_ready());
         assert!(!Session {
             retry_count: 2,
+            retry_limit: 2,
             ..Default::default()
         }
-        .is_ready(2));
+        .is_ready());
         assert!(!Session {
             retry_count: 3,
+            retry_limit: 2,
             ..Default::default()
         }
-        .is_ready(2));
+        .is_ready());
     }
 
     #[test]

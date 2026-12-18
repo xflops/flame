@@ -603,6 +603,7 @@ impl Frontend for Flame {
             batch_size: ssn_spec.batch_size.max(1),
             priority: ssn_spec.priority,
             resreq: Some(resreq),
+            ..Default::default()
         };
 
         tracing::debug!(
@@ -677,6 +678,7 @@ impl Frontend for Flame {
                     batch_size: ssn_spec.batch_size.max(1),
                     priority: ssn_spec.priority,
                     resreq: Some(resreq),
+                    ..Default::default()
                 })
             }
             None => None,

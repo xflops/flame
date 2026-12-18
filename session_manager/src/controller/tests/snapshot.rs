@@ -330,8 +330,7 @@ fn create_test_session(
         max_instances: None,
         priority: 0,
         resreq,
-        retry_count: 0,
-        task_index: HashMap::new(),
+        ..Default::default()
     })
 }
 
@@ -444,30 +443,23 @@ fn executor_info_preserves_latest_updated_timestamp() {
 }
 
 #[test]
-fn session_info_ready_uses_retry_limit() {
-    let mut session = create_test_session("ssn-ready", Some(unit_rr()), SessionState::Open)
-        .as_ref()
-        .clone();
-
-    session.retry_count = 1;
-    assert!(session.is_ready(2));
-
-    session.retry_count = 2;
-    assert!(!session.is_ready(2));
-}
-
-#[test]
-fn session_info_from_session_copies_retry_count() {
-    let session = Session {
-        id: "ssn-1".to_string(),
-        application: "test-app".to_string(),
-        retry_count: 7,
+fn session_info_captures_retry_count_and_limit_at_snapshot_time() {
+    let mut session = Session {
+        retry_count: 1,
+        retry_limit: 2,
         ..Default::default()
     };
-
-    let info = SessionInfo::try_from(&session).unwrap();
-
-    assert_eq!(info.retry_count, 7);
+    let ready = SessionInfo::try_from(&session).unwrap();
+    session.retry_count = 2;
+    let exhausted = SessionInfo::try_from(&session).unwrap();
+    assert_eq!((ready.retry_count, ready.retry_limit), (1, 2));
+    assert!(ready.is_ready());
+    assert_eq!((exhausted.retry_count, exhausted.retry_limit), (2, 2));
+    assert!(!exhausted.is_ready());
+    session.retry_count = 3;
+    let over_limit = SessionInfo::try_from(&session).unwrap();
+    assert_eq!((over_limit.retry_count, over_limit.retry_limit), (3, 2));
+    assert!(!over_limit.is_ready());
 }
 
 #[test]
@@ -570,14 +562,14 @@ fn test_snapshot_find_sessions_by_state() {
 
 #[test]
 fn test_snapshot_find_ready_sessions() {
-    let ss = SnapShot::new_with_session_retry_limits(2);
+    let ss = SnapShot::new();
 
     let ready_open = create_test_session("ssn-ready", Some(slots_rr(2)), SessionState::Open);
     let mut not_ready_open =
         create_test_session("ssn-not-ready", Some(slots_rr(2)), SessionState::Open)
             .as_ref()
             .clone();
-    not_ready_open.retry_count = 2;
+    not_ready_open.retry_count = not_ready_open.retry_limit;
     let closed_ready =
         create_test_session("ssn-closed-ready", Some(slots_rr(2)), SessionState::Closed);
 
