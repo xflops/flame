@@ -43,6 +43,7 @@ fn create_session_attr(id: &str) -> SessionAttributes {
         max_instances: None,
         priority: 0,
         resreq: Some(ResourceRequirement::default()),
+        ..Default::default()
     }
 }
 

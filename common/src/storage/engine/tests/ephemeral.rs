@@ -35,6 +35,7 @@ async fn ephemeral_create_session() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
 
     let session = engine.create_session(attr).await.unwrap();
@@ -171,6 +172,7 @@ async fn ephemeral_task_id_allocation() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(attr).await.unwrap();
 
@@ -209,6 +211,7 @@ async fn ephemeral_task_id_per_session() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(attr1).await.unwrap();
 
@@ -224,6 +227,7 @@ async fn ephemeral_task_id_per_session() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(attr2).await.unwrap();
 
@@ -262,6 +266,7 @@ async fn ephemeral_delete_session_cleans_counter() {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     };
     engine.create_session(attr.clone()).await.unwrap();
 

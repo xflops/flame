@@ -751,7 +751,7 @@ async fn lagged_executor_wakeups_keep_task_waiter_until_interrupted() {
         controller
             .notifier
             .executors
-            .notify(&executor_id, executor_id.clone())
+            .notify(&executor_id, None)
             .unwrap();
     }
     assert!(timeout(Duration::from_millis(20), &mut waiting)
@@ -874,6 +874,56 @@ async fn cancelled_launch_waiting_for_executor_lock_keeps_task_pending() {
 }
 
 #[tokio::test]
+async fn launch_keeps_notifications_when_another_executor_claims_the_task() {
+    let (controller, waiting_id) = bound_task_waiter(0).await;
+    let other = additional_bound_executor(&controller, "task-wait-session").await;
+    let task = controller
+        .create_task("task-wait-session".into(), None, None)
+        .await
+        .unwrap();
+    let launch = controller.launch_task(waiting_id.clone());
+    tokio::pin!(launch);
+    {
+        let _guard = controller.storage.lock_executor(&waiting_id).await.unwrap();
+        assert!(futures::poll!(&mut launch).is_pending());
+        let claimed = controller.launch_task(other).await.unwrap().unwrap();
+        assert_eq!(claimed.id, task.id);
+        controller
+            .notifier
+            .executors
+            .notify(
+                &waiting_id,
+                Some(FlameError::InvalidState("executor unavailable".into())),
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), launch).await.unwrap(),
+        Err(FlameError::InvalidState(message)) if message == "executor unavailable"
+    ));
+}
+
+#[tokio::test]
+async fn waiting_launch_returns_the_only_task_claimed_by_a_duplicate_request() {
+    let (controller, executor_id) = bound_task_waiter(0).await;
+    let waiting = controller.launch_task(executor_id.clone());
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+
+    controller
+        .create_task("task-wait-session".into(), None, None)
+        .await
+        .unwrap();
+    let claimed = controller.launch_task(executor_id).await.unwrap().unwrap();
+    let duplicate = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .expect("the original request should observe the assignment")
+        .unwrap()
+        .unwrap();
+    assert_eq!(duplicate.id, claimed.id);
+}
+
+#[tokio::test]
 async fn concurrent_launches_do_not_assign_two_tasks_to_one_executor() {
     let (controller, executor_id) = bound_task_waiter(0).await;
     let first_task = controller
@@ -942,10 +992,6 @@ async fn interrupt_during_task_launch_preserves_completion_and_stops_next_poll()
         .get_session_ptr("task-wait-session".into())
         .await
         .unwrap();
-    assert!(controller
-        .wait_for_task_ready(&session, &executor)
-        .await
-        .unwrap());
     let task_ptr = lock_ptr!(session).unwrap().pop_pending_task().unwrap();
     let state = executors::from(controller.storage.clone(), executor.clone()).unwrap();
     // Reproduce Shuffle interrupting after Pending is popped but before
@@ -1389,11 +1435,11 @@ async fn disabled_application_rejects_create_and_open() {
                 ..attributes.clone()
             })
             .await,
-        Err(FlameError::InvalidState(_))
+        Err(FlameError::InvalidState(message)) if message == "application <disabled-app> is disabled"
     ));
     assert!(matches!(
         controller.open_session(attributes.id.clone(), None).await,
-        Err(FlameError::InvalidState(_))
+        Err(FlameError::InvalidState(message)) if message == "application <disabled-app> is disabled"
     ));
     assert!(matches!(
         controller
@@ -1407,6 +1453,6 @@ async fn disabled_application_rejects_create_and_open() {
                 })
             )
             .await,
-        Err(FlameError::InvalidState(_))
+        Err(FlameError::InvalidState(message)) if message == "application <disabled-app> is disabled"
     ));
 }

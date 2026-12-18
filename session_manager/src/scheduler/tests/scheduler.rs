@@ -48,6 +48,7 @@ fn test_allocate_executors() -> Result<(), FlameError> {
             memory: 1024 * 1024 * 1024,
             gpu: 0,
         }),
+        ..Default::default()
     }))?;
 
     for _ in 0..task_num {
@@ -953,6 +954,7 @@ fn test_scheduler_skips_not_ready_session() -> Result<(), FlameError> {
             memory: 1024 * 1024 * 1024,
             gpu: 0,
         }),
+        ..Default::default()
     }))?;
     tokio_test::block_on(controller.create_task(ssn_id.clone(), None, None))?;
 

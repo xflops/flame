@@ -159,6 +159,46 @@ async fn lifecycle_transitions_are_visible_only_after_persistence() {
 }
 
 #[tokio::test]
+async fn executor_errors_reach_session_and_task_waiters() {
+    let (_directory, controller, executor) = persistent_lifecycle_executor().await;
+    controller.register_executor(&executor).await.unwrap();
+    let notify_error = || {
+        controller
+            .notifier
+            .executors
+            .notify(
+                &executor.id,
+                Some(FlameError::InvalidState("executor unavailable".into())),
+            )
+            .unwrap();
+    };
+
+    let assignment = controller.wait_for_session(executor.id.clone());
+    tokio::pin!(assignment);
+    assert!(futures::poll!(&mut assignment).is_pending());
+    notify_error();
+    assert!(
+        matches!(assignment.await, Err(FlameError::InvalidState(message)) if message == "executor unavailable")
+    );
+
+    controller
+        .bind_session(executor.id.clone(), "persist-before-assignment".into())
+        .await
+        .unwrap();
+    controller
+        .bind_executor_completed(executor.id.clone(), None, None)
+        .await
+        .unwrap();
+    let task = controller.launch_task(executor.id.clone());
+    tokio::pin!(task);
+    assert!(futures::poll!(&mut task).is_pending());
+    notify_error();
+    assert!(
+        matches!(task.await, Err(FlameError::InvalidState(message)) if message == "executor unavailable")
+    );
+}
+
+#[tokio::test]
 async fn assignment_is_visible_only_after_binding_is_persisted() {
     use tokio::time::{timeout, Duration};
 

@@ -115,6 +115,7 @@ fn create_test_session_attr(id: &str) -> SessionAttributes {
             memory: 1024,
             gpu: 0,
         }),
+        ..Default::default()
     }
 }
 
@@ -185,6 +186,20 @@ async fn completed_task_with_stale_executor_in(
         Err(FlameError::NotFound(_))
     ));
     (controller, executor_id, task)
+}
+
+async fn additional_bound_executor(controller: &ControllerPtr, session_id: &str) -> ExecutorID {
+    let node = create_test_node("waiting-node");
+    controller.storage.register_node(&node).await.unwrap();
+    let mut executor = controller
+        .storage
+        .create_executor(node.name, session_id.into())
+        .await
+        .unwrap();
+    executor.state = ExecutorState::Bound;
+    executor.ssn_id = Some(session_id.into());
+    controller.storage.update_executor(&executor).await.unwrap();
+    executor.id
 }
 
 async fn bound_task_waiter(minimum: u32) -> (ControllerPtr, String) {

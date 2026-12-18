@@ -47,6 +47,7 @@ async fn retains_closed_metadata_without_a_limit() {
             max_instances: None,
             priority: 0,
             resreq: None,
+            ..Default::default()
         };
         storage.create_session(attr).await.unwrap();
     }
@@ -77,6 +78,7 @@ async fn closed_handoff_preserves_history_at_open_limit() {
             max_instances: None,
             priority: 0,
             resreq: None,
+            ..Default::default()
         };
         storage.create_session(attr).await.unwrap();
     }
@@ -123,6 +125,7 @@ async fn retains_closed_metadata_below_open_limit() {
             max_instances: None,
             priority: 0,
             resreq: None,
+            ..Default::default()
         };
         storage.create_session(attr).await.unwrap();
     }
@@ -151,6 +154,7 @@ async fn closed_handoff_preserves_live_execution_sessions() {
             max_instances: None,
             priority: 0,
             resreq: None,
+            ..Default::default()
         };
         storage.create_session(attr).await.unwrap();
     }

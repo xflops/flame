@@ -147,7 +147,15 @@ async fn suspend_without_executor_completes_in_suspend_session() {
     controller.suspend_session("ssn".into()).await.unwrap();
     assert_eq!(state_of(&controller, "ssn").await, SessionState::Suspended);
 
+    let ptr = controller
+        .storage()
+        .get_session_ptr("ssn".into())
+        .await
+        .unwrap();
+    lock_ptr!(ptr).unwrap().retry_count = 1;
     let session = controller.resume_session("ssn".into()).await.unwrap();
+    assert_eq!(session.retry_count, 0);
+    assert_eq!(lock_ptr!(ptr).unwrap().retry_count, 0);
     assert!(session.is_open());
     controller.suspend_session("ssn".into()).await.unwrap();
     assert_eq!(state_of(&controller, "ssn").await, SessionState::Open);

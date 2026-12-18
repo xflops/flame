@@ -48,6 +48,7 @@ fn test_create_session_stores_tokens() -> Result<(), FlameError> {
         max_instances: Some(4),
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     let ssn = tokio_test::block_on(storage.get_session(ssn_id))?;
@@ -82,6 +83,7 @@ fn test_get_task_with_events() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
     assert_eq!(ssn_1.id, ssn_1_id);
     assert_eq!(ssn_1.application, "flmexec");
@@ -241,6 +243,7 @@ fn test_unregister_application() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
     assert_eq!(ssn_1.id, ssn_1_id);
     assert_eq!(ssn_1.application, "flmexec");
@@ -593,6 +596,7 @@ fn test_single_session() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_1.id, ssn_1_id);
@@ -651,6 +655,7 @@ fn test_multiple_session() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_1.id, ssn_1_id);
@@ -690,6 +695,7 @@ fn test_multiple_session() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_2.id, ssn_2_id);
@@ -748,6 +754,7 @@ fn test_close_session_with_open_tasks() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_1.id, ssn_1_id);
@@ -793,6 +800,7 @@ fn test_close_session_with_running_tasks() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_1.status.state, SessionState::Open);
@@ -830,6 +838,7 @@ fn test_create_task_for_close_session() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_1.id, ssn_1_id);
@@ -876,6 +885,7 @@ fn test_delete_session_with_open_tasks() -> Result<(), FlameError> {
         max_instances: None,
         priority: 0,
         resreq: None,
+        ..Default::default()
     }))?;
 
     assert_eq!(ssn_1.id, ssn_1_id);

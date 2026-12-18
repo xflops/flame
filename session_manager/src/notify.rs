@@ -420,17 +420,15 @@ mod tests {
             let id = "executor-1".to_string();
             let mut first = notifier.subscribe(&id).unwrap();
             let mut second = notifier.subscribe(&id).unwrap();
-            notifier.notify(&id, id.clone()).unwrap();
-            assert_eq!(first.recv().await, Ok(id.clone()));
-            assert_eq!(second.recv().await, Ok(id.clone()));
+            notifier.notify(&id, None).unwrap();
+            assert!(matches!(first.recv().await, Ok(None)));
+            assert!(matches!(second.recv().await, Ok(None)));
         }
 
         #[test]
         fn executor_updates_without_subscribers_do_not_allocate_channels() {
             let notifier = ExecutorNotifier::new();
-            notifier
-                .notify(&"executor-1".to_string(), "executor-1".to_string())
-                .unwrap();
+            notifier.notify(&"executor-1".to_string(), None).unwrap();
             assert!(lock_ptr!(notifier.channels).unwrap().is_empty());
         }
 
@@ -440,11 +438,14 @@ mod tests {
             let id = "executor-1".to_string();
             let mut old = notifier.subscribe(&id).unwrap();
             notifier.remove(&id).unwrap();
-            assert_eq!(old.recv().await, Err(broadcast::error::RecvError::Closed));
+            assert!(matches!(
+                old.recv().await,
+                Err(broadcast::error::RecvError::Closed)
+            ));
             let mut current = notifier.subscribe(&id).unwrap();
             drop(old);
-            notifier.notify(&id, id.clone()).unwrap();
-            assert_eq!(current.recv().await, Ok(id.clone()));
+            notifier.notify(&id, None).unwrap();
+            assert!(matches!(current.recv().await, Ok(None)));
             drop(current);
             assert!(lock_ptr!(notifier.channels).unwrap().is_empty());
         }
@@ -455,13 +456,13 @@ mod tests {
             let id = "executor-1".to_string();
             let mut updates = notifier.subscribe(&id).unwrap();
             for _ in 0..=NOTIFICATION_CAPACITY {
-                notifier.notify(&id, id.clone()).unwrap();
+                notifier.notify(&id, None).unwrap();
             }
-            assert_eq!(
+            assert!(matches!(
                 updates.recv().await,
                 Err(broadcast::error::RecvError::Lagged(1))
-            );
-            assert_eq!(updates.recv().await, Ok(id.clone()));
+            ));
+            assert!(matches!(updates.recv().await, Ok(None)));
         }
     }
 

@@ -199,19 +199,22 @@ mod tests {
     fn is_ready_uses_transient_retry_count() {
         assert!(Session {
             retry_count: 1,
+            retry_limit: 2,
             ..Default::default()
         }
-        .is_ready(2));
+        .is_ready());
         assert!(!Session {
             retry_count: 2,
+            retry_limit: 2,
             ..Default::default()
         }
-        .is_ready(2));
+        .is_ready());
         assert!(!Session {
             retry_count: 3,
+            retry_limit: 2,
             ..Default::default()
         }
-        .is_ready(2));
+        .is_ready());
     }
 
     #[test]

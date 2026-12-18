@@ -22,7 +22,7 @@ async fn test_bind_session_completed_transitions_to_bound() {
     {
         let mut exe = lock_ptr!(exe_ptr).unwrap();
         exe.application = application.clone();
-        exe.ssn_id = Some(ssn_id);
+        exe.ssn_id = Some(ssn_id.clone());
     }
 
     let state = BindingState {
@@ -32,7 +32,7 @@ async fn test_bind_session_completed_transitions_to_bound() {
 
     let result = state.bind_session_completed(None).await;
 
-    assert!(result.is_ok());
+    assert_eq!(result.unwrap(), Some(ssn_id));
     let executor = lock_ptr!(exe_ptr).unwrap();
     assert_eq!(executor.state, ExecutorState::Bound);
     assert_eq!(executor.application, application);
@@ -80,7 +80,7 @@ async fn test_failed_bind_session_completed_transitions_to_unbinding() {
         }))
         .await;
 
-    assert!(result.is_ok());
+    assert_eq!(result.unwrap(), None);
     {
         let exe = lock_ptr!(exe_ptr).unwrap();
         assert_eq!(exe.state, ExecutorState::Unbinding);
@@ -99,6 +99,31 @@ async fn test_failed_bind_session_completed_transitions_to_unbinding() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn retry_limit_error_still_detaches_the_failed_executor() {
+    let storage = create_mock_storage().await;
+    let (id, session) = create_stored_test_session(&storage).await;
+    lock_ptr!(session).unwrap().retry_limit = 1;
+    let executor = create_test_executor("exe-1", ExecutorState::Binding);
+    lock_ptr!(executor).unwrap().ssn_id = Some(id.clone());
+    let state = BindingState {
+        storage,
+        executor: executor.clone(),
+    };
+    let result = state
+        .bind_session_completed(Some(FlameResult {
+            return_code: -1,
+            message: None,
+        }))
+        .await;
+    assert!(
+        matches!(result, Err(FlameError::SessionRetryLimitReached(session_id)) if session_id == id)
+    );
+    let executor = lock_ptr!(executor).unwrap();
+    assert_eq!(executor.state, ExecutorState::Unbinding);
+    assert!(executor.ssn_id.is_none());
 }
 
 #[tokio::test]

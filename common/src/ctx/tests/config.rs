@@ -278,6 +278,16 @@ cluster:
 
     assert_eq!(ctx.cluster.recovery.session.retry_limits, 2);
 
+    fs::write(
+        &tmp_file,
+        context_string.replace("retry_limits: 2", "retry_limits: 0"),
+    )
+    .unwrap();
+    assert!(matches!(
+        FlameClusterContext::from_file(Some(tmp_file.to_string_lossy().to_string())),
+        Err(FlameError::InvalidConfig(message)) if message.contains("recovery.session.retry_limits")
+    ));
+
     Ok(())
 }
 

@@ -227,6 +227,7 @@ fn session(id: &str) -> SessionAttributes {
         resreq: Some(common::apis::ResourceRequirement::default()),
         batch_size: 1,
         tokens: Default::default(),
+        ..Default::default()
     }
 }
 

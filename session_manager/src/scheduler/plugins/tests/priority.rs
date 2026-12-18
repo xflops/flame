@@ -50,8 +50,7 @@ fn create_test_session(id: &str, priority: u32, pending: i32) -> Arc<SessionInfo
             memory: 1024,
             gpu: 0,
         }),
-        retry_count: 0,
-        task_index: HashMap::new(),
+        ..Default::default()
     })
 }
 
