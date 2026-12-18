@@ -194,7 +194,7 @@ impl WorkloadSpec {
                 namespace: self.metadata.namespace.clone(),
                 attempt: 0,
             }),
-            hostname: self.metadata.name.clone(),
+            hostname: format!("flame-{}", self.metadata.executor_id),
             log_directory: self.log_directory.clone(),
             labels: self.metadata.labels(),
             annotations: self.metadata.annotations(),
@@ -532,6 +532,24 @@ mod tests {
             }],
             log_directory: "/var/log/flame/executors/executor".to_string(),
         }
+    }
+
+    #[test]
+    fn long_application_name_does_not_overflow_sandbox_hostname() {
+        let mut spec = test_spec();
+        let application = "tpch-app-00000000-0000-4000-8000-000000000001";
+        let executor_id = "00000000-0000-4000-8000-000000000002";
+        spec.metadata.application = application.into();
+        spec.metadata.executor_id = executor_id.into();
+        spec.metadata.name = format!("{application}-{executor_id}");
+        assert!(spec.metadata.name.len() > 64);
+
+        let sandbox = spec.sandbox_config();
+        assert!(sandbox.hostname.len() <= 64);
+        assert_eq!(sandbox.hostname, format!("flame-{executor_id}"));
+        assert_eq!(sandbox.metadata.unwrap().name, spec.metadata.name);
+        assert_eq!(sandbox.labels[LABEL_APPLICATION], application);
+        assert_eq!(sandbox.labels[LABEL_EXECUTOR_ID], executor_id);
     }
 
     #[test]
