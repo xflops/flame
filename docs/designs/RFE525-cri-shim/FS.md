@@ -482,9 +482,11 @@ sandbox and container metadata attempt is always zero and is not exposed in the
 public model. The CRI endpoint is node-local, and site administrators must run
 only one Flame environment against a host's CRI service; installation and node
 IDs therefore do not participate in ownership. Names are human-readable only
-and do not prove ownership. The sandbox name and hostname use
-`<application-name>-<executor-id>` to aid runtime inspection. Tests must create
-a foreign sandbox and prove it is never returned or removed.
+and do not prove ownership. The sandbox name retains
+`<application-name>-<executor-id>` for runtime inspection. The hostname uses
+`flame-<executor-id>` so a standard executor UUID produces a 42-byte hostname
+within the Linux limit of 64 bytes, regardless of application name length.
+Tests must create a foreign sandbox and prove it is never returned or removed.
 
 ### Model
 
