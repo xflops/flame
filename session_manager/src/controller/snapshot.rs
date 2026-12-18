@@ -25,7 +25,6 @@ use common::apis::{
     VolumeState, ALL_APPLICATION, ALL_EXECUTOR, BOUND_EXECUTOR, IDLE_EXECUTOR, OPEN_SESSION,
     READY_SESSION, VOID_EXECUTOR,
 };
-use common::ctx::DEFAULT_SESSION_RETRY_LIMITS;
 use common::FlameError;
 use rpc::flame::v1 as rpc;
 
@@ -38,8 +37,6 @@ pub type VolumeInfoPtr = Arc<VolumeInfo>;
 
 #[derive(Clone)]
 pub struct SnapShot {
-    pub session_retry_limits: u32,
-
     pub applications: MutexPtr<HashMap<String, AppInfoPtr>>,
     pub volumes: MutexPtr<HashMap<String, VolumeInfoPtr>>,
 
@@ -61,12 +58,7 @@ impl Default for SnapShot {
 
 impl SnapShot {
     pub fn new() -> Self {
-        Self::new_with_session_retry_limits(DEFAULT_SESSION_RETRY_LIMITS)
-    }
-
-    pub fn new_with_session_retry_limits(session_retry_limits: u32) -> Self {
         SnapShot {
-            session_retry_limits,
             applications: new_ptr(HashMap::new()),
             volumes: new_ptr(HashMap::new()),
             sessions: new_ptr(HashMap::new()),
@@ -156,7 +148,7 @@ pub struct TaskInfo {
     pub affinity: HashSet<Bytes>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct SessionInfo {
     pub id: SessionID,
     pub application: String,
@@ -174,7 +166,30 @@ pub struct SessionInfo {
     pub priority: u32,
     pub resreq: Option<ResourceRequirement>,
     pub retry_count: u32,
+    pub retry_limit: u32,
     pub task_index: HashMap<TaskState, BTreeMap<TaskID, TaskInfoPtr>>,
+}
+
+impl Default for SessionInfo {
+    fn default() -> Self {
+        Self {
+            id: Default::default(),
+            application: Default::default(),
+            volumes: Default::default(),
+            tasks_status: Default::default(),
+            creation_time: Default::default(),
+            completion_time: None,
+            state: SessionState::Open,
+            min_instances: 0,
+            max_instances: None,
+            batch_size: 0,
+            priority: 0,
+            resreq: None,
+            retry_count: 0,
+            retry_limit: common::ctx::DEFAULT_SESSION_RETRY_LIMITS,
+            task_index: Default::default(),
+        }
+    }
 }
 
 impl SessionInfo {
@@ -182,8 +197,8 @@ impl SessionInfo {
         self.state == SessionState::Open
     }
 
-    pub fn is_ready(&self, retry_limits: u32) -> bool {
-        self.retry_count < retry_limits
+    pub fn is_ready(&self) -> bool {
+        self.retry_count < self.retry_limit
     }
 }
 
@@ -356,6 +371,7 @@ impl TryFrom<&Session> for SessionInfo {
             priority: ssn.priority,
             resreq: ssn.resreq.clone(),
             retry_count: ssn.retry_count,
+            retry_limit: ssn.retry_limit,
             task_index,
         })
     }
@@ -565,7 +581,7 @@ impl SnapShot {
             None => filtered,
             Some(predicate) => filtered
                 .into_iter()
-                .filter(|ssn| predicate.matches(ssn.retry_count, self.session_retry_limits))
+                .filter(|ssn| predicate.matches(ssn.is_ready()))
                 .collect(),
         };
 

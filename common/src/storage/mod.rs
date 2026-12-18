@@ -208,10 +208,6 @@ impl Storage {
         &self.context
     }
 
-    pub fn session_retry_limits(&self) -> u32 {
-        self.context.cluster.recovery.session.retry_limits
-    }
-
     pub async fn snapshot(&self) -> Result<StorageSnapshot, FlameError> {
         let applications = lock_ptr!(self.applications)?
             .values()
@@ -1030,7 +1026,6 @@ impl Storage {
                 sessions.push(lock_ptr!(guard)?.metadata());
             }
         }
-        let retry_limits = self.session_retry_limits();
         sessions.retain(|session| {
             filter.is_none_or(|filter| {
                 filter
@@ -1040,9 +1035,9 @@ impl Storage {
                     && filter
                         .state
                         .is_none_or(|state| state == session.status.state)
-                    && filter.predicate.is_none_or(|predicate| {
-                        predicate.matches(session.retry_count, retry_limits)
-                    })
+                    && filter
+                        .predicate
+                        .is_none_or(|predicate| predicate.matches(session.is_ready()))
             })
         });
         sessions.sort_by(|left, right| {
@@ -1329,13 +1324,14 @@ impl Storage {
         Ok(self.list_sessions(Some(filter)).await?.len())
     }
 
+    /// Return the persisted task, or None if it has already left the active cache.
     pub async fn update_task_state(
         &self,
         ssn: SessionPtr,
         task: TaskPtr,
         task_state: TaskState,
         message: Option<String>,
-    ) -> Result<(), FlameError> {
+    ) -> Result<Option<Task>, FlameError> {
         trace_fn!("Storage::update_task_state");
         let task_id = lock_ptr!(task)?.id;
 
@@ -1345,7 +1341,7 @@ impl Storage {
             ssn_ptr.active_task(task_id)?
         };
         let Some(current) = current else {
-            return Ok(());
+            return Ok(None);
         };
 
         let updated_task = match self
@@ -1393,12 +1389,13 @@ impl Storage {
         {
             let mut ssn_ptr = lock_ptr!(ssn)?;
             // A late engine response must not reinsert an evicted task.
-            if ssn_ptr.tasks.contains_key(&updated_task.id) {
-                ssn_ptr.update_task(&updated_task)?;
+            if !ssn_ptr.tasks.contains_key(&updated_task.id) {
+                return Ok(None);
             }
+            ssn_ptr.update_task(&updated_task)?;
         }
 
-        Ok(())
+        Ok(Some(updated_task))
     }
 
     pub async fn update_task_result(

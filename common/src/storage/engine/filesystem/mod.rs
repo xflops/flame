@@ -898,6 +898,7 @@ impl FilesystemEngine {
             priority: meta.priority,
             resreq,
             retry_count: 0,
+            retry_limit: meta.retry_limit,
         })
     }
 
@@ -1331,6 +1332,7 @@ impl Engine for FilesystemEngine {
             max_instances: attr.max_instances,
             batch_size: attr.batch_size,
             priority: attr.priority,
+            retry_limit: attr.retry_limit,
             common_data_len: attr
                 .common_data
                 .as_ref()

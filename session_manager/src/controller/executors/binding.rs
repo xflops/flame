@@ -18,8 +18,8 @@ use crate::controller::executors::States;
 use crate::model::ExecutorPtr;
 use crate::storage::StoragePtr;
 use common::apis::{
-    Event, EventScope, ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult,
-    SESSION_BIND_FAILED, SESSION_RETRY_LIMIT_REACHED,
+    Event, EventScope, ExecutorState, FlameResult, SessionID, SessionPtr, Task, TaskPtr,
+    TaskResult, SESSION_BIND_FAILED, SESSION_RETRY_LIMIT_REACHED,
 };
 use common::FlameError;
 
@@ -29,7 +29,7 @@ pub struct BindingState {
 }
 
 impl BindingState {
-    async fn bind_session_success(&self) -> Result<(), FlameError> {
+    async fn bind_session_success(&self) -> Result<SessionID, FlameError> {
         let ssn_id = {
             let e = lock_ptr!(self.executor)?;
             e.ssn_id.clone().ok_or_else(|| {
@@ -39,26 +39,31 @@ impl BindingState {
                 ))
             })?
         };
-        self.storage.get_session_ptr(ssn_id).await?;
+        self.storage.get_session_ptr(ssn_id.clone()).await?;
 
         let mut e = lock_ptr!(self.executor)?;
         e.set_state(ExecutorState::Bound);
 
-        Ok(())
+        Ok(ssn_id)
     }
 
-    async fn bind_session_failed(&self, result: &FlameResult) -> Result<(), FlameError> {
+    async fn bind_session_failed(
+        &self,
+        result: &FlameResult,
+    ) -> Result<Option<SessionID>, FlameError> {
         let executor = { lock_ptr!(self.executor)?.clone() };
 
         self.record_bind_failure(&executor, result).await?;
+
+        {
+            let mut e = lock_ptr!(self.executor)?;
+            e.set_state(ExecutorState::Unbinding);
+            e.ssn_id = None;
+            e.task_id = None;
+        }
+
         self.increment_session_retry_count(&executor).await?;
-
-        let mut e = lock_ptr!(self.executor)?;
-        e.set_state(ExecutorState::Unbinding);
-        e.ssn_id = None;
-        e.task_id = None;
-
-        Ok(())
+        Ok(None)
     }
 
     async fn increment_session_retry_count(
@@ -68,7 +73,6 @@ impl BindingState {
         let ssn_id = executor.ssn_id.clone().ok_or_else(|| {
             FlameError::InvalidState(format!("Executor <{}> has no bound session", executor.id))
         })?;
-        let retry_limit = self.storage.session_retry_limits();
         let ssn_ptr = match self.storage.get_session_ptr(ssn_id.clone()).await {
             Ok(session) => session,
             // A deleted session's late worker response must still complete
@@ -76,23 +80,20 @@ impl BindingState {
             Err(FlameError::NotFound(_)) => return Ok(()),
             Err(error) => return Err(error),
         };
-        let (retry_count, crossed_retry_limit) = {
+        let (scope, retry_count, retry_limit) = {
             let mut ssn = lock_ptr!(ssn_ptr)?;
-            let previous_retry_count = ssn.retry_count;
+            let was_ready = ssn.is_ready();
             ssn.retry_count = ssn.retry_count.saturating_add(1);
-            (
-                ssn.retry_count,
-                previous_retry_count < retry_limit && ssn.retry_count >= retry_limit,
-            )
+            // Late failures still count, but only crossing the limit wakes waiters.
+            if !was_ready || ssn.is_ready() {
+                return Ok(());
+            }
+            (EventScope::from(&*ssn), ssn.retry_count, ssn.retry_limit)
         };
 
-        if crossed_retry_limit {
-            let event_scope = EventScope::from(&*lock_ptr!(ssn_ptr)?);
-            self.record_retry_limit_reached(event_scope, retry_count, retry_limit)
-                .await?;
-        }
-
-        Ok(())
+        self.record_retry_limit_reached(scope, retry_count, retry_limit)
+            .await?;
+        Err(FlameError::SessionRetryLimitReached(ssn_id))
     }
 
     async fn record_bind_failure(
@@ -135,7 +136,7 @@ impl BindingState {
                 Event {
                     code: SESSION_RETRY_LIMIT_REACHED,
                     message: Some(format!(
-                        "Session retry limit reached after {}/{} failed attempts; new executor assignment is paused for this session; existing executors are unchanged.",
+                        "Session retry limit reached after {}/{} failed attempts. Executors will unbind after running tasks finish. Resume the session to retry.",
                         retry_count, retry_limit
                     )),
                     creation_time: Utc::now(),
@@ -189,15 +190,16 @@ impl States for BindingState {
         Ok(())
     }
 
-    async fn bind_session_completed(&self, result: Option<FlameResult>) -> Result<(), FlameError> {
+    async fn bind_session_completed(
+        &self,
+        result: Option<FlameResult>,
+    ) -> Result<Option<SessionID>, FlameError> {
         trace_fn!("BindingState::bind_session_completed");
 
         match result.as_ref() {
-            Some(result) if result.return_code != 0 => self.bind_session_failed(result).await?,
-            _ => self.bind_session_success().await?,
+            Some(result) if result.return_code != 0 => self.bind_session_failed(result).await,
+            _ => self.bind_session_success().await.map(Some),
         }
-
-        Ok(())
     }
 
     async fn unbind_executor(&self) -> Result<(), FlameError> {

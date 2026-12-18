@@ -16,7 +16,9 @@ use crate::storage::StoragePtr;
 use stdng::{lock_ptr, logs::TraceFn, trace_fn, MutexPtr};
 
 use crate::model::ExecutorPtr;
-use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult, TaskState};
+use common::apis::{
+    ExecutorState, FlameResult, SessionID, SessionPtr, Task, TaskPtr, TaskResult, TaskState,
+};
 use common::FlameError;
 
 pub struct UnbindingState {
@@ -66,7 +68,10 @@ impl States for UnbindingState {
         ))
     }
 
-    async fn bind_session_completed(&self, _result: Option<FlameResult>) -> Result<(), FlameError> {
+    async fn bind_session_completed(
+        &self,
+        _result: Option<FlameResult>,
+    ) -> Result<Option<SessionID>, FlameError> {
         trace_fn!("UnbindingState::bind_session_completed");
 
         Err(FlameError::InvalidState(

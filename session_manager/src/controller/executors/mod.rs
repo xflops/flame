@@ -20,7 +20,7 @@ use crate::controller::executors::{
 use crate::storage::StoragePtr;
 
 use crate::model::ExecutorPtr;
-use common::apis::{ExecutorState, FlameResult, SessionPtr, Task, TaskPtr, TaskResult};
+use common::apis::{ExecutorState, FlameResult, SessionID, SessionPtr, Task, TaskPtr, TaskResult};
 use common::FlameError;
 use stdng::{lock_ptr, new_ptr, MutexPtr};
 
@@ -71,7 +71,12 @@ pub trait States: Send + Sync + 'static {
     async fn unregister_executor(&self) -> Result<(), FlameError>;
 
     async fn bind_session(&self, ssn: SessionPtr) -> Result<(), FlameError>;
-    async fn bind_session_completed(&self, result: Option<FlameResult>) -> Result<(), FlameError>;
+    /// A successful bind returns the session ID. Only the failure that crosses
+    /// the limit returns SessionRetryLimitReached. Other failed binds return None.
+    async fn bind_session_completed(
+        &self,
+        result: Option<FlameResult>,
+    ) -> Result<Option<SessionID>, FlameError>;
 
     async fn unbind_executor(&self) -> Result<(), FlameError>;
     async fn unbind_executor_completed(&self) -> Result<(), FlameError>;

@@ -662,6 +662,12 @@ impl TryFrom<FlameClusterYaml> for FlameCluster {
             .map(FlameRecovery::from)
             .unwrap_or_default();
 
+        if recovery.session.retry_limits == 0 {
+            return Err(FlameError::InvalidConfig(
+                "cluster.recovery.session.retry_limits must be greater than zero".into(),
+            ));
+        }
+
         Ok(FlameCluster {
             name: cluster.name,
             endpoint: cluster.endpoint,

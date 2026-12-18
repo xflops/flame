@@ -181,7 +181,8 @@ impl TaskSubscription {
     }
 }
 
-pub type ExecutorNotifier = Notifier<ExecutorID, ExecutorID>;
+pub type SessionNotifier = Notifier<SessionID, Option<FlameError>>;
+pub type ExecutorNotifier = Notifier<ExecutorID, Option<FlameError>>;
 
 #[derive(Default)]
 pub struct SchedulerNotifier {
@@ -207,6 +208,7 @@ pub type NotifyManagerPtr = Arc<NotifyManager>;
 
 pub struct NotifyManager {
     pub tasks: TaskNotifier,
+    pub sessions: SessionNotifier,
     pub executors: ExecutorNotifier,
     pub scheduler: SchedulerNotifier,
 }
@@ -215,6 +217,7 @@ impl NotifyManager {
     pub fn new() -> Self {
         Self {
             tasks: TaskNotifier::new(),
+            sessions: SessionNotifier::new(),
             executors: ExecutorNotifier::new(),
             scheduler: SchedulerNotifier::default(),
         }
