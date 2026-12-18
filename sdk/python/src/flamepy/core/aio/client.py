@@ -464,7 +464,7 @@ class Connection:
         return _session_from_proto(self, response)
 
     async def resume_session(self, session_id: SessionID) -> "Session":
-        """Resume a suspended session (resuming an open session is a no-op)."""
+        """Resume a suspended session or reset exhausted binding retries on an open session."""
         response = await self._rpc("ResumeSession", ResumeSessionRequest(session_id=session_id), "failed to resume session")
         return _session_from_proto(self, response)
 
