@@ -1,0 +1,12 @@
+[project]
+name = "flame-noca-terminal"
+version = "0.1.0"
+description = "Use a Flame sandbox as a NOCA terminal controller"
+requires-python = ">=3.12"
+dependencies = ["fastapi>=0.115", "flamepy", "pydantic>=2", "uvicorn>=0.30"]
+
+[tool.uv.sources]
+flamepy = { path = "../../sdk/python" }
+
+[dependency-groups]
+dev = ["httpx2", "pytest"]
