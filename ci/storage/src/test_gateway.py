@@ -17,7 +17,10 @@ class GatewayConfigTest(unittest.TestCase):
     def test_tls_http2_affinity_and_no_retry_policy(self):
         config = json.loads(json.dumps(gateway_config([19091, 19092])))
         resources = config['static_resources']
-        listener = resources['listeners'][0]
+        listener, plaintext = resources['listeners']
+        self.assertEqual(plaintext['address']['socket_address'], {'address': '127.0.0.1', 'port_value': 19093})
+        self.assertNotIn('transport_socket', plaintext['filter_chains'][0])
+        self.assertEqual(plaintext['filter_chains'][0]['filters'], listener['filter_chains'][0]['filters'])
         self.assertEqual(listener['address']['socket_address']['port_value'], 19090)
         self.assertEqual(config['admin']['address']['socket_address']['port_value'], 19099)
         chain = listener['filter_chains'][0]
