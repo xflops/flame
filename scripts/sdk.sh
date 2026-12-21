@@ -2,7 +2,7 @@
 # Install the Flame client: the tools flmctl, flmping, flmexec and flmbench, and the Python SDK flamepy.
 #
 #   curl -fsSL https://xflops.io/flame/sdk.sh | sh
-#   curl -fsSL https://xflops.io/flame/sdk.sh | sh -s -- --prefix /opt/flame-client --version v0.7.0
+#   curl -fsSL https://xflops.io/flame/sdk.sh | sh -s -- --prefix /opt/flame-client --version v0.8.0
 #
 # See docs/designs/RFE683-script-install/FS.md. POSIX sh; no root needed for the default prefix.
 set -eu
@@ -15,8 +15,7 @@ usage() {
 usage: sdk.sh [--prefix DIR] [--version TAG] [--python-version V]... [--force]
 
   --prefix DIR         where bin/, lib/, wheels/, examples/ and sbin/flmenv.sh go (default $HOME/.flame)
-  --version TAG        the release to install (default: the package this script is in, else the
-                       release this script was published with, else the latest; or FLAME_VERSION)
+  --version TAG        v0.8 or newer, including release candidates, or latest (overrides FLAME_VERSION)
   --python-version V   Python version to install flamepy for (repeatable; default 3.11 3.12 3.13 3.14);
                        flmenv.sh selects the one that matches the python3 you run
   --force              replace a client that is already there without asking (without it, sdk.sh asks,
@@ -82,7 +81,7 @@ main() {
     local_package=""
     if own="$(own_package)" && [ -z "$version" ] && [ -z "${FLAME_VERSION:-}" ]; then
         local_package="$own"
-        check_package_format "$local_package"
+        check_package "$local_package"
         tag="$(cat "$local_package/VERSION")"
     else
         detect_platform
@@ -125,7 +124,7 @@ main() {
         tar -xzf "$work/$name.tar.gz" -C "$work" || die "cannot unpack $name.tar.gz"
         src="$work/$name"
         [ -f "$src/PACKAGE_FORMAT" ] || die "$name.tar.gz has no $name package directory"
-        check_package_format "$src"
+        check_package "$src"
     fi
     for tool in flmctl flmping flmexec flmbench uv; do
         [ -f "$src/bin/$tool" ] || die "the client has no bin/$tool"

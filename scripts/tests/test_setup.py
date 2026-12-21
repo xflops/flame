@@ -515,6 +515,34 @@ class SetupTests(ScriptCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("failed to download", result.stderr)
 
+    def test_unsupported_versions_are_rejected_before_download(self):
+        for tag in ("v0.7.99", "v0.7.1-rc1", "v0.8", "v0.8.1-rc", "v0.8.0-beta1", "v0.8.0/other", "v0.8.0\nv0.9.0"):
+            with self.subTest(tag=tag):
+                result = self.run_script(
+                    "setup.sh", "--version", tag, "--prefix", str(self.prefix),
+                    env={"FLAME_BASE_URL": self.root.as_uri()},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unsupported Flame version", result.stderr)
+                self.assertNotIn("Downloading", result.stdout)
+                self.assertFalse(self.prefix.exists())
+
+    def test_an_older_stable_release_is_rejected(self):
+        _, server = self.release("v0.7.0")
+        result = self.run_script(
+            "setup.sh", "--prefix", str(self.prefix),
+            env={"FLAME_LATEST_URL": f"{server.url}/latest", "FLAME_BASE_URL": server.url},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported Flame version 'v0.7.0'", result.stderr)
+
+    def test_an_older_local_package_is_rejected(self):
+        (self.package / "VERSION").write_text("v0.7.9\n")
+        result = self.setup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported Flame version", result.stderr)
+        self.assertFalse(self.prefix.exists())
+
     def test_the_release_is_downloaded_by_version(self):
         directory, server = self.release("v9.9.9")
 

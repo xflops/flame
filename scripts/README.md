@@ -1,9 +1,16 @@
 # Installing Flame
 
-Three scripts install Flame; they live in this directory. Every release publishes its own `setup.sh` and
-`sdk.sh` on `https://xflops.io`: `https://xflops.io/flame/setup.sh` and `.../sdk.sh` are the latest
-release's and install it by default, and `https://xflops.io/flame/<tag>/setup.sh` (for example
-`.../flame/v0.7.0/setup.sh`) is the script of that release, which installs that release. The design is in [`docs/designs/RFE683-script-install/FS.md`](../docs/designs/RFE683-script-install/FS.md).
+The shared installers at `https://xflops.io/flame/` default to GitHub's latest stable release.
+Use `FLAME_VERSION` to select a full release tag from v0.8 onward, including patch releases and
+release candidates. The `--version` option overrides the environment. The special tag `latest`
+selects the rolling build of `main`. If the latest stable release predates v0.8, select a supported tag.
+
+```shell
+curl -fsSL https://xflops.io/flame/setup.sh | sudo FLAME_VERSION=v0.8.0-rc1 sh
+curl -fsSL https://xflops.io/flame/sdk.sh | FLAME_VERSION=v0.8.0-rc1 sh
+```
+
+See the [installation design](../docs/designs/RFE683-script-install/FS.md).
 
 | Script | Use it to |
 |---|---|

@@ -214,10 +214,7 @@ jobs:
           gh release upload "${RELEASE_TAG}" flame-*.tar.gz* flmctl-* flmping-* flmexec-* flmbench-* \
             --repo "${GITHUB_REPOSITORY}" --clobber
 
-  # The install scripts of this release, with the release as their default version, to the xflops.io site
-  # (xflops/xflops.github.io): flame/<tag>/setup.sh and sdk.sh for every release, and flame/setup.sh and
-  # sdk.sh, which install the latest release, only for the newest stable release. Runs after the
-  # assets and flamepy are published, because the scripts install them.
+  # Only the newest stable release updates the shared installers.
   publish-scripts:
     name: Publish install scripts
     needs: [release-metadata, publish-python, publish-binaries]
@@ -240,7 +237,7 @@ jobs:
 
       - name: Inline the shared code for this release
         working-directory: source
-        run: scripts/inline.sh --version "${RELEASE_TAG}" hosted
+        run: scripts/inline.sh hosted
 
       - name: Checkout the site
         uses: actions/checkout@v7
@@ -253,12 +250,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "site/flame/${RELEASE_TAG}"
           current="$(bash ci/release/publication.sh release "${RELEASE_TAG}")"
-          cp source/hosted/setup.sh source/hosted/sdk.sh "site/flame/${RELEASE_TAG}/"
-          if [ "${current}" = true ]; then
-            cp source/hosted/setup.sh source/hosted/sdk.sh site/flame/
+          if [ "${current}" != true ]; then
+            exit 0
           fi
+          mkdir -p site/flame
+          cp source/hosted/setup.sh source/hosted/sdk.sh site/flame/
           cd site
           git config user.name "flame-release[bot]"
           git config user.email "flame-release@users.noreply.github.com"

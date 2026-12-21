@@ -13,7 +13,7 @@ class SdkTests(ScriptCase):
         super().setUp()
         self.release = self.root / "release"
         self.release.mkdir()
-        self.add_bundle("v0.7.0")
+        self.add_bundle("v0.8.0")
         self.prefix = self.root / "client"
         self.base = f"file://{self.release}"
 
@@ -29,7 +29,7 @@ class SdkTests(ScriptCase):
 
     def sdk(self, *args, env=None, **kwargs):
         return self.run_script(
-            "sdk.sh", "--version", "v0.7.0", "--prefix", str(self.prefix), *args,
+            "sdk.sh", "--version", "v0.8.0", "--prefix", str(self.prefix), *args,
             env={"FLAME_BASE_URL": self.base, **(env or {})}, **kwargs,
         )
 
@@ -50,7 +50,7 @@ class SdkTests(ScriptCase):
     def test_keeps_the_wheel_in_the_prefix_and_installs_from_it(self):
         self.ok(self.sdk())
 
-        wheel = self.prefix / "wheels/flamepy-0.7.0-py3-none-any.whl"
+        wheel = self.prefix / "wheels/flamepy-0.8.0-py3-none-any.whl"
         self.assertTrue(wheel.is_file())
         installs = [c for c in self.calls() if c.startswith("uv pip install")]
         self.assertTrue(all(c.endswith(str(wheel)) for c in installs), installs)
@@ -58,10 +58,10 @@ class SdkTests(ScriptCase):
     def test_installs_the_examples_verified(self):
         self.ok(self.sdk())
 
-        self.assertEqual((self.prefix / "examples/pi/main.py").read_text(), "print('pi v0.7.0')\n")
+        self.assertEqual((self.prefix / "examples/pi/main.py").read_text(), "print('pi v0.8.0')\n")
 
     def test_a_wrong_checksum_installs_nothing(self):
-        (self.release / "flame-v0.7.0-linux-amd64.tar.gz.sha256").write_text("0" * 64 + "  x\n")
+        (self.release / "flame-v0.8.0-linux-amd64.tar.gz.sha256").write_text("0" * 64 + "  x\n")
 
         result = self.sdk()
 
@@ -71,7 +71,7 @@ class SdkTests(ScriptCase):
         self.assertFalse((self.prefix / "examples").exists())
 
     def test_a_missing_checksum_installs_nothing(self):
-        (self.release / "flame-v0.7.0-linux-amd64.tar.gz.sha256").unlink()
+        (self.release / "flame-v0.8.0-linux-amd64.tar.gz.sha256").unlink()
 
         result = self.sdk()
 
@@ -86,7 +86,7 @@ class SdkTests(ScriptCase):
         self.assertEqual(len(installs), 4)  # 3.11 to 3.14, tried in turn
         for install in installs:
             self.assertIn(f"--prefix {self.prefix}", install)
-            self.assertTrue(install.endswith("flamepy-0.7.0-py3-none-any.whl"), install)
+            self.assertTrue(install.endswith("flamepy-0.8.0-py3-none-any.whl"), install)
             self.assertNotIn("flamepy==", install)
         self.assertTrue((self.prefix / "lib/python3.12/site-packages/flamepy").is_dir())
         self.assertTrue((self.prefix / "lib/python3.13/site-packages/flamepy").is_dir())
@@ -137,13 +137,13 @@ class SdkTests(ScriptCase):
         self.assertIn("no Python interpreter found", result.stderr)
 
     def test_a_release_candidate_downloads_its_own_bundle(self):
-        self.add_bundle("v0.7.0-rc3")
+        self.add_bundle("v0.8.0-rc3")
 
         self.ok(self.run_script(
-            "sdk.sh", "--version", "v0.7.0-rc3", "--prefix", str(self.prefix), env={"FLAME_BASE_URL": self.base}
+            "sdk.sh", "--version", "v0.8.0-rc3", "--prefix", str(self.prefix), env={"FLAME_BASE_URL": self.base}
         ))
 
-        self.assertIn("pi v0.7.0-rc3", (self.prefix / "examples/pi/main.py").read_text())
+        self.assertIn("pi v0.8.0-rc3", (self.prefix / "examples/pi/main.py").read_text())
 
     def test_uses_pip_when_uv_is_not_installed(self):
         (self.tools / "uv").unlink()
@@ -165,10 +165,10 @@ class SdkTests(ScriptCase):
 
     def test_flmenv_is_rendered_from_the_packages_template(self):
         # the release's own template wins over the copy inlined in the script
-        template = self.root / "package-v0.7.0/flame-v0.7.0-linux-amd64/sbin/flmenv.sh.in"
+        template = self.root / "package-v0.8.0/flame-v0.8.0-linux-amd64/sbin/flmenv.sh.in"
         template.write_text(template.read_text() + "# from the package @PREFIX@\n")
-        archive = self.release / "flame-v0.7.0-linux-amd64.tar.gz"
-        make_archive(template.parent.parent, archive, "flame-v0.7.0-linux-amd64")
+        archive = self.release / "flame-v0.8.0-linux-amd64.tar.gz"
+        make_archive(template.parent.parent, archive, "flame-v0.8.0-linux-amd64")
         write_checksum(archive)
 
         self.ok(self.sdk())
@@ -222,15 +222,34 @@ class SdkTests(ScriptCase):
 
     def test_the_default_prefix_is_in_the_home_directory(self):
         result = self.run_script(
-            "sdk.sh", "--version", "v0.7.0", env={"FLAME_BASE_URL": self.base}
+            "sdk.sh", "--version", "v0.8.0", env={"FLAME_BASE_URL": self.base}
         )
 
         self.ok(result)
         self.assertTrue((Path(self.env["HOME"]) / ".flame/bin/flmctl").is_file())
 
+    def test_supported_versions_from_the_environment(self):
+        for tag in ("v0.8.0-rc1", "v0.8.1", "v0.8.2-rc2", "v0.10.0", "v1.0.0", "latest"):
+            with self.subTest(tag=tag):
+                self.add_bundle(tag)
+                result = self.run_script(
+                    "sdk.sh", "--prefix", str(self.prefix), "--force",
+                    env={"FLAME_VERSION": tag, "FLAME_BASE_URL": self.base},
+                )
+                self.ok(result)
+                self.assertIn(f"Flame {tag}", result.stdout)
+
+    def test_an_older_environment_version_is_rejected_unless_overridden(self):
+        env = {"FLAME_VERSION": "v0.7.0", "FLAME_BASE_URL": self.base}
+        result = self.run_script("sdk.sh", "--prefix", str(self.prefix), env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported Flame version", result.stderr)
+        self.assertFalse(self.prefix.exists())
+        self.ok(self.run_script("sdk.sh", "--prefix", str(self.prefix), "--version", "v0.8.0", env=env))
+
     def test_the_latest_release_is_found_from_the_redirect(self):
         from helpers import ReleaseServer
-        server = ReleaseServer(self.release, "v0.7.0")
+        server = ReleaseServer(self.release, "v0.8.0")
         self.addCleanup(server.close)
 
         result = self.run_script(
@@ -239,12 +258,12 @@ class SdkTests(ScriptCase):
         )
 
         self.ok(result)
-        self.assertIn("Flame v0.7.0", result.stdout)
+        self.assertIn("Flame v0.8.0", result.stdout)
 
     def test_a_hosted_script_installs_the_release_it_was_published_with_by_default(self):
         hosted = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, hosted, True)
-        subprocess.run(["sh", str(SCRIPTS / "inline.sh"), "--version", "v0.7.0", str(hosted)], check=True)
+        subprocess.run(["sh", str(SCRIPTS / "inline.sh"), "--version", "v0.8.0", str(hosted)], check=True)
 
         result = subprocess.run(
             ["sh", str(hosted / "sdk.sh"), "--prefix", str(self.prefix)],
@@ -253,7 +272,7 @@ class SdkTests(ScriptCase):
         )
 
         self.ok(result)
-        self.assertIn("Flame v0.7.0", result.stdout)
+        self.assertIn("Flame v0.8.0", result.stdout)
 
     def test_unknown_options_exit_with_2(self):
         result = self.run_script("sdk.sh", "--all")

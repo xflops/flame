@@ -4,9 +4,7 @@
 
 FLAME_REPO="${FLAME_REPO:-xflops/flame}"
 FLAME_PACKAGE_FORMAT=1
-# The release a script installs by default. A hosted script is published with its own release's tag
-# (scripts/inline.sh --version TAG replaces the line below); a script run from a checkout has none, and
-# then the default is the latest release.
+# Packaged scripts carry their release tag. Shared installers resolve the latest stable release.
 FLAME_DEFAULT_VERSION=""
 
 log() { printf '%s\n' "$*"; }
@@ -33,6 +31,20 @@ detect_platform() {
     fi
 }
 
+# Compare the release line so v0.8.0-rc1 and all v0.8 patch releases qualify.
+check_version() {
+    case "$1" in
+        latest) return 0 ;;
+        v0.[0-7].* | *[!0-9v.rc-]*) ;;
+        *)
+            if printf '%s\n' "$1" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$'; then
+                return 0
+            fi
+            ;;
+    esac
+    die "unsupported Flame version '$1'. Set FLAME_VERSION to a v0.8 or newer release (e.g. v0.8.1 or v0.8.0-rc1) or latest"
+}
+
 # resolve_tag TAG: TAG when given, else $FLAME_VERSION, else the release this script was published
 # with, else the latest release (the redirect of /releases/latest names the tag). Prints the tag.
 resolve_tag() {
@@ -47,6 +59,7 @@ resolve_tag() {
             "" | latest) die "could not find the latest release at $url" ;;
         esac
     fi
+    check_version "$tag"
     printf '%s' "$tag"
 }
 
@@ -122,11 +135,12 @@ own_package() {
     printf '%s' "$dir"
 }
 
-# check_package_format DIR: this script supports the package's layout.
-check_package_format() {
+# check_package DIR: verify the package layout and release line.
+check_package() {
     format="$(cat "$1/PACKAGE_FORMAT")"
     [ "$format" = "$FLAME_PACKAGE_FORMAT" ] \
         || die "the package has format $format, this script supports format $FLAME_PACKAGE_FORMAT; use a newer one"
+    check_version "$(cat "$1/VERSION")"
 }
 
 # confirm QUESTION: ask on the terminal and return 0 for yes, 1 for no, 2 when there is no terminal. The

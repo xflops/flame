@@ -21,6 +21,7 @@ usage: setup.sh [--join] [--prefix DIR] [--package DIR|FILE|URL] [--version TAG]
   --package X          a package directory, a .tar.gz archive, or the http(s) URL of an archive
                        (default: the package this script is in, else the latest release, or
                        --version / FLAME_VERSION)
+  --version TAG        v0.8 or newer, including release candidates, or latest (overrides FLAME_VERSION)
   --python-version V   Python version to install flamepy for (repeatable; default 3.11 3.12 3.13 3.14)
   --no-systemd         do not write units or log rotation rules, or start anything
   --force              replace an installation that is already there without asking (without it,
@@ -122,7 +123,7 @@ acquire_package() {
             fi
             ;;
     esac
-    check_package_format "$pkg"
+    check_package "$pkg"
     log "Using release package: $pkg ($(cat "$pkg/VERSION" 2>/dev/null || echo unknown version))"
 }
 
