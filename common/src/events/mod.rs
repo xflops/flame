@@ -653,15 +653,15 @@ mod tests {
     }
 
     fn setup_events(path: &str, scope: EventScope) -> Result<EventManagerPtr, FlameError> {
-        let durable = Arc::new(FsEventManager::new(path)?);
-        let manager = connect(&durable, &scope)?;
+        let manager = EventManagerFactory::new(path).connect(&scope)?;
         manager.setup_events(scope)?;
         Ok(manager)
     }
 
     fn remove_events(path: &str, scope: EventScope) -> Result<(), FlameError> {
-        let durable = Arc::new(FsEventManager::new(path)?);
-        connect(&durable, &scope)?.remove_events(scope)
+        EventManagerFactory::new(path)
+            .connect(&scope)?
+            .remove_events(scope)
     }
 
     #[test]
@@ -669,9 +669,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("events");
         let scope = EventScope::session("unopened".into());
+        let factory = EventManagerFactory::new(&path);
         {
-            let durable = Arc::new(FsEventManager::new(path.to_str().unwrap()).unwrap());
-            let manager = connect(&durable, &scope).unwrap();
+            let manager = factory.connect(&scope).unwrap();
             assert!(!path.exists());
             assert!(matches!(
                 manager.record_event(scope.clone(), factory_event()),
@@ -684,8 +684,7 @@ mod tests {
         }
         let resource = path.join("session/unopened");
         std::fs::write(resource.join("events.json"), b"{broken").unwrap();
-        let durable = Arc::new(FsEventManager::new(path.to_str().unwrap()).unwrap());
-        let manager = connect(&durable, &scope).unwrap();
+        let manager = factory.connect(&scope).unwrap();
         assert!(manager.setup_events(scope.clone()).is_err());
         manager.remove_events(scope.clone()).unwrap();
         assert!(!resource.exists());
