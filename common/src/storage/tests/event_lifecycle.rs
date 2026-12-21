@@ -639,9 +639,12 @@ async fn recording_uses_initialized_scopes_without_cached_resource_checks() {
 pub(super) async fn production_event_storage(directory: &std::path::Path) -> Storage {
     let mut context = FlameClusterContext::default();
     context.cluster.storage = format!("fs://{}", directory.join("metadata").display());
-    let mut storage = (*new_ptr(&context).await.unwrap()).clone();
-    storage.durable_event_manager =
-        Arc::new(FsEventManager::new(directory.join("events").to_str().unwrap()).unwrap());
+    let factory = EventManagerFactory::new(directory.join("events"));
+    let storage = Storage::builder(&context)
+        .with_event_factory(factory)
+        .build()
+        .await
+        .unwrap();
     assert!(storage.event_manager.is_none());
     storage
 }

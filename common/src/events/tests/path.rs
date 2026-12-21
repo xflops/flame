@@ -12,23 +12,17 @@ limitations under the License.
 */
 
 use super::derive_events_path;
-use tempfile::TempDir;
+use std::path::Path;
 
 #[test]
 fn test_flame_test_dir_set() {
-    let temp_dir = TempDir::new().unwrap();
-    let temp_path = temp_dir.path().to_string_lossy().to_string();
-    let expected = format!("{}/events", temp_path);
-
-    std::env::set_var("FLAME_TEST_DIR", &temp_path);
-    assert_eq!(derive_events_path(), expected);
-    std::env::remove_var("FLAME_TEST_DIR");
+    assert_eq!(
+        derive_events_path(Some("test-root".into())),
+        Path::new("test-root/events")
+    );
 }
 
 #[test]
 fn test_default_events_dir() {
-    if std::env::var("FLAME_TEST_DIR").is_ok() {
-        return;
-    }
-    assert_eq!(derive_events_path(), "events");
+    assert_eq!(derive_events_path(None), Path::new("events"));
 }
