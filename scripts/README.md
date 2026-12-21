@@ -6,8 +6,8 @@ release candidates. The `--version` option overrides the environment. The specia
 selects the rolling build of `main`. If the latest stable release predates v0.8, select a supported tag.
 
 ```shell
-curl -fsSL https://xflops.io/flame/setup.sh | sudo FLAME_VERSION=v0.8.0-rc2 sh
-curl -fsSL https://xflops.io/flame/sdk.sh | FLAME_VERSION=v0.8.0-rc2 sh
+curl -fsSL https://xflops.io/flame/setup.sh | sudo FLAME_VERSION=v0.8.0 sh
+curl -fsSL https://xflops.io/flame/sdk.sh | FLAME_VERSION=v0.8.0 sh
 ```
 
 See the [installation design](../docs/designs/RFE683-script-install/FS.md).
