@@ -10,9 +10,11 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import grpc
 from flamepy.proto import frontend_pb2 as frontend
@@ -124,6 +126,31 @@ def cancelled_upload(connection, name, backend, source):
         release.set()
 
 
+def gateway_transfers(name: str, source: Path):
+    """Round-trip a binary file through the configured Envoy listener."""
+    import flamepy
+    from flamepy.core import aio
+
+    scheme = urlparse(os.environ["FLAME_CACHE_ENDPOINT"]).scheme
+    assert scheme in ("grpc-proxy", "grpcs-proxy"), scheme
+    sync = flamepy.Volume(name)
+    asynchronous = aio.Volume(name)
+    with tempfile.TemporaryDirectory() as directory:
+        downloaded = Path(directory) / "download.bin"
+        sync.put_file(source, f"{scheme}-sync.bin")
+
+        async def exchange():
+            await asynchronous.get_file(f"{scheme}-sync.bin", downloaded)
+            assert downloaded.read_bytes() == source.read_bytes(), f"{scheme} async download mismatch"
+            await asynchronous.put_file(downloaded, f"{scheme}-async.bin")
+
+        asyncio.run(exchange())
+        result = Path(directory) / "result.bin"
+        sync.get_file(f"{scheme}-async.bin", result)
+        assert result.read_bytes() == source.read_bytes(), f"{scheme} sync download mismatch"
+    print(f"PASS: {scheme} sync and async volume file transfers", flush=True)
+
+
 def run(args):
     state = args.state.resolve()
     proxy = NodeFaults(f"unix://{state}/socket/csi.sock")
@@ -188,8 +215,7 @@ def run(args):
             # Each process loads its own cache endpoint before the SDK caches the context.
             for endpoint in ("grpc-proxy://127.0.0.1:19093", "grpcs-proxy://127.0.0.1:19090"):
                 subprocess.run(
-                    [sys.executable, str(Path(__file__).with_name("gateway_transfers.py")),
-                     name, str(files / "large.bin")],
+                    [sys.executable, __file__, "--gateway", name, str(files / "large.bin")],
                     env={**os.environ, "FLAME_CACHE_ENDPOINT": endpoint},
                     check=True, timeout=60,
                 )
@@ -306,6 +332,12 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["--gateway"]:
+        parser.add_argument("--gateway", nargs=2, metavar=("VOLUME", "SOURCE"), required=True)
+        name, source = parser.parse_args().gateway
+        gateway_transfers(name, Path(source))
+        sys.exit(0)
+
     for flag in ("binary", "cache", "worker", "sandbox", "rust-test", "state"):
         parser.add_argument(f"--{flag}", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--sandbox-image", required=True)
