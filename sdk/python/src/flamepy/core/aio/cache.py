@@ -51,19 +51,22 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_clients_after_fork)
 
 
-def _create_client(location: str, tls_config: Optional[FlameClientTls], target: Optional[str]):
+def _create_channel(location: str, tls_config: Optional[FlameClientTls], options) -> grpc.aio.Channel:
+    """Connect to the configured cache or gateway without adding object routing metadata."""
     parsed = urlparse(location)
     if parsed.scheme not in ("grpc", "grpcs", "grpc+tls", "grpc-proxy", "grpcs-proxy") or not parsed.netloc:
         raise ValueError(f"Invalid object cache endpoint: {location}")
     if parsed.scheme in ("grpc-proxy", "grpcs-proxy"):
         common._validate_proxy_endpoint(location)
-    options = list(common.GRPC_OPTIONS)
     if parsed.scheme in ("grpcs", "grpc+tls", "grpcs-proxy"):
         from flamepy.core.tls import channel_credentials
 
-        channel = grpc.aio.secure_channel(parsed.netloc, channel_credentials(tls_config), options=options)
-    else:
-        channel = grpc.aio.insecure_channel(parsed.netloc, options=options)
+        return grpc.aio.secure_channel(parsed.netloc, channel_credentials(tls_config), options=options)
+    return grpc.aio.insecure_channel(parsed.netloc, options=options)
+
+
+def _create_client(location: str, tls_config: Optional[FlameClientTls], target: Optional[str]):
+    channel = _create_channel(location, tls_config, list(common.GRPC_OPTIONS))
     stub = cache_pb2_grpc.ObjectCacheServiceStub(channel)
     if target is not None:
         stub = _RoutedCacheStub(stub, target)

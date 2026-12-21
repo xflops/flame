@@ -10,11 +10,10 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
-from urllib.parse import urlparse
 
 import grpc
 
-from flamepy.core.aio.cache import _configured_endpoint
+from flamepy.core.aio.cache import _configured_endpoint, _create_channel
 from flamepy.core.types import Event, FlameError, FlameErrorCode, VolumeAttributes, VolumeState
 from flamepy.proto import volume_pb2 as wire
 from flamepy.proto.volume_pb2_grpc import VolumeServiceStub
@@ -73,16 +72,12 @@ def _open_source(path):
 
 
 def _channel():
-    endpoint, tls = _configured_endpoint()
-    parsed = urlparse(endpoint)
-    if parsed.scheme not in ("grpc", "grpcs", "grpc+tls") or not parsed.netloc:
-        raise FlameError(FlameErrorCode.INVALID_CONFIG, "volume files require a direct grpc or grpc+tls cache endpoint")
     options = [("grpc.max_send_message_length", _CHUNK_SIZE + 65536), ("grpc.max_receive_message_length", _CHUNK_SIZE + 65536), ("grpc.enable_retries", 0)]
-    if parsed.scheme in ("grpcs", "grpc+tls"):
-        from flamepy.core.tls import channel_credentials
-
-        return grpc.aio.secure_channel(parsed.netloc, channel_credentials(tls), options=options)
-    return grpc.aio.insecure_channel(parsed.netloc, options=options)
+    try:
+        endpoint, tls = _configured_endpoint()
+        return _create_channel(endpoint, tls, options)
+    except ValueError as error:
+        raise FlameError(FlameErrorCode.INVALID_CONFIG, "invalid cache endpoint or TLS configuration for volume files") from error
 
 
 def _grpc_error(error):
