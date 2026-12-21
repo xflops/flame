@@ -145,6 +145,7 @@ $ flmctl list -s
 | [`flmping`](flmping/) | Smoke test and single-session throughput check |
 | [`flmbench`](flmbench/README.md) | Multi-session burst benchmark with JSON reports |
 | [`flmexec`](flmexec/) | Run ad-hoc commands through the `flmexec` application |
+| [`flmmcp`](flmmcp/README.md) | Run sandbox tasks and exchange volume files from Codex or another MCP client |
 | [`flmbox`](flmbox/README.md) | gVisor sandbox CLI and Flame sandbox service |
 
 ## Examples

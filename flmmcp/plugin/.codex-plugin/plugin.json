@@ -1,0 +1,7 @@
+{
+  "name": "flame",
+  "version": "0.1.0",
+  "description": "Run shell and Python tasks in Flame sandboxes.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

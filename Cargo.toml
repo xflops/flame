@@ -6,6 +6,7 @@ members = [
     "flmping",
     "flmbench",
     "flmexec",
+    "flmmcp",
     "flmbox",
     "session_manager",
     "executor_manager",
