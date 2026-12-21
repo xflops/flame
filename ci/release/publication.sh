@@ -14,7 +14,7 @@ case "$mode" in
         current="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
         ;;
     release)
-        # Release candidates always retain their versioned installers only.
+        # Release candidates never replace the shared installers.
         if [[ "$expected" == *-* ]]; then
             echo false
             exit 0

@@ -176,7 +176,7 @@ Examples:
 ```sh
 curl -fsSL https://xflops.io/flame/setup.sh | sh                                    # head node
 curl -fsSL https://xflops.io/flame/setup.sh | sh -s -- --join         # worker
-curl -fsSL https://xflops.io/flame/setup.sh | FLAME_VERSION=v0.7.0 sh -s -- --join     # a pinned version
+curl -fsSL https://xflops.io/flame/setup.sh | FLAME_VERSION=v0.8.0 sh -s -- --join     # a pinned version
 sudo scripts/setup.sh --package ./dist/package --join --prefix /opt/flame    # from a build
 curl -fsSL https://xflops.io/flame/setup.sh | sh && curl -fsSL https://xflops.io/flame/setup.sh | sh -s -- --join   # one machine
 ```
@@ -242,16 +242,12 @@ The release publishes, for each of `linux-amd64` and `linux-arm64`, each with a 
 - `flmctl-<tag>-linux-<arch>`, `flmping-<tag>-linux-<arch>`, `flmexec-<tag>-linux-<arch>` and
   `flmbench-<tag>-linux-<arch>`, the client tools as executables, also published on their own.
 
-`flamepy` is also on PyPI. Every release also publishes its own `setup.sh` and `sdk.sh`, to the
-`xflops/xflops.github.io` repository (served at `https://xflops.io`): `flame/<tag>/setup.sh` and
-`flame/<tag>/sdk.sh`, and, for a stable release (not a release candidate), `flame/setup.sh` and
-`flame/sdk.sh`, which are the latest release's. HTTPS only: the scripts run on the user's machine,
-`setup.sh` as root, so the documentation shows only the HTTPS URLs. A hosted script has its release's tag
-baked in (`scripts/inline.sh --version TAG`) and **installs that release by default**, so
-`https://xflops.io/flame/setup.sh` installs the latest release and `https://xflops.io/flame/v0.7.0/setup.sh`
-installs v0.7.0, with the script it was tested with. `PACKAGE_FORMAT` still protects a script from a
-package layout it does not know (`--version` or `--package` can name another release). A release's job
-(section 3.6) publishes them after the assets and `flamepy`, with a token for the site repository.
+`flamepy` is also on PyPI. After publishing the assets and `flamepy`, the newest stable release
+updates `https://xflops.io/flame/setup.sh` and `https://xflops.io/flame/sdk.sh`. These scripts
+resolve GitHub's latest stable release by default. Users can select a full release tag with
+`FLAME_VERSION` or `--version`. Both installers accept patch releases and release candidates
+from v0.8 onward, plus `latest` for the rolling build of `main`. They check the selected tag before
+download and the package version and `PACKAGE_FORMAT` before installation.
 
 ## 3. Implementation Detail
 
@@ -323,7 +319,7 @@ Each checksum is `sha256sum <file>` in the output directory.
 | `docker/Dockerfile.{fsm,foc,fem,console,flmrt}` | The builder stage runs `scripts/build.sh --output /tmp/dist` after the shared `cargo build --release`, then installs with the package's own scripts: `sbin/setup.sh --no-systemd` for the session manager image, `sbin/setup.sh --join --no-systemd` for the worker images (the object cache image keeps only `bin/flame-object-cache`, the runtime image drops the executor manager and the cache), and `sbin/sdk.sh --python python3.12` for the console image. The images carry no cluster config; the deployment mounts its own. `.dockerignore` includes `scripts/` and `LICENSE`. |
 | `Makefile` | `package` runs `scripts/build.sh`; `install` and `install-dev` run `scripts/setup.sh --package`. |
 | `.github/workflows/e2e.yaml`, `ci/cri/e2e.sh` | `build-binaries` runs `scripts/build.sh` and uploads the output as one artifact; the host-shim, CRI and benchmark jobs unpack it and run `scripts/setup.sh --package …` (head) and `scripts/setup.sh --package … --join 127.0.0.1` (worker), from the checkout; their cleanup disables and removes the units and deletes the prefix, as the documentation says. |
-| `.github/workflows/release-publish.yaml` | `publish-binaries` runs `scripts/build.sh --tag $RELEASE_TAG` on `ubuntu-24.04` and `ubuntu-24.04-arm`, smoke-tests (the checksums, then the hosted `setup.sh` piped to `sh` installing the archive from an `http://127.0.0.1` URL as a head and as a `--join 127.0.0.1` worker, then the package's own `sdk.sh`, then `flmctl --version` and `import flamepy`; the PyPI install of `sdk.sh` is covered by tests because a parallel job publishes this release's `flamepy`), and uploads the archive, the four tools and their `.sha256` files for each arch. A `publish-scripts` job, after the assets and `flamepy`, tests the scripts, inlines them with the release's tag, and pushes them to `xflops/xflops.github.io` (section 2.5). |
+| `.github/workflows/release-publish.yaml` | `publish-binaries` runs `scripts/build.sh --tag $RELEASE_TAG` on `ubuntu-24.04` and `ubuntu-24.04-arm`, smoke-tests (the checksums, then the hosted `setup.sh` piped to `sh` installing the archive from an `http://127.0.0.1` URL as a head and as a `--join 127.0.0.1` worker, then the package's own `sdk.sh`, then `flmctl --version` and `import flamepy`; the PyPI install of `sdk.sh` is covered by tests because a parallel job publishes this release's `flamepy`), and uploads the archive, the four tools and their `.sha256` files for each arch. A `publish-scripts` job, after the assets and `flamepy`, tests the scripts, inlines them, and for the newest stable release pushes them to `xflops/xflops.github.io` (section 2.5). |
 | Docs | `README.md`, `docs/release-process.md`, `docs/tutorials/local-development.md`, the `flmbench`, `flmbox`, `object_cache` and example READMEs, and `docs/sdk/index.md` replace `flmadm install` with the script and section 2.4. The vLLM example READMEs drop `--with-examples`: `sdk.sh` installs the examples to `<prefix>/examples`. |
 
 ### 3.7 Removed
@@ -423,7 +419,7 @@ Settled in review:
    changes nothing; a yes replaces everything and restarts running units.
 2. **Hosting.** A job in the release workflow pushes the scripts to `xflops/xflops.github.io` (the
    `XFLOPS_SITE_TOKEN` secret, a token with write access to that repository, must exist).
-3. **Versions.** Every release publishes its own scripts, whose default version is that release.
+3. **Versions.** Shared installers default to the latest stable release. Packaged scripts use their own package.
 4. **Python versions.** `sdk.sh` installs `flamepy` for every requested Python (default 3.11 to 3.14);
    `flmenv.sh` selects the right one when sourced.
 5. **Cache and client config.** `setup.sh` generates `flame-cluster.yaml` from `FLAME_*`/`.env` with
@@ -431,8 +427,6 @@ Settled in review:
    `FLAME_ENDPOINT`), so a client never guesses a cluster.
 6. `setup.sh` installs only the head, with no object cache and no `flmctl`; a worker is `--join`, which
    installs the executor manager and the object cache; `setup.sh` generates the cluster config from `FLAME_*`.
-
-Still open: the retention of old versioned scripts on the site (they are kept; nothing removes them).
 
 ## References
 
