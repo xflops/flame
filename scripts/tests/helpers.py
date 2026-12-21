@@ -36,7 +36,7 @@ case "$1" in
   build)
     out=""
     while [ $# -gt 0 ]; do case "$1" in --out-dir) out="$2"; shift ;; esac; shift; done
-    : > "$out/flamepy-0.7.0-py3-none-any.whl"; : > "$out/.gitignore" ;;
+    : > "$out/flamepy-0.8.0-py3-none-any.whl"; : > "$out/.gitignore" ;;
 esac
 """
 
@@ -80,7 +80,7 @@ def make_package(directory, version="v1.2.3", fmt="1"):
         write_executable(directory / "bin" / binary, f"#!/bin/sh\necho {binary} {version}\n")
     write_executable(directory / "bin/uv", FAKE_UV)
     (directory / "wheels").mkdir(parents=True, exist_ok=True)
-    (directory / "wheels/flamepy-0.7.0-py3-none-any.whl").write_text("wheel")
+    (directory / "wheels/flamepy-0.8.0-py3-none-any.whl").write_text("wheel")
     (directory / "config/applications").mkdir(parents=True, exist_ok=True)
     (directory / "config/applications/flmexec.yaml").write_text("metadata:\n  name: flmexec\n")
     (directory / "examples/pi").mkdir(parents=True, exist_ok=True)
