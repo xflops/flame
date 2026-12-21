@@ -113,7 +113,7 @@ from .core import (  # Type aliases; Constants; Enums; Exception classes; Data c
     unregister_application,
 )
 
-__version__ = "0.8.0rc1"
+__version__ = "0.8.0rc2"
 
 __all__ = [
     "Volume",
