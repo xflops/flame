@@ -116,6 +116,81 @@ and Rust PUT/Python GET against one gRPC fixture, validating size, SHA-256 and
 exact bytes in both directions. Real Linux NFS acceptance additionally exercises
 CSI publications and privileged filesystem operations.
 
+### Sandbox commands
+
+New `agent::Sandbox` sessions use non-recoverable `flmbox`. The image must
+provide the selected interpreter. Use `run` to wait for one command or `submit`
+to start several commands before awaiting their results. Use named volumes for shared files
+because different executors can serve the same session.
+
+```rust,no_run
+# async fn example() -> Result<(), flame_rs::apis::FlameError> {
+use flame_rs::agent::Sandbox;
+use std::time::Duration;
+
+let sandbox = Sandbox::new()
+    .with_image("python:3.12-slim")
+    .connect()
+    .await?;
+let result = sandbox
+    .run("print(6 * 7)", "python", Duration::from_secs(30))
+    .await;
+sandbox.close().await?;
+let command = result?;
+println!("exit {}: {}", command.exit_code, String::from_utf8_lossy(&command.stdout));
+# Ok(())
+# }
+```
+
+By default, `connect()` opens a connection using the current Flame context.
+Use `connect_with(&connection)` to reuse an existing connection. Both methods
+create a new `SandboxSession` and accept mounts configured with `with_volumes`.
+The following example mounts a read-only dataset and a writable results volume.
+
+```rust,no_run
+# async fn example() -> Result<(), flame_rs::apis::FlameError> {
+use flame_rs::{agent::Sandbox, VolumeMount};
+use std::collections::HashMap;
+
+let connection = flame_rs::connect().await?;
+let volumes = HashMap::from([
+    ("dataset".into(), VolumeMount {
+        mount_path: "/data".into(),
+        read_only: true,
+        ..Default::default()
+    }),
+    ("results".into(), VolumeMount {
+        mount_path: "/workspace".into(),
+        ..Default::default()
+    }),
+]);
+let sandbox = Sandbox::new()
+    .with_image("python:3.12-slim")
+    .with_volumes(volumes)
+    .connect_with(&connection)
+    .await?;
+sandbox.close().await?;
+# Ok(())
+# }
+```
+
+Use `with_id` to reconnect to an open sandbox. Its original settings apply.
+Omit `with_image` and `with_volumes` when reopening. Missing, closed, suspended
+and non-`flmbox` sessions are rejected.
+
+```rust,no_run
+# async fn example(id: &str) -> Result<(), flame_rs::apis::FlameError> {
+use flame_rs::agent::Sandbox;
+
+let sandbox = Sandbox::new().with_id(id).connect().await?;
+println!("{} has {} mounts", sandbox.id(), sandbox.volumes().len());
+# Ok(())
+# }
+```
+
+You can also call `.with_id(id).connect_with(&connection).await?`.
+Dropping a handle leaves the session open. Calling `close()` ends it for all clients.
+
 ### Session recovery
 
 Sessions are recoverable by default. With the manager's filesystem storage
