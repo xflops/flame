@@ -54,13 +54,18 @@ before backend deletion.
 
 The final required `transfers.py` run starts Session Manager and two real Object
 Cache processes against the same NFS export. Python and Rust SDK file transfers
-use verified frontend/cache TLS connections. Complete uploads, including empty
-files, must succeed with the request stream still open; cancellation tests send
-only a partial payload. A real Envoy container provides the
+use verified frontend/cache TLS connections by default. Complete uploads,
+including empty files, must succeed with the request stream still open.
+Cancellation tests send only a partial payload. A real Envoy container provides the
 loopback gateway for volume-name affinity; its official `envoyproxy/envoy:v1.36.4`
 OCI index digest is pinned in `e2e.sh`, and the harness reads `state/envoy-image`
-rather than maintaining another image reference. The gateway uses TLS both toward
-SDK clients and toward Object Cache. Direct cache connections remain part of the
+rather than maintaining another image reference.
+
+The Python SDK also transfers a multi-chunk binary file through both
+`grpc-proxy://` and `grpcs-proxy://`. Each scheme runs in a fresh process and
+verifies the bytes in both directions between sync and async clients.
+The plaintext listener binds only to loopback. Both listeners use
+TLS toward Object Cache. Direct cache connections remain part of the
 acceptance run. The native flmbox binary and installed runsc exercise sandbox
 mounts against the same real NFS publications. These are required checks; missing
 runsc, NFS, mount privileges, or a prepared Rust executable fail the run.
@@ -131,8 +136,8 @@ cleanup never uses lazy unmount or recursively deletes volume data. Metadata
 remains local for diagnosis.
 The tests use port 18080 (frontend) and 18081 (backend) and should run without
 another process bound to those ports.
-The final transfer run also reserves loopback ports 19090 (gateway), 19091 and
-19092 (Object Cache).
+The final transfer run also reserves loopback ports 19090 (TLS gateway), 19091 and
+19092 (Object Cache), 19093 (plaintext gateway) and 19099 (Envoy admin).
 
 The proxy's own behavior can be checked without NFS:
 

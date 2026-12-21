@@ -20,7 +20,13 @@ gateway_config() {
         if length > 0 and length == (unique | length) and
             all(.[]; . >= 1 and . <= 65535 and . == floor)
         then . else error("expected distinct backend ports between 1 and 65535") end' -- "$@")"
+    # Both Python proxy schemes use the same volume routes and TLS upstreams.
     jq --argjson ports "$ports" '
+        .static_resources.listeners |= (. + [(
+            .[0] | .name = "volume-gateway-plaintext" |
+            .address.socket_address.port_value = 19093 |
+            del(.filter_chains[].transport_socket)
+        )]) |
         .static_resources.clusters[0].load_assignment.endpoints[0].lb_endpoints =
         ($ports | map({endpoint: {address: {socket_address: {
             address: "127.0.0.1", port_value: .

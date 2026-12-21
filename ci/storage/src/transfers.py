@@ -8,6 +8,8 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -183,6 +185,14 @@ def run(args):
             for _ in range(3):
                 target = state / "affinity.bin"
                 handle.get_file("python-binary.bin", target, overwrite=target.exists())
+            # Each process loads its own cache endpoint before the SDK caches the context.
+            for endpoint in ("grpc-proxy://127.0.0.1:19093", "grpcs-proxy://127.0.0.1:19090"):
+                subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("gateway_transfers.py")),
+                     name, str(files / "large.bin")],
+                    env={**os.environ, "FLAME_CACHE_ENDPOINT": endpoint},
+                    check=True, timeout=60,
+                )
             assert not journals(other), "same canonical name changed replica without rebalance"
             sdk_rejects(lambda: handle.put_file(files / "empty.bin", "python-binary.bin"))
             for path in ("../escape", "/absolute", "parent/../escape"):
