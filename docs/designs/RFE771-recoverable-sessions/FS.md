@@ -189,7 +189,7 @@ flowchart TD
     Parts --> Durable[Filesystem bytes for recoverable sessions]
     Parts --> Volatile[Memory buffers for non-recoverable sessions]
     Engine --> Resources[Durable applications / nodes / executors / volumes]
-    Storage --> Factory[events::connect scope factory]
+    Storage --> Factory[EventManagerFactory]
     Factory --> Events[Retained resource event managers]
 ```
 
@@ -284,13 +284,13 @@ listing must inspect every entry, not just session directories.
 
 #### Events
 
-The events module constructs a lazy filesystem manager with `events::new()`;
-filesystem managers own the filesystem-root configuration. Storage retains
-this unopened manager, without storing a path. The factory
-`events::connect(durable, scope)` returns a fresh filesystem or memory
-manager using `scope.recoverable`, without opening history or creating files.
-The caller then initializes history with `manager.setup_events(scope)`. There
-is no forwarding routing manager or retained factory wrapper.
+Storage retains an `EventManagerFactory` that owns the event directory.
+The default factory uses `events` under `FLAME_TEST_DIR` when set, or the
+relative directory `events` otherwise. Tests use
+`Storage::builder(&config).with_event_factory(factory).build().await`
+to isolate event directories before storage opens. `factory.connect(&scope)` selects a fresh filesystem or
+memory manager using `scope.recoverable` without opening history or creating
+files. The caller initializes history with `manager.setup_events(scope)`.
 
 `EventScope` carries recovery policy. Session conversion copies the owning
 session's mode; `root()` and `with_subject()` preserve it. Volume constructors

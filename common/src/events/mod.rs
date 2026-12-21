@@ -11,6 +11,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::apis::{Event, EventScope};
@@ -37,31 +38,35 @@ pub trait EventManager: Send + Sync {
 
 pub type EventManagerPtr = Arc<dyn EventManager>;
 
-/// Construct the durable backend without opening resource history or creating files.
-pub fn new() -> Result<Arc<FsEventManager>, FlameError> {
-    Ok(Arc::new(FsEventManager::new(&derive_events_path())?))
+/// Select an unopened event backend for each resource.
+#[derive(Clone)]
+pub struct EventManagerFactory {
+    path: PathBuf,
 }
 
-fn derive_events_path() -> String {
-    if let Ok(test_dir) = std::env::var("FLAME_TEST_DIR") {
-        return std::path::Path::new(&test_dir)
-            .join("events")
-            .to_string_lossy()
-            .into_owned();
+impl Default for EventManagerFactory {
+    fn default() -> Self {
+        Self::new(derive_events_path(std::env::var_os("FLAME_TEST_DIR")))
     }
-    "events".to_string()
 }
 
-/// Select an unopened backend. The caller initializes history separately and
-/// retains the selected manager for the resource lifetime.
-pub fn connect(
-    durable: &FsEventManager,
-    scope: &EventScope,
-) -> Result<EventManagerPtr, FlameError> {
-    if scope.recoverable {
-        Ok(Arc::new(durable.unopened()?))
-    } else {
-        Ok(Arc::new(MemoryEventManager::new()))
+fn derive_events_path(root: Option<std::ffi::OsString>) -> PathBuf {
+    root.map(PathBuf::from).unwrap_or_default().join("events")
+}
+
+impl EventManagerFactory {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// The caller initializes history separately and retains the manager for
+    /// the resource lifetime.
+    pub fn connect(&self, scope: &EventScope) -> Result<EventManagerPtr, FlameError> {
+        if scope.recoverable {
+            Ok(Arc::new(FsEventManager::new(&self.path)?))
+        } else {
+            Ok(Arc::new(MemoryEventManager::new()))
+        }
     }
 }
 

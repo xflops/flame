@@ -13,6 +13,7 @@ limitations under the License.
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde_derive::{Deserialize, Serialize};
@@ -71,26 +72,24 @@ impl Object for EventDao {
 /// File-backed event records. Storage coordinates resource lifecycle; this
 /// manager owns event files and serializes recording against local removal.
 pub struct FsEventManager {
-    storage_path: String,
+    storage_path: PathBuf,
     /// Registry guards never span file I/O or waits on resource entries.
     event_storage: MutexPtr<HashMap<EventScope, MutexPtr<EventStorage>>>,
     events: MutexPtr<HashMap<EventScope, HashMap<i64, Vec<EventDao>>>>,
 }
 
-fn event_path(path: &str, scope: &EventScope) -> Result<std::path::PathBuf, FlameError> {
+fn event_path(path: &Path, scope: &EventScope) -> Result<std::path::PathBuf, FlameError> {
     let name = std::path::Path::new(&scope.name);
     if name.file_name() != Some(std::ffi::OsStr::new(&scope.name)) {
         return Err(FlameError::InvalidConfig(
             "event scope name must be a single path component".into(),
         ));
     }
-    Ok(std::path::Path::new(path)
-        .join(scope.kind.to_string())
-        .join(name))
+    Ok(path.join(scope.kind.to_string()).join(name))
 }
 
 /// Cleanup must remain possible when event history cannot be opened or decoded.
-pub(super) fn remove_events(path: &str, scope: &EventScope) -> Result<(), FlameError> {
+fn remove_events(path: &Path, scope: &EventScope) -> Result<(), FlameError> {
     match fs::remove_dir_all(event_path(path, scope)?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -103,16 +102,12 @@ pub(super) fn remove_events(path: &str, scope: &EventScope) -> Result<(), FlameE
 impl FsEventManager {
     /// Retain configuration without filesystem I/O. Open resources at setup, without touching files
     /// owned by other managers sharing the same event root.
-    pub fn new(path: &str) -> Result<Self, FlameError> {
+    pub fn new(path: impl AsRef<Path>) -> Result<Self, FlameError> {
         Ok(Self {
-            storage_path: path.to_string(),
+            storage_path: path.as_ref().to_path_buf(),
             event_storage: new_ptr(HashMap::new()),
             events: new_ptr(HashMap::new()),
         })
-    }
-
-    pub(super) fn unopened(&self) -> Result<Self, FlameError> {
-        Self::new(&self.storage_path)
     }
 
     fn event_path(&self, scope: &EventScope) -> Result<std::path::PathBuf, FlameError> {
