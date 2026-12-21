@@ -145,7 +145,7 @@ class BuildTests(ScriptCase):
         self.ok(self.build())
 
         sums = sorted(self.out.glob("*.sha256"))
-        self.assertEqual(len(sums), 5)  # the package archive, four tools
+        self.assertEqual(len(sums), 1 + len(TOOLS))  # the package archive and client tools
         for sha in sums:
             digest, name = sha.read_text().split()
             self.assertEqual(name, sha.name[: -len(".sha256")])

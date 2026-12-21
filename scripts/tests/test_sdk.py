@@ -37,7 +37,18 @@ class SdkTests(ScriptCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def test_installs_the_four_tools_verified(self):
+    def test_installs_an_older_package_without_flmmcp(self):
+        name = "flame-v0.8.0-linux-amd64"
+        package = self.root / "package-v0.8.0" / name
+        (package / "bin/flmmcp").unlink()
+        archive = make_archive(package, self.release / f"{name}.tar.gz", name)
+        write_checksum(archive)
+
+        self.ok(self.sdk())
+
+        self.assertEqual({p.name for p in (self.prefix / "bin").iterdir()}, {*TOOLS, "uv"} - {"flmmcp"})
+
+    def test_installs_verified_client_tools(self):
         self.ok(self.sdk())
 
         for tool in TOOLS:

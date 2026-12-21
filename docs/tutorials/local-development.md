@@ -21,7 +21,7 @@ FLAME_ENDPOINT=http://127.0.0.1:8080 FLAME_CACHE_ENDPOINT=grpc://127.0.0.1:9090 
 source ~/.flame/sbin/flmenv.sh
 ```
 
-`setup.sh` without `--join` installs the head node (the session manager) and with `--join` a worker (the executor manager and the object cache). `setup.sh` generates `/tmp/flame-dev/conf/flame-cluster.yaml` from `FLAME_*` settings (see [Configuration](#configuration)); the defaults suit one machine. `sdk.sh` installs `flmctl`, `flmping`, `flmexec`, `flmbench` and the Python SDK; it writes `~/.flame/flame.yaml` from `FLAME_ENDPOINT` and `FLAME_CACHE_ENDPOINT` (the environment or `./.env`), which is why they are set above; without `FLAME_ENDPOINT` it writes none, and there is no default (see [the install scripts README](../../scripts/README.md)).
+`setup.sh` without `--join` installs the head node (the session manager) and with `--join` a worker (the executor manager and the object cache). `setup.sh` generates `/tmp/flame-dev/conf/flame-cluster.yaml` from `FLAME_*` settings (see [Configuration](#configuration)); the defaults suit one machine. `sdk.sh` installs `flmctl`, `flmping`, `flmexec`, `flmbench`, `flmmcp` and the Python SDK; it writes `~/.flame/flame.yaml` from `FLAME_ENDPOINT` and `FLAME_CACHE_ENDPOINT` (the environment or `./.env`), which is why they are set above; without `FLAME_ENDPOINT` it writes none, and there is no default (see [the install scripts README](../../scripts/README.md)).
 
 ## Start Services
 

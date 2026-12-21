@@ -14,9 +14,11 @@ See the [installation design](../docs/designs/RFE683-script-install/FS.md).
 
 | Script | Use it to |
 |---|---|
-| `setup.sh` | install a head or worker node, including `flmctl`, `flmping`, `flmexec` and `flmbench` |
-| `sdk.sh` | install the client: `flmctl`, `flmping`, `flmexec`, `flmbench` and the Python SDK `flamepy` |
+| `setup.sh` | install a head or worker node, including `flmctl`, `flmping`, `flmexec`, `flmbench` and `flmmcp` |
+| `sdk.sh` | install the client: `flmctl`, `flmping`, `flmexec`, `flmbench`, `flmmcp` and the Python SDK `flamepy` |
 | `build.sh` | build the release package from a source tree |
+
+The `flmmcp` binary serves Flame sandbox tools over MCP stdio. Both installers also support older v0.8 archives without this binary.
 
 ## A cluster
 
@@ -136,7 +138,7 @@ curl -fsSL https://xflops.io/flame/sdk.sh | sh
 source ~/.flame/sbin/flmenv.sh
 ```
 
-It downloads the release's package archive (the one `setup.sh` installs), verifies it, and installs from it the four tools and `uv` (to `<prefix>/bin`), the wheel (kept in `<prefix>/wheels`), `sbin/flmenv.sh` (rendered from the package's template), the examples (to `<prefix>/examples`) and `flamepy` (the wheel in the package; its dependencies come from PyPI) for every Python version
+It downloads the release's package archive (the one `setup.sh` installs), verifies it, and installs from it the client tools and `uv` (to `<prefix>/bin`), the wheel (kept in `<prefix>/wheels`), `sbin/flmenv.sh` (rendered from the package's template), the examples (to `<prefix>/examples`) and `flamepy` (the wheel in the package; its dependencies come from PyPI) for every Python version
 requested (`--python-version`, repeatable; default 3.11 to 3.14, those that exist) to `~/.flame`
 (`--prefix`, `--version`; `--force` replaces an existing client without asking, as for `setup.sh`). `source ~/.flame/sbin/flmenv.sh`
 selects the `flamepy` that matches your `python3`. It writes `<prefix>/flame.yaml` only when `FLAME_ENDPOINT` (and optionally `FLAME_CACHE_ENDPOINT`) is set, in the
@@ -166,7 +168,7 @@ dist/package/sbin/sdk.sh
 ```
 
 `make package`, `make install` and `make install-dev` wrap these. `build.sh` needs `cargo` and `uv`.
-The release publishes `flame-<tag>-linux-<amd64|arm64>.tar.gz` and the four tools
+The release publishes `flame-<tag>-linux-<amd64|arm64>.tar.gz` and the client tools
 (`<tool>-<tag>-linux-<arch>`, also published on their own), each with a `.sha256`.
 
 ## The latest build of main
@@ -187,9 +189,9 @@ set, every `setup.sh` and `sdk.sh` run installs this build.
 The release notes name the commit. The workflow publishes nothing else: PyPI, crates.io and the hosted scripts
 only change with a real release.
 
-The archive still contains every binary, including `flmping`, `flmexec`, and `flmbench`.
+The archive still contains every binary, including `flmping`, `flmexec`, `flmbench`, and `flmmcp`.
 `sdk.sh` installs these client tools and `flmctl` from the archive; it does not download
-standalone tool assets. `setup.sh` installs `flmctl`, `flmping`, `flmexec`, and `flmbench`
+standalone tool assets. `setup.sh` installs `flmctl`, `flmping`, `flmexec`, `flmbench`, and `flmmcp`
 on both head and worker nodes, alongside the node services from the same archive.
 Workers also receive `flmping-service` and `flmexec-service`. Standalone `flmctl` lets administrators
 download the admin CLI without installing the SDK or a cluster node.

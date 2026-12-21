@@ -135,7 +135,7 @@ jobs:
         run: ../hack/release.sh publish-rust "${CARGO_VERSION}" "${STDNG_VERSION}"
 
   # The release assets, built on 24.04 runners so the binaries run on the oldest glibc we support:
-  # the package archive and the four client tools (see docs/designs/RFE683-script-install/FS.md).
+  # the package archive and the client tools (see docs/designs/RFE683-script-install/FS.md).
   publish-binaries:
     name: Publish ${{ matrix.arch }} binaries
     needs: release-metadata
@@ -211,7 +211,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "${RUNNER_TEMP}/dist"
-          gh release upload "${RELEASE_TAG}" flame-*.tar.gz* flmctl-* flmping-* flmexec-* flmbench-* \
+          # Recovery runs may target a release predating flmmcp. Upload the CLI assets this tag built.
+          gh release upload "${RELEASE_TAG}" flame-*.tar.gz* flm*-linux-* \
             --repo "${GITHUB_REPOSITORY}" --clobber
 
   # Only the newest stable release updates the shared installers.

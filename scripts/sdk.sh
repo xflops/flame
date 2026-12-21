@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the Flame client: the tools flmctl, flmping, flmexec and flmbench, and the Python SDK flamepy.
+# Install the Flame client: the tools flmctl, flmping, flmexec, flmbench and flmmcp, and the Python SDK flamepy.
 #
 #   curl -fsSL https://xflops.io/flame/sdk.sh | sh
 #   curl -fsSL https://xflops.io/flame/sdk.sh | sh -s -- --prefix /opt/flame-client --version v0.8.0
@@ -97,7 +97,7 @@ main() {
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT INT TERM
     if [ "$force" -ne 1 ]; then
-        for file in "$prefix/bin/flmctl" "$prefix/bin/flmping" "$prefix/bin/flmexec" "$prefix/bin/flmbench" "$prefix/sbin/flmenv.sh" "$prefix/examples" "$prefix/wheels" "$conf"; do
+        for file in "$prefix/bin/flmctl" "$prefix/bin/flmping" "$prefix/bin/flmexec" "$prefix/bin/flmbench" "$prefix/bin/flmmcp" "$prefix/sbin/flmenv.sh" "$prefix/examples" "$prefix/wheels" "$conf"; do
             [ -n "$file" ] && [ -e "$file" ] || continue
             log "$file already exists: there is a Flame client at $prefix."
             status=0
@@ -126,7 +126,8 @@ main() {
         [ -f "$src/PACKAGE_FORMAT" ] || die "$name.tar.gz has no $name package directory"
         check_package "$src"
     fi
-    for tool in flmctl flmping flmexec flmbench uv; do
+    tools="$(client_tools "$src")"
+    for tool in $tools uv; do
         [ -f "$src/bin/$tool" ] || die "the client has no bin/$tool"
     done
     [ -d "$src/examples" ] || die "the client has no examples"
@@ -135,7 +136,7 @@ main() {
 
     # everything is checked before anything is installed
     # the client tools and uv (which runs the examples)
-    for tool in flmctl flmping flmexec flmbench uv; do
+    for tool in $tools uv; do
         install -m 0755 "$src/bin/$tool" "$prefix/bin/$tool"
         log "  installed $prefix/bin/$tool"
     done

@@ -241,16 +241,17 @@ jobs:
           sleep 2
           sh -s -- --package "http://127.0.0.1:8000/${name}.tar.gz" --prefix "${RUNNER_TEMP}/flame" --no-systemd \
               < "${RUNNER_TEMP}/hosted/setup.sh"
-          for tool in flmctl flmping flmexec flmbench; do
+          for tool in flmctl flmping flmexec flmbench flmmcp; do
             test -x "${RUNNER_TEMP}/flame/bin/${tool}"
           done
           sh -s -- --package "http://127.0.0.1:8000/${name}.tar.gz" --prefix "${RUNNER_TEMP}/flame" \
               --join --python-version 3.12 --no-systemd --force < "${RUNNER_TEMP}/hosted/setup.sh"
           "${RUNNER_TEMP}/flame/bin/flame-session-manager" --version
           "${dist}/package/sbin/sdk.sh" --prefix "${RUNNER_TEMP}/client" --python-version 3.12
-          for tool in flmctl flmping flmexec flmbench; do
+          for tool in flmctl flmping flmexec flmbench flmmcp; do
             test -x "${RUNNER_TEMP}/client/bin/${tool}"
           done
+          "${RUNNER_TEMP}/client/bin/flmmcp" --version
       - name: Upload publishable assets
         uses: actions/upload-artifact@v7
         with:

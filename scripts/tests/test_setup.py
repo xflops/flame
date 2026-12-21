@@ -30,6 +30,13 @@ class SetupTests(ScriptCase):
 
     # --- the head -------------------------------------------------------------------------------
 
+    def test_installs_an_older_package_without_flmmcp(self):
+        (self.package / "bin/flmmcp").unlink()
+
+        self.ok(self.setup())
+
+        self.assertEqual(self.installed(), {"flame-session-manager", *TOOLS} - {"flmmcp"})
+
     def test_head_installs_the_session_manager_and_client_tools(self):
         self.ok(self.setup())
 

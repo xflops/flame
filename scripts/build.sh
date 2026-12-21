@@ -7,7 +7,7 @@
 #
 #   package/                                   the package; its sbin/setup.sh and sbin/sdk.sh install it
 #   flame-<tag>-<os>-<arch>.tar.gz             that package as one archive
-#   <tool>-<tag>-<os>-<arch>                   flmctl, flmping, flmexec and flmbench, one file each
+#   <tool>-<tag>-<os>-<arch>                   flmctl, flmping, flmexec, flmbench and flmmcp, one file each
 #   a .sha256 file next to each archive and tool
 set -eu
 
@@ -59,8 +59,8 @@ if [ -e "$output" ] && [ -n "$(ls -A "$output" 2>/dev/null)" ] && [ "$force" -ne
 fi
 
 # The server binaries go to bin/ in the package; the client tools are also published one by one.
-binaries="flame-session-manager flame-executor-manager flame-object-cache flmctl flmping flmping-service flmexec flmexec-service flmbench flmbox"
-tools="flmctl flmping flmexec flmbench"
+tools="$(client_tools)"
+binaries="flame-session-manager flame-executor-manager flame-object-cache flmping-service flmexec-service flmbox $tools"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT INT TERM

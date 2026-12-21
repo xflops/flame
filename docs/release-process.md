@@ -460,8 +460,8 @@ release must exist first and a rerun replaces the assets:
 - `flame-<tag>-linux-<arch>.tar.gz`: every binary, `uv`, the Python SDK wheel, the
   application manifests, the examples (what git tracks under `examples/`), and `sbin/setup.sh` and
   `sbin/sdk.sh` that install it, and
-- `flmctl-<tag>-linux-<arch>`, `flmping-<tag>-linux-<arch>`, `flmexec-<tag>-linux-<arch>` and
-  `flmbench-<tag>-linux-<arch>`: the client tools, also published on their own.
+- `flmctl-<tag>-linux-<arch>`, `flmping-<tag>-linux-<arch>`, `flmexec-<tag>-linux-<arch>`,
+  `flmbench-<tag>-linux-<arch>` and `flmmcp-<tag>-linux-<arch>`: the client tools, also published on their own.
 
 `scripts/build.sh --output DIR --tag TAG` makes them (it builds everything). The job smoke-tests the
 assets the way a user installs them: the checksums, then the hosted `setup.sh` piped to `sh`

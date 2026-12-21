@@ -27,7 +27,7 @@ usage: setup.sh [--join] [--prefix DIR] [--package DIR|FILE|URL] [--version TAG]
   --force              replace an installation that is already there without asking (without it,
                        setup.sh asks, and with no terminal to ask on, stops)
 
-Both head and worker installs include flmctl (admin CLI), flmping, flmexec and flmbench.
+Both head and worker installs include flmctl (admin CLI), flmping, flmexec, flmbench and flmmcp.
 
 environment: FLAME_VERSION, FLAME_BASE_URL (release download base, for a mirror)
 
@@ -133,7 +133,7 @@ acquire_package() {
 target_files() {
     printf '%s\n' "$prefix/conf/flame-cluster.yaml"
     [ "$systemd" -eq 1 ] && printf '%s\n' "$(logrotate_file)"
-    for tool in flmctl flmping flmexec flmbench; do
+    for tool in $(client_tools "$pkg"); do
         printf '%s\n' "$prefix/bin/$tool"
     done
     if [ "$join" -eq 0 ]; then
@@ -382,7 +382,7 @@ install_node() {
     log "Installing to $prefix..."
     make_dirs
     write_config
-    for tool in flmctl flmping flmexec flmbench; do
+    for tool in $(client_tools "$pkg"); do
         install_bin "$tool"
     done
     if [ "$join" -eq 0 ]; then

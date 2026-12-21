@@ -12,9 +12,9 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent
 BINARIES = [
     "flame-session-manager", "flame-executor-manager", "flame-object-cache",
-    "flmctl", "flmping", "flmping-service", "flmexec", "flmexec-service", "flmbench", "flmbox",
+    "flmctl", "flmping", "flmping-service", "flmexec", "flmexec-service", "flmbench", "flmmcp", "flmbox",
 ]
-TOOLS = ["flmctl", "flmping", "flmexec", "flmbench"]
+TOOLS = ["flmctl", "flmping", "flmexec", "flmbench", "flmmcp"]
 
 FAKE_UV = r"""#!/bin/sh
 # Records its arguments; `pip install` creates the site-packages of the requested Python when that

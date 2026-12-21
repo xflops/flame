@@ -135,6 +135,14 @@ own_package() {
     printf '%s' "$dir"
 }
 
+# With no argument, list all tools for a new build. Older v0.8 packages lack flmmcp.
+client_tools() {
+    printf '%s\n' flmctl flmping flmexec flmbench
+    if [ -z "${1:-}" ] || [ -f "$1/bin/flmmcp" ]; then
+        printf '%s\n' flmmcp
+    fi
+}
+
 # check_package DIR: verify the package layout and release line.
 check_package() {
     format="$(cat "$1/PACKAGE_FORMAT")"

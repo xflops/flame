@@ -30,7 +30,7 @@ Three scripts in `<top dir>/scripts/` replace `flmadm` completely:
 |---|---|
 | `scripts/build.sh` | Build the release package from a source tree. |
 | `scripts/setup.sh` | Install the cluster: the head node or a joining worker. Served from `https://xflops.io/flame/setup.sh`. |
-| `scripts/sdk.sh` | Install the client: the tools `flmctl`, `flmping`, `flmexec` and `flmbench`, and the Python SDK `flamepy`. Served from `https://xflops.io/flame/sdk.sh`. |
+| `scripts/sdk.sh` | Install the client: the tools `flmctl`, `flmping`, `flmexec`, `flmbench` and `flmmcp`, and the Python SDK `flamepy`. Served from `https://xflops.io/flame/sdk.sh`. |
 
 Success criteria:
 
@@ -39,7 +39,7 @@ Success criteria:
   toolchain and no other Flame software present.
 - `curl -fsSL https://xflops.io/flame/sdk.sh | sh` installs the client tools and `flamepy` on a client
   machine.
-- The release publishes the package archive and the four client tools, each with its checksum; the
+- The release publishes the package archive and the client tools, each with its checksum; the
   two scripts are served from `xflops.io`, not from the release.
 - The images, `make`, CI and the docs use the scripts; the `flmadm` crate is gone.
 
@@ -57,7 +57,7 @@ top-level directory of the same name:
 ```text
 flame-<tag>-linux-<arch>/
   bin/        flame-session-manager flame-executor-manager flame-object-cache
-              flmctl flmping flmping-service flmexec flmexec-service flmbench flmbox  uv
+              flmctl flmping flmping-service flmexec flmexec-service flmbench flmmcp flmbox  uv
   wheels/     flamepy-<version>-py3-none-any.whl
   config/migrations/sqlite/     the database migrations (installed to <prefix>/migrations/sqlite, where the
                                 session manager reads them relative to its working directory)
@@ -83,8 +83,8 @@ scripts/build.sh [--output DIR] [--tag TAG] [--force]
 Builds everything from the source tree the script lives in (`cargo build --release` for the
 workspace, `uv build --wheel sdk/python`, a copy of `uv`), with no prebuilt-binary mode: cargo reuses
 what is up to date, so building again costs little. It writes `DIR/package/` (the layout above),
-`DIR/flame-<tag>-<os>-<arch>.tar.gz`, `DIR/<tool>-<tag>-<os>-<arch>` for `flmctl`, `flmping`, `flmexec` and
-`flmbench`, and a `.sha256` for each archive and binary.
+`DIR/flame-<tag>-<os>-<arch>.tar.gz`, `DIR/<tool>-<tag>-<os>-<arch>` for `flmctl`, `flmping`, `flmexec`,
+`flmbench` and `flmmcp`, and a `.sha256` for each archive and binary.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -200,7 +200,7 @@ curl -fsSL https://xflops.io/flame/sdk.sh | sh
    the platform.
 2. **The package.** Download `<base>/flame-<tag>-<os>-<arch>.tar.gz` (the archive `setup.sh` installs)
    and its `.sha256` (required), verify it, unpack it and check its `PACKAGE_FORMAT`. From it, the
-   package's four client tools and `uv` go to `<prefix>/bin` (mode 0755) and
+   package's client tools and `uv` go to `<prefix>/bin` (mode 0755) and
    `examples/` to `<prefix>/examples`, replacing an earlier copy; everything is checked before anything
    is installed. One archive serves both scripts, so there is no separate client archive; the services in
    it are not installed.
@@ -239,8 +239,8 @@ The release publishes, for each of `linux-amd64` and `linux-arm64`, each with a 
 
 - `flame-<tag>-linux-<arch>.tar.gz`, the package: the binaries, `uv`, the `flamepy` wheel, the examples
   tracked under `examples/`, and the scripts; both `setup.sh` and `sdk.sh` install from it, and
-- `flmctl-<tag>-linux-<arch>`, `flmping-<tag>-linux-<arch>`, `flmexec-<tag>-linux-<arch>` and
-  `flmbench-<tag>-linux-<arch>`, the client tools as executables, also published on their own.
+- `flmctl-<tag>-linux-<arch>`, `flmping-<tag>-linux-<arch>`, `flmexec-<tag>-linux-<arch>`,
+  `flmbench-<tag>-linux-<arch>` and `flmmcp-<tag>-linux-<arch>`, the client tools as executables, also published on their own.
 
 `flamepy` is also on PyPI. After publishing the assets and `flamepy`, the newest stable release
 updates `https://xflops.io/flame/setup.sh` and `https://xflops.io/flame/sdk.sh`. These scripts
@@ -308,7 +308,7 @@ directory: binaries copied from `target/release`, `uv` from `PATH`, the wheel fr
 --out-dir wheels sdk/python` (removing the `.gitignore` uv leaves), the migrations and manifests
 copied from the tree, `LICENSE`, `VERSION` and `PACKAGE_FORMAT`. The archive is written with
 `tar -czf` (`--owner=0 --group=0 --numeric-owner` when the tar is GNU) from the directory above the
-package, so it has one top-level directory. The four client tools are copied out as `<tool>-<tag>-<os>-<arch>`. The package also gets `sbin/flmenv.sh.in` (a copy of
+package, so it has one top-level directory. The client tools are copied out as `<tool>-<tag>-<os>-<arch>`. The package also gets `sbin/flmenv.sh.in` (a copy of
 `scripts/flmenv.sh.in`), the template of step 4 of section 2.3.
 Each checksum is `sha256sum <file>` in the output directory.
 
@@ -319,7 +319,7 @@ Each checksum is `sha256sum <file>` in the output directory.
 | `docker/Dockerfile.{fsm,foc,fem,console,flmrt}` | The builder stage runs `scripts/build.sh --output /tmp/dist` after the shared `cargo build --release`, then installs with the package's own scripts: `sbin/setup.sh --no-systemd` for the session manager image, `sbin/setup.sh --join --no-systemd` for the worker images (the object cache image keeps only `bin/flame-object-cache`, the runtime image drops the executor manager and the cache), and `sbin/sdk.sh --python python3.12` for the console image. The images carry no cluster config; the deployment mounts its own. `.dockerignore` includes `scripts/` and `LICENSE`. |
 | `Makefile` | `package` runs `scripts/build.sh`; `install` and `install-dev` run `scripts/setup.sh --package`. |
 | `.github/workflows/e2e.yaml`, `ci/cri/e2e.sh` | `build-binaries` runs `scripts/build.sh` and uploads the output as one artifact; the host-shim, CRI and benchmark jobs unpack it and run `scripts/setup.sh --package …` (head) and `scripts/setup.sh --package … --join 127.0.0.1` (worker), from the checkout; their cleanup disables and removes the units and deletes the prefix, as the documentation says. |
-| `.github/workflows/release-publish.yaml` | `publish-binaries` runs `scripts/build.sh --tag $RELEASE_TAG` on `ubuntu-24.04` and `ubuntu-24.04-arm`, smoke-tests (the checksums, then the hosted `setup.sh` piped to `sh` installing the archive from an `http://127.0.0.1` URL as a head and as a `--join 127.0.0.1` worker, then the package's own `sdk.sh`, then `flmctl --version` and `import flamepy`; the PyPI install of `sdk.sh` is covered by tests because a parallel job publishes this release's `flamepy`), and uploads the archive, the four tools and their `.sha256` files for each arch. A `publish-scripts` job, after the assets and `flamepy`, tests the scripts, inlines them, and for the newest stable release pushes them to `xflops/xflops.github.io` (section 2.5). |
+| `.github/workflows/release-publish.yaml` | `publish-binaries` runs `scripts/build.sh --tag $RELEASE_TAG` on `ubuntu-24.04` and `ubuntu-24.04-arm`, smoke-tests (the checksums, then the hosted `setup.sh` piped to `sh` installing the archive from an `http://127.0.0.1` URL as a head and as a `--join 127.0.0.1` worker, then the package's own `sdk.sh`, then `flmctl --version` and `import flamepy`; the PyPI install of `sdk.sh` is covered by tests because a parallel job publishes this release's `flamepy`), and uploads the archive, the client tools and their `.sha256` files for each arch. A `publish-scripts` job, after the assets and `flamepy`, tests the scripts, inlines them, and for the newest stable release pushes them to `xflops/xflops.github.io` (section 2.5). |
 | Docs | `README.md`, `docs/release-process.md`, `docs/tutorials/local-development.md`, the `flmbench`, `flmbox`, `object_cache` and example READMEs, and `docs/sdk/index.md` replace `flmadm install` with the script and section 2.4. The vLLM example READMEs drop `--with-examples`: `sdk.sh` installs the examples to `<prefix>/examples`. |
 
 ### 3.7 Removed
@@ -334,7 +334,7 @@ completion`.
 The tools and the SDK must not guess where the cluster is, and there is **no fallback**: no default
 endpoint, no `127.0.0.1:8080` assumed, no empty file written for them. Without a configuration they fail
 with a message that says what to do. This ships in the same change as the scripts, because `sdk.sh` relies
-on it (it writes no config unless `FLAME_ENDPOINT` is set), not as a later step. Today the Rust tools (`flmctl`, `flmping`, `flmexec`, `flmbench`, and
+on it (it writes no config unless `FLAME_ENDPOINT` is set), not as a later step. Today the Rust tools (`flmctl`, `flmping`, `flmexec`, `flmbench`, `flmmcp`, and
 the services) fail with `<path> is not a file` (`common/src/ctx.rs`), and `flamepy` silently falls back
 to `DEFAULT_FLAME_ENDPOINT = http://127.0.0.1:8080` (`sdk/python/src/flamepy/core/types.py`). Both
 change:
@@ -359,7 +359,7 @@ change:
 Python `unittest` under `scripts/tests/`, run by the existing `code-verify` workflow, with fake `cargo`,
 `uv`, `systemctl` and `ip` on `PATH` and a local `http.server`:
 
-- `build.sh`: layout, `VERSION`, `PACKAGE_FORMAT`, the `flmenv.sh.in` template, archive top directory and modes, the four
+- `build.sh`: layout, `VERSION`, `PACKAGE_FORMAT`, the `flmenv.sh.in` template, archive top directory and modes, the
   client-tool assets, checksums, a failure leaves nothing.
 - `setup.sh` modes: files installed per mode, absent for the other, `--join`, the `FLAME_*` settings and `.env` for the generated config, running twice on one machine (needs `--force`), the rendered `flmenv.sh` (placeholders replaced, Python
   version chosen), the Python default in the executor unit, the overwrite prompt (a yes replaces, with a restart; a no, an empty answer or no terminal leaves everything as it was, with no `systemctl` call), `--force` skipping it, and that `--uninstall` is not an option.
@@ -379,7 +379,7 @@ Python `unittest` under `scripts/tests/`, run by the existing `code-verify` work
 | Phase | Deliverable | Acceptance |
 |---|---|---|
 | 1 | `scripts/build.sh`, `scripts/setup.sh`, `scripts/sdk.sh` and their tests (flmadm untouched), **and the missing-configuration error of section 3.8 in the Rust tools and `flamepy`** | The tests pass; a package built here installs head and worker, and `sdk.sh` installs the client, on a Linux machine; a client with no configuration fails with the message and never connects to a default endpoint. |
-| 2 | Callers switch: images, `Makefile`, e2e, CRI, release workflow (adds the four client-tool assets) | CI is green with `flmadm` unused; a release rehearsal publishes the assets and the smoke test passes. |
+| 2 | Callers switch: images, `Makefile`, e2e, CRI, release workflow (adds the client-tool assets) | CI is green with `flmadm` unused; a release rehearsal publishes the assets and the smoke test passes. |
 | 3 | Remove `flmadm`; update docs | `git grep flmadm` finds only history; the install instructions are the script and section 2.4. |
 | 4 | Publish `setup.sh` and `sdk.sh` to `https://xflops.io/flame/` from `main` | Both `curl … \| sh` commands work on a clean VM, and a change to `scripts/` reaches the site after CI passes. |
 
