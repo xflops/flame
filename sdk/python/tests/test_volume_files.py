@@ -1,15 +1,18 @@
 """Volume file clients preserve integrity and destination atomicity on the wire."""
 
 import asyncio
+import base64
 import hashlib
 import os
 import threading
+from types import SimpleNamespace
 
 import grpc
 import pytest
 
+from flamepy.core import cache
 from flamepy.core.aio import volume as transport
-from flamepy.core.types import FlameError
+from flamepy.core.types import FlameClientCache, FlameClientTls, FlameError, FlameErrorCode
 from flamepy.core.volume import Volume as SyncVolume
 from flamepy.proto import types_pb2 as types
 from flamepy.proto import volume_pb2 as wire
@@ -33,7 +36,9 @@ class Files(service.VolumeServiceServicer):
         self.uploads.append(messages)
         assert messages[0].WhichOneof("payload") == "header"
         header = messages[0].header
-        route = dict(context.invocation_metadata()).get("x-flame-volume")
+        metadata = dict(context.invocation_metadata())
+        assert "x-flame-object-cache" not in metadata
+        route = metadata.get("x-flame-volume")
         assert route == header.volume_name == header.volume_name.lower()
         self.routes.append(("put", route))
         assert all(message.WhichOneof("payload") == "data" and not message.overwrite for message in messages[1:])
@@ -47,7 +52,9 @@ class Files(service.VolumeServiceServicer):
         return self.upload_result
 
     async def GetFile(self, request, context):  # noqa: N802
-        route = dict(context.invocation_metadata()).get("x-flame-volume")
+        metadata = dict(context.invocation_metadata())
+        assert "x-flame-object-cache" not in metadata
+        route = metadata.get("x-flame-volume")
         assert route == request.volume_name == request.volume_name.lower()
         self.routes.append(("get", route))
         if self.download is not None:
@@ -60,12 +67,23 @@ class Files(service.VolumeServiceServicer):
             yield wire.GetFileResponse(data=content[start : start + (1 << 20)])
 
 
-async def serving(monkeypatch, operation):
+async def serving(monkeypatch, operation, scheme="grpc", tls_material=None, host="localhost"):
     files = Files()
     server = grpc.aio.server()
     service.add_VolumeServiceServicer_to_server(files, server)
-    port = server.add_insecure_port("127.0.0.1:0")
-    monkeypatch.setattr(transport, "_configured_endpoint", lambda: (f"grpc://127.0.0.1:{port}", None))
+    tls = None
+    if tls_material:
+        credentials = grpc.ssl_server_credentials([(tls_material["server_key"], tls_material["server"])], root_certificates=tls_material["ca"], require_client_auth=True)
+        port = server.add_secure_port("127.0.0.1:0", credentials)
+        tls = FlameClientTls(
+            ca_data=base64.b64encode(tls_material["ca"]).decode("ascii"),
+            cert_data=base64.b64encode(tls_material["client"]).decode("ascii"),
+            key_data=base64.b64encode(tls_material["client_key"]).decode("ascii"),
+        )
+    else:
+        port = server.add_insecure_port("127.0.0.1:0")
+    config = FlameClientCache(endpoint=f"{scheme}://{host}:{port}", tls=tls)
+    monkeypatch.setattr(cache, "_get_cached_context", lambda: SimpleNamespace(cache=config))
     await server.start()
     try:
         await operation(files)
@@ -73,7 +91,8 @@ async def serving(monkeypatch, operation):
         await server.stop(None)
 
 
-def test_binary_empty_and_sync_async_interoperate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scheme", ["grpc", "grpcs", "grpc+tls", "grpc-proxy", "grpcs-proxy"])
+def test_binary_empty_and_sync_async_interoperate(tmp_path, monkeypatch, scheme, tls_material):
     async def operation(files):
         for content in (b"", bytes(range(256)) * 9000):
             source = tmp_path / "source"
@@ -91,7 +110,29 @@ def test_binary_empty_and_sync_async_interoperate(tmp_path, monkeypatch):
         assert not list(tmp_path.glob(".flame-volume-*"))
         assert set(files.routes) == {("put", "workspace"), ("get", "workspace")}
 
-    asyncio.run(serving(monkeypatch, operation))
+    secure = scheme in ("grpcs", "grpc+tls", "grpcs-proxy")
+    asyncio.run(serving(monkeypatch, operation, scheme, tls_material if secure else None))
+
+
+@pytest.mark.parametrize("scheme", ["grpc-proxy", "grpcs-proxy"])
+@pytest.mark.parametrize("address", ["gateway", "gateway:bad", "gateway:65536", "user@gateway:443", "gateway:443/path", "gateway:443?q", "gateway:443#fragment"])
+def test_invalid_proxy_endpoint(monkeypatch, scheme, address):
+    monkeypatch.setattr(transport, "_configured_endpoint", lambda: (f"{scheme}://{address}", None))
+    with pytest.raises(FlameError) as exc:
+        transport._channel()
+    assert exc.value.code == FlameErrorCode.INVALID_CONFIG
+
+
+def test_proxy_verifies_gateway_identity(tmp_path, monkeypatch, tls_material):
+    async def operation(files):
+        output = tmp_path / "output"
+        with pytest.raises(FlameError, match="volume file transfer failed"):
+            await transport.Volume("workspace").get_file("file", output)
+        assert not files.routes
+        assert not output.exists()
+
+    # The trusted certificate is valid for localhost only.
+    asyncio.run(serving(monkeypatch, operation, "grpcs-proxy", tls_material, host="127.0.0.1"))
 
 
 @pytest.mark.parametrize("content", [b"", bytes(range(256)) * 5000])
@@ -276,7 +317,8 @@ def test_rejects_invalid_paths_symlinks_and_special_files(tmp_path, monkeypatch)
     asyncio.run(serving(monkeypatch, operation))
 
 
-def test_lost_upload_reply_is_not_retried(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scheme", ["grpc", "grpc-proxy", "grpcs-proxy"])
+def test_lost_upload_reply_is_not_retried(tmp_path, monkeypatch, scheme, tls_material):
     async def operation(files):
         files.fail_upload = True
         source = tmp_path / "source"
@@ -286,7 +328,7 @@ def test_lost_upload_reply_is_not_retried(tmp_path, monkeypatch):
         assert files.files["file"] == b"committed"
         assert len(files.uploads) == 1
 
-    asyncio.run(serving(monkeypatch, operation))
+    asyncio.run(serving(monkeypatch, operation, scheme, tls_material if scheme == "grpcs-proxy" else None))
 
 
 def test_cancelled_upload_joins_file_io_before_closing_source(tmp_path, monkeypatch):

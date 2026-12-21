@@ -207,9 +207,11 @@ already exist. Absolute paths, traversal, symlinks and special files are
 rejected. Downloads publish atomically after a successful complete response;
 errors/cancellation preserve an existing destination. No-overwrite is the
 default and is atomic. Failed uploads are not retried automatically because a
-lost response may follow a committed write. The initial file transport supports
-direct `grpc://`, `grpcs://`, and `grpc+tls://` cache endpoints; object-reference
-proxy routing is separate.
+lost response may follow a committed write. Both direct endpoints (`grpc://`, `grpcs://`, `grpc+tls://`)
+and gateways (`grpc-proxy://`, `grpcs-proxy://`) support uploads and downloads.
+The UI-generated configuration works unchanged. `grpcs-proxy://` uses the
+configured cache TLS credentials and verifies the gateway identity.
+Volume transfers do not require an object reference or an owner route.
 
 PUT and GET include the canonical volume name in `x-flame-volume` gRPC
 metadata for optional gateway affinity. The configured cache endpoint may be
