@@ -469,12 +469,10 @@ installing the archive from a local URL (head, then `--join`), then the package'
 `flmctl --version` and `import flamepy`. `sdk.sh` downloads that package archive and installs the client tools, the examples and the `flamepy` wheel
 from it, so only the wheel's dependencies come from PyPI.
 
-`setup.sh` and `sdk.sh` are not release assets: the `publish-scripts` job (after the assets and `flamepy`)
-tests them, inlines the shared code with this release as the default version
-(`scripts/inline.sh --version "$RELEASE_TAG"`), and pushes them to the `xflops/xflops.github.io`
-repository: `flame/<tag>/setup.sh` and `sdk.sh` for every release, and `flame/setup.sh` and `sdk.sh`
-(the latest) for a stable release, not a release candidate. It needs the `XFLOPS_SITE_TOKEN` secret, a
-token with write access to that repository.
+After the assets and `flamepy` are published, `publish-scripts` tests and inlines the installers
+with `scripts/inline.sh hosted`. Only the newest stable release updates `flame/setup.sh` and
+`flame/sdk.sh` in `xflops/xflops.github.io` using the `XFLOPS_SITE_TOKEN` secret. To test a
+release candidate, pass its full tag as `FLAME_VERSION` to the shared installers.
 
 ## Git Tag And GitHub Release
 

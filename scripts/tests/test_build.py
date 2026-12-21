@@ -28,7 +28,7 @@ class BuildTests(ScriptCase):
         shutil.copy(SCRIPTS / "flmenv.sh.in", self.src / "scripts/flmenv.sh.in")
         shutil.copytree(SCRIPTS / "lib", self.src / "scripts/lib")
         (self.src / "common").mkdir(parents=True)
-        (self.src / "common/Cargo.toml").write_text('[package]\nname = "common"\nversion = "0.7.0"\n')
+        (self.src / "common/Cargo.toml").write_text('[package]\nname = "common"\nversion = "0.8.0"\n')
         (self.src / "config/applications").mkdir(parents=True)
         (self.src / "config/applications/flmexec.yaml").write_text("metadata:\n  name: flmexec\n")
         (self.src / "sdk/python").mkdir(parents=True)
@@ -52,7 +52,7 @@ class BuildTests(ScriptCase):
         self.ok(self.build())
 
         names = sorted(p.name for p in self.out.iterdir())
-        suffix = "v0.7.0-linux-amd64"
+        suffix = "v0.8.0-linux-amd64"
         self.assertEqual(
             names,
             sorted(
@@ -68,7 +68,7 @@ class BuildTests(ScriptCase):
         for binary in BINARIES + ["uv"]:
             self.assertEqual((pkg / "bin" / binary).stat().st_mode & 0o111, 0o111, binary)
         wheels = list((pkg / "wheels").iterdir())
-        self.assertEqual([w.name for w in wheels], ["flamepy-0.7.0-py3-none-any.whl"])
+        self.assertEqual([w.name for w in wheels], ["flamepy-0.8.0-py3-none-any.whl"])
         self.assertFalse((pkg / "config/migrations").exists())
         self.assertFalse((pkg / "common").exists())
         self.assertTrue((pkg / "config/applications/flmexec.yaml").is_file())
@@ -125,19 +125,19 @@ class BuildTests(ScriptCase):
         installs = [c for c in self.calls() if c.startswith("uv pip install")]
         self.assertEqual(len(installs), 4)
         for install in installs:
-            self.assertTrue(install.endswith("flamepy-0.7.0-py3-none-any.whl"), install)
+            self.assertTrue(install.endswith("flamepy-0.8.0-py3-none-any.whl"), install)
             self.assertNotIn("flamepy==", install)
 
     def test_the_archive_has_one_top_directory_with_the_package(self):
         self.ok(self.build())
 
-        with tarfile.open(self.out / "flame-v0.7.0-linux-amd64.tar.gz") as tar:
+        with tarfile.open(self.out / "flame-v0.8.0-linux-amd64.tar.gz") as tar:
             members = tar.getmembers()
             names = {m.name for m in members}
-            self.assertEqual({n.split("/")[0] for n in names}, {"flame-v0.7.0-linux-amd64"})
-            self.assertIn("flame-v0.7.0-linux-amd64/bin/flame-session-manager", names)
-            self.assertIn("flame-v0.7.0-linux-amd64/PACKAGE_FORMAT", names)
-            self.assertNotIn("flame-v0.7.0-linux-amd64/wheels/.gitignore", names)
+            self.assertEqual({n.split("/")[0] for n in names}, {"flame-v0.8.0-linux-amd64"})
+            self.assertIn("flame-v0.8.0-linux-amd64/bin/flame-session-manager", names)
+            self.assertIn("flame-v0.8.0-linux-amd64/PACKAGE_FORMAT", names)
+            self.assertNotIn("flame-v0.8.0-linux-amd64/wheels/.gitignore", names)
             session = next(m for m in members if m.name.endswith("bin/flame-session-manager"))
             self.assertTrue(session.mode & 0o111)
 
@@ -154,8 +154,8 @@ class BuildTests(ScriptCase):
     def test_platform_names_follow_the_target(self):
         self.ok(self.build(env={"FLAME_ARCH": "arm64"}))
 
-        self.assertTrue((self.out / "flame-v0.7.0-linux-arm64.tar.gz").is_file())
-        self.assertTrue((self.out / "flmctl-v0.7.0-linux-arm64").is_file())
+        self.assertTrue((self.out / "flame-v0.8.0-linux-arm64.tar.gz").is_file())
+        self.assertTrue((self.out / "flmctl-v0.8.0-linux-arm64").is_file())
 
     def test_a_non_empty_output_needs_force(self):
         self.out.mkdir()
@@ -202,7 +202,7 @@ class BuildTests(ScriptCase):
         self.ok(self.build())
         shutil.copy(SCRIPTS / "setup.sh", self.scripts_dir / "setup.sh")
         prefix = self.root / "flame"
-        archive = self.out / "flame-v0.7.0-linux-amd64.tar.gz"
+        archive = self.out / "flame-v0.8.0-linux-amd64.tar.gz"
 
         result = self.run_script("setup.sh", "--package", str(archive), "--prefix", str(prefix), "--no-systemd")
 
