@@ -45,7 +45,7 @@ use crate::apis::{
 
 #[cfg(test)]
 use crate::events::MemoryEventManager;
-use crate::events::{self, EventManagerPtr, FsEventManager};
+use crate::events::{EventManagerFactory, EventManagerPtr};
 use crate::storage::engine::EnginePtr;
 
 mod engine;
@@ -104,7 +104,7 @@ pub struct Storage {
     nodes: MutexPtr<HashMap<String, NodePtr>>,
     applications: MutexPtr<HashMap<String, ApplicationPtr>>,
     volumes: AsyncPtr<HashMap<String, Arc<VolumeEntry>>>,
-    durable_event_manager: Arc<FsEventManager>,
+    event_factory: EventManagerFactory,
     event_managers: MutexPtr<HashMap<EventScope, EventManagerPtr>>,
     #[cfg(test)]
     event_manager: Option<EventManagerPtr>,
@@ -112,23 +112,47 @@ pub struct Storage {
 }
 
 pub async fn new_ptr(config: &FlameClusterContext) -> Result<StoragePtr, FlameError> {
-    Ok(Arc::new(Storage {
-        context: config.clone(),
-        engine: engine::connect(&config.cluster.storage).await?,
-        sessions: stdng::async_ptr(HashMap::new()),
-        executors: stdng::new_ptr(HashMap::new()),
-        nodes: stdng::new_ptr(HashMap::new()),
-        applications: stdng::new_ptr(HashMap::new()),
-        volumes: stdng::async_ptr(HashMap::new()),
-        durable_event_manager: events::new()?,
-        event_managers: stdng::new_ptr(HashMap::new()),
-        #[cfg(test)]
-        event_manager: None,
-        max_sessions: config.cluster.limits.max_sessions.map(stdng::async_ptr),
-    }))
+    Ok(Arc::new(Storage::builder(config).build().await?))
+}
+
+pub struct StorageBuilder<'a> {
+    config: &'a FlameClusterContext,
+    event_factory: Option<EventManagerFactory>,
+}
+
+impl StorageBuilder<'_> {
+    pub fn with_event_factory(mut self, factory: EventManagerFactory) -> Self {
+        self.event_factory = Some(factory);
+        self
+    }
+
+    pub async fn build(self) -> Result<Storage, FlameError> {
+        let config = self.config;
+        Ok(Storage {
+            context: config.clone(),
+            engine: engine::connect(&config.cluster.storage).await?,
+            sessions: stdng::async_ptr(HashMap::new()),
+            executors: stdng::new_ptr(HashMap::new()),
+            nodes: stdng::new_ptr(HashMap::new()),
+            applications: stdng::new_ptr(HashMap::new()),
+            volumes: stdng::async_ptr(HashMap::new()),
+            event_factory: self.event_factory.unwrap_or_default(),
+            event_managers: stdng::new_ptr(HashMap::new()),
+            #[cfg(test)]
+            event_manager: None,
+            max_sessions: config.cluster.limits.max_sessions.map(stdng::async_ptr),
+        })
+    }
 }
 
 impl Storage {
+    pub fn builder(config: &FlameClusterContext) -> StorageBuilder<'_> {
+        StorageBuilder {
+            config,
+            event_factory: None,
+        }
+    }
+
     /// Retain the module-selected manager for the lifetime of this resource.
     /// Resource lifecycle gates serialize setup/removal; registry guards never
     /// span backend initialization or filesystem I/O.
@@ -150,7 +174,7 @@ impl Storage {
                 return Ok(());
             }
         }
-        let manager = events::connect(&self.durable_event_manager, &scope)?;
+        let manager = self.event_factory.connect(&scope)?;
         manager.setup_events(scope.clone())?;
         let mut managers = lock_ptr!(self.event_managers)?;
         if let Some((existing, _)) = managers.get_key_value(&scope) {
@@ -181,7 +205,7 @@ impl Storage {
 
     fn remove_events(&self, scope: EventScope) -> Result<(), FlameError> {
         let Some(manager) = self.event_manager(&scope)? else {
-            return events::connect(&self.durable_event_manager, &scope)?.remove_events(scope);
+            return self.event_factory.connect(&scope)?.remove_events(scope);
         };
         // A backend retires reads/writes even when unlinking fails. Keep its
         // pointer on failure so a later removal retries the physical cleanup.
