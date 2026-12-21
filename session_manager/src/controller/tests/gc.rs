@@ -15,22 +15,37 @@ use super::super::gc::{clear_history, collection_interval, expired, history_dire
 use crate::controller::{Controller, ControllerPtr};
 use chrono::{Duration, Utc};
 use common::apis::{
-    ApplicationAttributes, ExecutorState, Node, Session, SessionAttributes, SessionState,
-    SessionStatus,
+    ApplicationAttributes, Event, EventScope, ExecutorState, Node, Session, SessionAttributes,
+    SessionState, SessionStatus,
 };
 use common::ctx::FlameClusterContext;
+use common::events::EventManagerFactory;
+use common::storage::{Storage, StoragePtr};
 use futures::FutureExt;
 use std::{fs, path::Path, time::Duration as StdDuration};
+use tempfile::TempDir;
 
-async fn fixture() -> ControllerPtr {
+// Parallel tests reuse session IDs. Isolate both session data and event history.
+async fn open_storage(root: &Path) -> StoragePtr {
     let mut context = FlameClusterContext::default();
-    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
-    let storage = common::storage::new_ptr(&context).await.unwrap();
+    context.cluster.storage = format!("fs://{}", root.display());
+    let factory = EventManagerFactory::new(root.join("events"));
+    Storage::builder(&context)
+        .with_event_factory(factory)
+        .build()
+        .await
+        .unwrap()
+        .into()
+}
+
+async fn fixture() -> (TempDir, ControllerPtr) {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = open_storage(directory.path()).await;
     storage
         .register_application("app".into(), ApplicationAttributes::default())
         .await
         .unwrap();
-    crate::controller::new_ptr(storage)
+    (directory, crate::controller::new_ptr(storage))
 }
 
 async fn create(controller: &Controller, id: &str) {
@@ -47,8 +62,40 @@ async fn create(controller: &Controller, id: &str) {
 }
 
 #[tokio::test]
+async fn deleting_history_preserves_same_id_in_another_store() {
+    let (directory, first) = fixture().await;
+    let (_other_directory, second) = fixture().await;
+    let id = "shared-id";
+    create(&first, id).await;
+    first
+        .storage()
+        .record_event(
+            EventScope::session(id.into()),
+            Event {
+                code: 42,
+                message: Some("retained".into()),
+                creation_time: Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+
+    create(&second, id).await;
+    second.close_session(id.into()).await.unwrap();
+    second.delete_session(id.into()).await.unwrap();
+
+    let recovered = open_storage(directory.path()).await;
+    recovered.load_data().await.unwrap();
+    let session = recovered.get_session(id.into()).await.unwrap();
+    assert!(session
+        .events
+        .iter()
+        .any(|event| event.message.as_deref() == Some("retained")));
+}
+
+#[tokio::test]
 async fn closed_history_expires_only_after_cutoff() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     create(&controller, "closed").await;
     controller.close_session("closed".into()).await.unwrap();
@@ -72,7 +119,7 @@ async fn closed_history_expires_only_after_cutoff() {
 
 #[tokio::test]
 async fn closed_history_retires_without_changing_assigned_executor() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     create(&controller, "open").await;
     assert!(storage.get_session("open".into()).await.unwrap().is_open());
@@ -106,7 +153,7 @@ async fn closed_history_retires_without_changing_assigned_executor() {
 
 #[tokio::test]
 async fn stale_candidate_cannot_delete_recreated_id() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     create(&controller, "same").await;
     controller.close_session("same".into()).await.unwrap();
@@ -129,7 +176,7 @@ async fn stale_candidate_cannot_delete_recreated_id() {
 
 #[tokio::test]
 async fn open_session_cannot_be_staled() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     create(&controller, "open").await;
     let expected = controller
         .storage()
@@ -149,7 +196,7 @@ async fn open_session_cannot_be_staled() {
 /// Closed is authoritative even when the cached final counters contain residual work.
 #[tokio::test]
 async fn closed_retirement_does_not_revalidate_cached_task_counters() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     for id in ["stale", "manual"] {
         create(&controller, id).await;
@@ -168,7 +215,7 @@ async fn closed_retirement_does_not_revalidate_cached_task_counters() {
 /// A busy Session mutex defers direct revalidation without blocking unrelated work.
 #[tokio::test]
 async fn busy_session_mutex_does_not_block_other_ids() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     create(&controller, "first").await;
     create(&controller, "second").await;
@@ -231,7 +278,7 @@ async fn collection_timer_waits_four_hours_and_skips_missed_passes() {
 /// Closed history is eligible regardless of residual assignment; live sessions and executors remain.
 #[tokio::test]
 async fn collection_removes_closed_history_and_preserves_open_session_and_executor() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     create(&controller, "open").await;
     create(&controller, "unbinding").await;
@@ -278,7 +325,7 @@ async fn collection_removes_closed_history_and_preserves_open_session_and_execut
 /// An invalid timestamp defers one candidate without blocking collection or live tasks.
 #[tokio::test]
 async fn invalid_timestamp_does_not_block_another_session() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     create(&controller, "invalid").await;
     create(&controller, "expired").await;
@@ -310,9 +357,8 @@ async fn invalid_timestamp_does_not_block_another_session() {
 /// Storage queries include sessions restored before the Controller was initialized.
 #[tokio::test]
 async fn controller_collects_history_present_before_initialization() {
-    let mut context = FlameClusterContext::default();
-    context.cluster.storage = format!("fs://{}", tempfile::tempdir().unwrap().keep().display());
-    let storage = common::storage::new_ptr(&context).await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let storage = open_storage(directory.path()).await;
     storage
         .register_application("app".into(), ApplicationAttributes::default())
         .await
@@ -338,7 +384,7 @@ async fn controller_collects_history_present_before_initialization() {
 /// GC applies its completion cutoff after listing Closed session metadata.
 #[tokio::test]
 async fn collection_filters_closed_history_by_completion_cutoff() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     let now = chrono::Utc::now() + chrono::Duration::days(40);
     let cutoff = now - chrono::Duration::days(30);
@@ -369,7 +415,7 @@ async fn collection_filters_closed_history_by_completion_cutoff() {
 /// A full first page of recent sessions must not starve expired history on later pages.
 #[tokio::test]
 async fn collection_reaches_later_pages_when_first_page_is_deferred() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     let storage = controller.storage();
     for index in 0..101 {
         let id = format!("history-{index}");
@@ -392,7 +438,7 @@ async fn collection_reaches_later_pages_when_first_page_is_deferred() {
 
 #[tokio::test]
 async fn collection_removes_multiple_pages_without_skipping_shifted_sessions() {
-    let controller = fixture().await;
+    let (_directory, controller) = fixture().await;
     for index in 0..205 {
         let id = format!("expired-{index}");
         create(&controller, &id).await;
@@ -428,9 +474,7 @@ fn storage_aliases_resolve_absolute_and_relative_history_paths() {
 #[tokio::test]
 async fn restart_cleanup_finds_staged_history_and_preserves_reused_live_session() {
     let directory = tempfile::tempdir().unwrap();
-    let mut context = common::ctx::FlameClusterContext::default();
-    context.cluster.storage = format!("fs://{}", directory.path().display());
-    let storage = common::storage::new_ptr(&context).await.unwrap();
+    let storage = open_storage(directory.path()).await;
     let attributes = common::apis::SessionAttributes {
         recoverable: true,
         id: "same".into(),
@@ -446,7 +490,7 @@ async fn restart_cleanup_finds_staged_history_and_preserves_reused_live_session(
     let history = directory.path().join(".history");
     assert!(fs::read_dir(&history).unwrap().next().is_some());
     storage.create_session(attributes).await.unwrap();
-    let recovered = common::storage::new_ptr(&context).await.unwrap();
+    let recovered = open_storage(directory.path()).await;
     recovered.load_data().await.unwrap();
     // Constructor initialization discovers detached history without first running run_gc.
     let controller = crate::controller::new_ptr(recovered.clone());

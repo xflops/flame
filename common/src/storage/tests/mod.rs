@@ -12,6 +12,7 @@ limitations under the License.
 */
 
 use super::*;
+use crate::events::FsEventManager;
 
 mod application;
 mod data;

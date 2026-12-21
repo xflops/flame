@@ -18,24 +18,18 @@ use bytes::Bytes;
 async fn storage(url: &str) -> Storage {
     let config = FlameClusterContext {
         cluster: crate::ctx::FlameCluster {
-            storage: crate::storage::tests::filesystem_url(),
+            storage: url.to_string(),
             ..Default::default()
         },
         ..Default::default()
     };
-    let mut storage = (*new_ptr(&config).await.unwrap()).clone();
-    storage.engine = engine::connect(url).await.unwrap();
-    storage.context.cluster.storage = url.to_string();
-    storage.durable_event_manager = Arc::new(
-        FsEventManager::new(
-            std::path::Path::new(url.strip_prefix("fs://").unwrap())
-                .join("events")
-                .to_str()
-                .unwrap(),
-        )
-        .unwrap(),
-    );
-    storage
+    let root = std::path::Path::new(url.strip_prefix("fs://").unwrap());
+    let factory = EventManagerFactory::new(root.join("events"));
+    Storage::builder(&config)
+        .with_event_factory(factory)
+        .build()
+        .await
+        .unwrap()
 }
 
 fn persistent_urls(dir: &std::path::Path) -> [String; 1] {
