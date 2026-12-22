@@ -39,8 +39,7 @@ spec:
           image: {{ include "flame.image" (dict "root" . "image" .Values.executorManager.image) | quote }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           workingDir: /usr/local/flame/work
-          command:
-            - /usr/local/flame/bin/flame-executor-manager
+          # Keep the image's init process to reap orphaned application workers.
           args:
             - --config
             - /usr/local/flame/conf/flame-cluster.yaml
