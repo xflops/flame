@@ -84,6 +84,40 @@ name. The test allows up to 15 seconds to close pending child sessions, close
 the parent once its task stops and unregister the test application. If tasks
 are still running, use those identifiers to check the remaining work.
 
+## GPU allocation
+
+Run [the GPU tests](functional/test_gpu.py) on an idle cluster with the Host
+`flmexec` application, Python and the NVIDIA driver. No CUDA toolkit or Python
+GPU package is needed.
+
+```bash
+flame-test e2e functional/test_gpu.py
+```
+
+The tests skip when no Ready node advertises GPUs. They check that a request
+larger than any one node stays pending while a single-GPU task runs. Then they
+reserve all GPUs on every node with the highest GPU count. On 16 two-GPU
+workers this uses 32 GPUs. Each task checks CUDA device UUIDs against
+`CUDA_VISIBLE_DEVICES` and reads back a memory write on every device.
+The suite waits up to 180 seconds for retained executors to release their
+devices before repeating the allocation with new executors.
+
+Enable the App cases on workers with package storage or object cache access,
+Python 3.12, CUDA-compatible drivers and access to the package and model
+registries. Use the development executor image for vLLM's compiler dependencies.
+
+```bash
+FLAME_E2E_TORCH=1 FLAME_E2E_VLLM=1 python -m pytest testing/functional/test_gpu.py -v
+```
+
+The PyTorch case requires at least two workers with the maximum GPU count.
+It holds one worker, checks that the entire batch stays pending, then releases
+the worker and verifies the ranks, device assignments and matrix products
+across the gang. The vLLM case requests one GPU and 12 GiB of memory and
+checks that `facebook/opt-125m` generates eight tokens and that the executor
+is released after the application shuts down. Both cases install
+dependencies on the workers and may download several gigabytes per worker.
+
 ## Scheduling policies
 
 Run [the scheduling cases](functional/test_scheduling.py) on an idle Compose
