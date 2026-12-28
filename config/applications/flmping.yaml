@@ -2,6 +2,7 @@ metadata:
   name: flmping
 spec:
   shim: host
+  description: The Flame Ping application, which runs test tasks to verify cluster operation and measure performance.
   url: file://${FLAME_HOME}/bin/flmping-service
   command: ${FLAME_HOME}/bin/flmping-service
   schema: {}
