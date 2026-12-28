@@ -3,6 +3,7 @@ metadata:
 spec:
   shim: cri
   image: localhost:5000/xflops/flmrt:ci
+  description: The Flame Ping application, which runs test tasks to verify cluster operation and measure performance.
   url: file://${FLAME_HOME}/bin/flmping-service
   command: /usr/local/flame/bin/flmping-service
   environments:
